@@ -641,42 +641,42 @@ tr:hover td{background:var(--surface-2)}
 
             <div id="tunnelParamsCF" class="form-grid" style="display:none">
               <div>
-                <label class="field-label" for="cfTokenInput">Cloudflare Tunnel Token</label>
-                <input id="cfTokenInput" class="input mono" type="password" placeholder="粘贴 eyJ... Token（留空保持已保存值）" autocomplete="off" />
+                <label class="field-label" for="cfTokenInput">Cloudflare Tunnel Token <span class="tag ok" id="cfTokenSavedTag" style="display:none;margin-left:6px">已保存</span></label>
+                <input id="cfTokenInput" class="input mono tunnel-auto-input" type="password" placeholder="粘贴 eyJ... Token（自动保存，留空保持已保存值）" autocomplete="off" />
               </div>
               <div>
                 <label class="field-label" for="cfHostInput">自定义域名 (Hostname)</label>
-                <input id="cfHostInput" class="input mono" type="text" placeholder="例如 mcp.example.com" />
+                <input id="cfHostInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 mcp.example.com" />
               </div>
             </div>
 
             <div id="tunnelParamsFRP" class="form-grid" style="display:none">
               <div>
                 <label class="field-label" for="frpServerInput">FRP 服务器地址</label>
-                <input id="frpServerInput" class="input mono" type="text" placeholder="例如 frp.example.com" />
+                <input id="frpServerInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 frp.example.com" />
               </div>
               <div>
                 <label class="field-label" for="frpPortInput">FRP 服务端口</label>
-                <input id="frpPortInput" class="input mono" type="number" value="7000" />
+                <input id="frpPortInput" class="input mono tunnel-auto-input" type="number" value="7000" />
               </div>
               <div>
-                <label class="field-label" for="frpTokenInput">FRP 认证 Token</label>
-                <input id="frpTokenInput" class="input mono" type="password" placeholder="留空保持已保存值" autocomplete="off" />
+                <label class="field-label" for="frpTokenInput">FRP 认证 Token <span class="tag ok" id="frpTokenSavedTag" style="display:none;margin-left:6px">已保存</span></label>
+                <input id="frpTokenInput" class="input mono tunnel-auto-input" type="password" placeholder="自动保存，留空保持已保存值" autocomplete="off" />
               </div>
               <div>
                 <label class="field-label" for="frpDomainInput">绑定公网域名</label>
-                <input id="frpDomainInput" class="input mono" type="text" placeholder="例如 mcp.example.com" />
+                <input id="frpDomainInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 mcp.example.com" />
               </div>
             </div>
 
             <div id="tunnelParamsTS" class="form-grid" style="display:none">
               <div>
-                <label class="field-label" for="tsAuthKeyInput">Tailscale Auth Key（可选）</label>
-                <input id="tsAuthKeyInput" class="input mono" type="password" placeholder="tskey-auth-...（本机已登录可留空）" autocomplete="off" />
+                <label class="field-label" for="tsAuthKeyInput">Tailscale Auth Key（可选） <span class="tag ok" id="tsKeySavedTag" style="display:none;margin-left:6px">已保存</span></label>
+                <input id="tsAuthKeyInput" class="input mono tunnel-auto-input" type="password" placeholder="tskey-auth-...（本机已登录可留空）" autocomplete="off" />
               </div>
               <div>
                 <label class="field-label" for="tsHostInput">Tailscale 设备名（可选）</label>
-                <input id="tsHostInput" class="input mono" type="text" placeholder="例如 my-workstation" />
+                <input id="tsHostInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 my-workstation" />
               </div>
             </div>
 
@@ -1241,9 +1241,9 @@ const defaultTunnelProviders = [
 ];
 
 function renderTunnel() {
-  const t = state.data?.tunnel || { status: 'local', mode: 'auto', providers: defaultTunnelProviders };
-  if (!state._tunnelInit) {
-    state.selectedTunnelMode = (t.mode && t.mode !== 'local') ? t.mode : 'auto';
+  const t = state.data?.tunnel || { status: 'local', mode: 'local', providers: defaultTunnelProviders };
+  if (!state._tunnelInit && state.data) {
+    state.selectedTunnelMode = t.mode || 'local';
     state._tunnelInit = true;
   }
   const tag = document.getElementById('tunnelStatusTag');
@@ -1297,6 +1297,12 @@ function renderTunnel() {
   if (document.activeElement !== frpDom && t.frpDomain) frpDom.value = t.frpDomain;
   const tsHost = document.getElementById('tsHostInput');
   if (tsHost && document.activeElement !== tsHost && t.tsHostname) tsHost.value = t.tsHostname;
+  const cfTag = document.getElementById('cfTokenSavedTag');
+  if (cfTag) cfTag.style.display = t.hasCfToken ? '' : 'none';
+  const frpTag = document.getElementById('frpTokenSavedTag');
+  if (frpTag) frpTag.style.display = t.hasFrpToken ? '' : 'none';
+  const tsTag = document.getElementById('tsKeySavedTag');
+  if (tsTag) tsTag.style.display = t.hasTsAuthKey ? '' : 'none';
 
   const providers = (Array.isArray(t.providers) && t.providers.length) ? t.providers : defaultTunnelProviders;
   document.getElementById('tunnelProviderGrid').innerHTML = providers.map(p => {
@@ -1326,9 +1332,20 @@ function renderTunnel() {
   }
 }
 
+let tunnelAutoSaveTimer = null;
+function scheduleTunnelAutoSave() {
+  clearTimeout(tunnelAutoSaveTimer);
+  tunnelAutoSaveTimer = setTimeout(() => { saveTunnelConfig(true); }, 550);
+}
+document.querySelectorAll('.tunnel-auto-input').forEach(el => {
+  el.addEventListener('input', scheduleTunnelAutoSave);
+  el.addEventListener('change', () => { clearTimeout(tunnelAutoSaveTimer); saveTunnelConfig(true); });
+});
+
 function selectTunnelMode(mode) {
   state.selectedTunnelMode = mode;
   renderTunnel();
+  saveTunnelConfig(true);
 }
 
 async function startSelectedTunnel() {
@@ -1371,9 +1388,9 @@ async function startSelectedTunnel() {
   }
 }
 
-async function saveTunnelConfig() {
+async function saveTunnelConfig(silent) {
   const btn = document.getElementById('tunnelSaveBtn');
-  if (btn) btn.disabled = true;
+  if (!silent && btn) btn.disabled = true;
   try {
     const payload = {
       mode: state.selectedTunnelMode,
@@ -1386,17 +1403,23 @@ async function saveTunnelConfig() {
       tsAuthKey: document.getElementById('tsAuthKeyInput').value.trim(),
       tsHostname: document.getElementById('tsHostInput').value.trim()
     };
-    await api('/api/ui/admin/tunnel/save', {
+    const res = await api('/api/ui/admin/tunnel/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    await loadAll(false);
-    toast('隧道配置已保存到 .env');
+    if (res && res.tunnel && state.data) {
+      state.data.tunnel = res.tunnel;
+      renderTunnel();
+    }
+    if (!silent) {
+      await loadAll(false);
+      toast('隧道配置已保存到 .env');
+    }
   } catch (err) {
-    toast(err.message || '保存隧道配置失败', true);
+    if (!silent) toast(err.message || '保存隧道配置失败', true);
   } finally {
-    if (btn) btn.disabled = false;
+    if (!silent && btn) btn.disabled = false;
   }
 }
 

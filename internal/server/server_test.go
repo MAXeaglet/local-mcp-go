@@ -418,12 +418,13 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 		t.Fatalf("expected 200 with savedAt on port/autoOpenBrowser update, got %d: %s", w.Code, w.Body.String())
 	}
 	w = doPost("/api/ui/admin/tunnel/save", map[string]any{
+		"mode":       "cloudflare_auth",
 		"cfHostname": "mcp.example.com",
 		"frpServer":  "1.2.3.4",
 		"frpPort":    7000,
 	})
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) {
-		t.Fatalf("expected 200 with savedAt on tunnel/save, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) || !strings.Contains(w.Body.String(), `"mode":"cloudflare_auth"`) {
+		t.Fatalf("expected 200 with savedAt & mode=cloudflare_auth on tunnel/save, got %d: %s", w.Code, w.Body.String())
 	}
 	w = doPost("/api/ui/admin/save", map[string]any{})
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) {

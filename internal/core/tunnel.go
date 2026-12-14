@@ -118,35 +118,37 @@ func NewTunnelManager(cfg *RuntimeConfig) *TunnelManager {
 	}
 }
 
-// SaveOptions merges non-empty tunnel options into TunnelManager and RuntimeConfig.
+// SaveOptions merges tunnel options into TunnelManager and RuntimeConfig.
+// Secret tokens (CFToken, FRPToken, TSAuthKey) are preserved when omitted/empty.
 func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
 	tm.mu.Lock()
 	if opts.Mode != "" {
 		tm.opts.Mode = opts.Mode
+		tm.mode = opts.Mode
 	}
-	if opts.CFToken != "" {
-		tm.opts.CFToken = opts.CFToken
+	if v := strings.TrimSpace(opts.CFToken); v != "" {
+		tm.opts.CFToken = v
 	}
-	if opts.CFHostname != "" {
-		tm.opts.CFHostname = opts.CFHostname
+	if v := strings.TrimSpace(opts.CFHostname); v != "" {
+		tm.opts.CFHostname = v
 	}
-	if opts.FRPServer != "" {
-		tm.opts.FRPServer = opts.FRPServer
+	if v := strings.TrimSpace(opts.FRPServer); v != "" {
+		tm.opts.FRPServer = v
 	}
 	if opts.FRPPort > 0 {
 		tm.opts.FRPPort = opts.FRPPort
 	}
-	if opts.FRPToken != "" {
-		tm.opts.FRPToken = opts.FRPToken
+	if v := strings.TrimSpace(opts.FRPToken); v != "" {
+		tm.opts.FRPToken = v
 	}
-	if opts.FRPDomain != "" {
-		tm.opts.FRPDomain = opts.FRPDomain
+	if v := strings.TrimSpace(opts.FRPDomain); v != "" {
+		tm.opts.FRPDomain = v
 	}
-	if opts.TSAuthKey != "" {
-		tm.opts.TSAuthKey = opts.TSAuthKey
+	if v := strings.TrimSpace(opts.TSAuthKey); v != "" {
+		tm.opts.TSAuthKey = v
 	}
-	if opts.TSHostname != "" {
-		tm.opts.TSHostname = opts.TSHostname
+	if v := strings.TrimSpace(opts.TSHostname); v != "" {
+		tm.opts.TSHostname = v
 	}
 	saved := tm.opts
 	tm.mu.Unlock()
@@ -154,6 +156,11 @@ func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
 	tm.config.UpdateState(func(st *ConfigState) {
 		if saved.Mode != "" {
 			st.TunnelMode = saved.Mode
+			if saved.Mode == "local" {
+				st.ConnectionMode = "local"
+			} else {
+				st.ConnectionMode = "tunnel"
+			}
 		}
 		st.CFTunnelToken = saved.CFToken
 		st.CFTunnelHostname = saved.CFHostname

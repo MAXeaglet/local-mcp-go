@@ -355,16 +355,26 @@ func main() {
 		tMode = "local"
 	}
 	if tMode != "" && tMode != "local" {
+		pick := func(cliVal, envVal string) string {
+			if strings.TrimSpace(cliVal) != "" {
+				return strings.TrimSpace(cliVal)
+			}
+			return envVal
+		}
+		effFrpPort := st.FRPServerPort
+		if effFrpPort <= 0 || *frpPort != 7000 {
+			effFrpPort = *frpPort
+		}
 		if _, err := srv.Tunnel.Start(ctx, core.TunnelOptions{
 			Mode:       tMode,
-			CFToken:    *cfToken,
-			CFHostname: *cfHost,
-			FRPServer:  *frpServer,
-			FRPPort:    *frpPort,
-			FRPToken:   *frpToken,
-			FRPDomain:  *frpDomain,
-			TSAuthKey:  *tsAuthKey,
-			TSHostname: *tsHost,
+			CFToken:    pick(*cfToken, st.CFTunnelToken),
+			CFHostname: pick(*cfHost, st.CFTunnelHostname),
+			FRPServer:  pick(*frpServer, st.FRPServerAddr),
+			FRPPort:    effFrpPort,
+			FRPToken:   pick(*frpToken, st.FRPAuthToken),
+			FRPDomain:  pick(*frpDomain, st.FRPCustomDomain),
+			TSAuthKey:  pick(*tsAuthKey, st.TSAuthKey),
+			TSHostname: pick(*tsHost, st.TSHostname),
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "[local-mcp-go] Tunnel (%s) warning: %v (continuing locally)\n", tMode, err)
 		}

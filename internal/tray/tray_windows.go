@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
 )
 
@@ -227,5 +228,5 @@ func showMenu(hwnd uintptr) {
 
 func copyToClipboard(text string) {
 	escaped := strings.ReplaceAll(text, "'", "''")
-	_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value '"+escaped+"'").Run()
+	_ = core.HideWindow(exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value '"+escaped+"'")).Run()
 }

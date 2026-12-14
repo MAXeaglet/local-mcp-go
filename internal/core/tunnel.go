@@ -771,6 +771,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		return m.Snapshot(), err
 	}
 
+	HideWindow(cmd)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {

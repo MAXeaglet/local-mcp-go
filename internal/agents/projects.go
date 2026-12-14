@@ -163,7 +163,7 @@ func CreateProjectDirectory(targetPath string, gitInit bool) (ProjectInfo, error
 	branch := ""
 	gitRoot := ""
 	if gitInit {
-		cmd := exec.Command("git", "init")
+		cmd := core.HideWindow(exec.Command("git", "init"))
 		cmd.Dir = targetPath
 		if cmd.Run() == nil {
 			branch = readGitBranch(targetPath)

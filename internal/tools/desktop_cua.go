@@ -17,8 +17,8 @@ func runWindowsPSJSON(ctx context.Context, script string) (any, error) {
 	if p, err := exec.LookPath("powershell.exe"); err == nil {
 		shell = p
 	}
-	cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-STA", "-Command",
-		"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "+script)
+	cmd := core.HideWindow(exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-STA", "-Command",
+		"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "+script))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))

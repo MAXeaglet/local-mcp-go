@@ -515,7 +515,7 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 	if bin == "" {
 		return "", fmt.Errorf("engine %q CLI binary not found in PATH", engine)
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := core.HideWindow(exec.CommandContext(ctx, bin, args...))
 	cmd.Dir = cwd
 	cmd.Env = core.ChildEnvironment()
 	stdout, _ := cmd.StdoutPipe()

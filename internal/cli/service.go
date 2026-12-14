@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strconv"
 	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
 // RuntimeState is persisted to .mcp-artifacts/runtime-state.json for status/url/ui/stop commands.
@@ -64,7 +66,7 @@ func StopRunningInstance(workDir string) error {
 	}
 	if st.PID > 0 {
 		if runtime.GOOS == "windows" {
-			_ = exec.Command("taskkill", "/PID", strconv.Itoa(st.PID), "/T", "/F").Run()
+			_ = core.HideWindow(exec.Command("taskkill", "/PID", strconv.Itoa(st.PID), "/T", "/F")).Run()
 		} else {
 			if p, err := os.FindProcess(st.PID); err == nil {
 				_ = p.Kill()
@@ -84,7 +86,7 @@ func InstallService(workDir string) (string, error) {
 	switch runtime.GOOS {
 	case "windows":
 		taskName := "LocalMCP-Go"
-		cmd := exec.Command("schtasks", "/Create", "/TN", taskName, "/TR", fmt.Sprintf(`"%s" start --tray --root "%s"`, exe, workDir), "/SC", "ONLOGON", "/F")
+		cmd := core.HideWindow(exec.Command("schtasks", "/Create", "/TN", taskName, "/TR", fmt.Sprintf(`"%s" start --tray --root "%s"`, exe, workDir), "/SC", "ONLOGON", "/F"))
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("schtasks failed: %v (%s)", err, string(out))
@@ -127,7 +129,7 @@ func InstallService(workDir string) (string, error) {
 func UninstallService() (string, error) {
 	switch runtime.GOOS {
 	case "windows":
-		out, err := exec.Command("schtasks", "/Delete", "/TN", "LocalMCP-Go", "/F").CombinedOutput()
+		out, err := core.HideWindow(exec.Command("schtasks", "/Delete", "/TN", "LocalMCP-Go", "/F")).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("schtasks delete failed: %v (%s)", err, string(out))
 		}

@@ -275,7 +275,7 @@ func main() {
 			childArgs = append(childArgs, a)
 		}
 		childArgs = append(childArgs, "--foreground", "--no-open")
-		c := exec.Command(exe, childArgs...)
+		c := core.HideWindow(exec.Command(exe, childArgs...))
 		c.Dir = workDir
 		c.Env = os.Environ()
 		if err := c.Start(); err != nil {
@@ -461,7 +461,7 @@ func main() {
 			if !hasNoOpen {
 				childArgs = append(childArgs, "--no-open")
 			}
-			c := exec.Command(exe, childArgs...)
+			c := core.HideWindow(exec.Command(exe, childArgs...))
 			c.Dir = workDir
 			c.Env = os.Environ()
 			if err := c.Start(); err != nil {

@@ -737,8 +737,8 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()}, nil)
 			return
 		}
-		statusOut, _ := exec.Command("git", "-C", dir, "status", "--porcelain=v1").Output()
-		diffOut, _ := exec.Command("git", "-C", dir, "diff").Output()
+		statusOut, _ := core.HideWindow(exec.Command("git", "-C", dir, "status", "--porcelain=v1")).Output()
+		diffOut, _ := core.HideWindow(exec.Command("git", "-C", dir, "diff")).Output()
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":     true,
 			"cwd":    dir,

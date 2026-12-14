@@ -85,7 +85,7 @@ func (m *ShellManager) Open(cwd, shellPref string) (*ShellSession, error) {
 	default:
 		args = []string{"-i"}
 	}
-	cmd := exec.Command(choice.Executable, args...)
+	cmd := core.HideWindow(exec.Command(choice.Executable, args...))
 	cmd.Dir = resolved
 	cmd.Env = core.ChildEnvironment()
 

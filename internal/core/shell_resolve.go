@@ -121,8 +121,12 @@ func BuildShellCommand(choice ShellChoice, script string) (string, []string) {
 	switch choice.Name {
 	case "pwsh", "powershell":
 		// Use UTF-8 encoding preamble via -NoProfile -NonInteractive -Command
-		wrapped := "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); " + script
-		return choice.Executable, []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", wrapped}
+		preamble := "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+		if runtime.GOOS == "windows" {
+			preamble += `function global:Start-Process { [CmdletBinding()] param([Parameter(Position=0,Mandatory=$true)][Alias('PSPath','Path')][string]$FilePath, [Parameter(Position=1)][Alias('Args')][string[]]$ArgumentList, [string]$WorkingDirectory, [Alias('nnw')][switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru, [Alias('Lup')][switch]$LoadUserProfile, [switch]$UseNewEnvironment, [System.Diagnostics.ProcessWindowStyle]$WindowStyle, [string]$Verb, [Alias('RunAs')][pscredential]$Credential, [Alias('RSI')][string]$RedirectStandardInput, [Alias('RSO')][string]$RedirectStandardOutput, [Alias('RSE')][string]$RedirectStandardError, [hashtable]$Environment); if (-not $PSBoundParameters.ContainsKey('WindowStyle') -and -not $NoNewWindow) { $PSBoundParameters['WindowStyle'] = [System.Diagnostics.ProcessWindowStyle]::Hidden }; Microsoft.PowerShell.Management\Start-Process @PSBoundParameters }; `
+			return choice.Executable, []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", preamble + script}
+		}
+		return choice.Executable, []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", preamble + script}
 	case "cmd":
 		return choice.Executable, []string{"/d", "/s", "/c", script}
 	case "gitbash", "bash", "zsh", "sh":

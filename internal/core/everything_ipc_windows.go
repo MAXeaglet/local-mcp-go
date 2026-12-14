@@ -285,7 +285,7 @@ func QueryEverything(ctx context.Context, rootDir, query string, maxResults int)
 	if query != "" {
 		args = append(args, query)
 	}
-	cmd := exec.CommandContext(tctx, esPath, args...)
+	cmd := HideWindow(exec.CommandContext(tctx, esPath, args...))
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, false

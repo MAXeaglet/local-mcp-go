@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
 // TunnelProviders lists all supported tunnel modes matching upstream local-mcp.
@@ -153,6 +155,7 @@ func StartTunnel(parent context.Context, cfg TunnelConfig) (*TunnelHandle, error
 		return nil, fmt.Errorf("unsupported tunnel mode: %s", mode)
 	}
 
+	core.HideWindow(cmd)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {

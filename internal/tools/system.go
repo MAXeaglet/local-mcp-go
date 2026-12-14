@@ -33,7 +33,7 @@ func truncateOutput(s string, maxChars int) map[string]any {
 }
 
 func runExec(ctx context.Context, exe string, argv []string, cwd string) (stdout, stderr string, exitCode int, timedOut bool) {
-	cmd := exec.CommandContext(ctx, exe, argv...)
+	cmd := core.HideWindow(exec.CommandContext(ctx, exe, argv...))
 	cmd.Dir = cwd
 	cmd.Env = core.ChildEnvironment()
 	var outBuf, errBuf bytes.Buffer

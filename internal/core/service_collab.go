@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // CollabNode represents a peer LocalMCP node in a multi-machine mesh.
@@ -95,7 +96,9 @@ func InstallAutostart(workDir string) (string, error) {
 	}
 	switch runtime.GOOS {
 	case "windows":
-		vbs := fmt.Sprintf("Set WshShell = CreateObject(\"WScript.Shell\")\r\nWshShell.CurrentDirectory = %q\r\nWshShell.Run %q & \" tray\", 0, False\r\n", workDir, exe)
+		vbsWorkDir := strings.ReplaceAll(workDir, `"`, `""`)
+		vbsExe := strings.ReplaceAll(exe, `"`, `""`)
+		vbs := fmt.Sprintf("Set WshShell = CreateObject(\"WScript.Shell\")\r\nWshShell.CurrentDirectory = \"%s\"\r\nWshShell.Run \"\"\"%s\"\" tray\", 0, False\r\n", vbsWorkDir, vbsExe)
 		if err := os.WriteFile(p, []byte(vbs), 0o644); err != nil {
 			return "", err
 		}

@@ -694,3 +694,34 @@ func TestServeStdioEndToEnd(t *testing.T) {
 		t.Fatalf("expected file content in tools/call response: %s", lines[2])
 	}
 }
+
+func TestDeleteMCPSessionCleansUp(t *testing.T) {
+	srv, _, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	// Initialize an MCP session
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp?secret-key="+secret, strings.NewReader(initBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	sid := rec.Header().Get("Mcp-Session-Id")
+	if rec.Code != http.StatusOK || sid == "" {
+		t.Fatalf("expected 200 with Mcp-Session-Id, got %d sid=%q", rec.Code, sid)
+	}
+	if _, ok := srv.Auth.LookupMCPSession(sid); !ok {
+		t.Fatalf("expected session %q to exist before DELETE", sid)
+	}
+
+	// DELETE /mcp should clean up the session
+	delReq := httptest.NewRequest(http.MethodDelete, "/mcp?secret-key="+secret, nil)
+	delReq.Header.Set("Mcp-Session-Id", sid)
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on DELETE /mcp, got %d", delRec.Code)
+	}
+	if _, ok := srv.Auth.LookupMCPSession(sid); ok {
+		t.Fatalf("expected session %q to be deleted after DELETE /mcp", sid)
+	}
+}

@@ -172,9 +172,7 @@ body{
 .metric-v{font-size:19px;font-weight:600;letter-spacing:-.02em;line-height:1.2}
 .metric-s{font-size:12px;color:var(--text-3);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* Cards & Grids */
-.grid-2{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(240px,.85fr);gap:16px;margin-bottom:16px}
-.grid-2>*{min-width:0}
+/* Cards & Helpers */
 .card{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
   box-shadow:var(--shadow-sm);overflow:hidden;margin-bottom:16px;
@@ -187,6 +185,17 @@ body{
 .card-h h3{margin:0;font-size:14.5px;font-weight:600;letter-spacing:-.01em}
 .card-h .sub{font-size:12.5px;color:var(--text-3)}
 .card-b{padding:18px}
+.hint-bar{
+  margin-top:12px;padding:9px 12px;border-radius:var(--radius-sm);
+  background:var(--surface-2);border:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  font-size:12.5px;color:var(--text-2);
+}
+.side-hint{font-size:11.5px;color:var(--text-3);display:flex;align-items:center;justify-content:center;gap:10px;padding:2px 4px}
+.kbd{
+  display:inline-block;padding:0 5px;border-radius:4px;border:1px solid var(--border-strong);
+  background:var(--surface-2);font:500 11px/1.5 var(--mono);color:var(--text-2);
+}
 
 /* Buttons & Inputs */
 .btn{
@@ -265,6 +274,7 @@ body{
 .tag.warn{background:var(--warn-bg);color:var(--warn);border-color:transparent}
 .tag.ok{background:var(--ok-bg);color:var(--ok);border-color:transparent}
 .tag.err{background:var(--err-bg);color:var(--err);border-color:transparent}
+.tag.rec{background:var(--focus-soft);color:var(--focus);border-color:transparent}
 
 .switch{
   position:relative;width:40px;height:22px;border-radius:999px;border:0;padding:0;flex:none;
@@ -339,6 +349,8 @@ body{
   transition:border-color .15s,background .15s;
 }
 .dropzone:hover,.dropzone.dragover{border-color:var(--focus);background:var(--surface-2)}
+.dropzone.disabled{opacity:.65;cursor:default;border-style:solid}
+.dropzone.disabled:hover{border-color:var(--border-strong);background:var(--bg)}
 .file-row{
   display:flex;align-items:center;justify-content:space-between;gap:10px;
   padding:9px 10px;border-bottom:1px solid var(--border);font-size:13px;
@@ -406,6 +418,13 @@ tr:hover td{background:var(--surface-2)}
 .dir-row .dir-hint{font-size:11.5px;color:var(--text-3);flex:none}
 .kv-label{font-size:12px;font-weight:500;color:var(--text-3);margin:0 0 6px}
 .modal-b{padding:20px}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.modal-head h3{margin:0}
+.modal-close{
+  width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:var(--text-3);
+  font-size:18px;line-height:1;cursor:pointer;display:grid;place-items:center;flex:none;
+}
+.modal-close:hover{background:var(--surface-2);color:var(--text)}
 .modal-b h3{margin:0 0 8px;font-size:16px;font-weight:600}
 .modal-b p{margin:0;font-size:13.5px;color:var(--text-2);line-height:1.55}
 .modal-f{
@@ -507,6 +526,7 @@ tr:hover td{background:var(--surface-2)}
         <button data-theme="auto">自动</button>
         <button data-theme="dark">深色</button>
       </div>
+      <div class="side-hint"><span><span class="kbd">/</span> 搜索</span><span><span class="kbd">Esc</span> 关闭弹窗</span></div>
     </div>
   </aside>
 
@@ -517,12 +537,9 @@ tr:hover td{background:var(--surface-2)}
         <span class="status-pill"><span class="status-dot"></span><span>运行中</span></span>
       </div>
       <div class="topbar-right">
-        <span class="tag hide-sm" id="saveStatusTag" style="display:none">已保存</span>
+        <span class="tag hide-sm" id="saveStatusTag" title="所有修改会自动持久化到 .env，按 Ctrl+S 可立即强制保存">自动保存</span>
         <button class="btn icon sm mobile-only" id="mobileThemeBtn" onclick="cycleTheme()" title="切换浅色 / 深色主题">◐</button>
-        <button class="btn sm" id="saveAllBtn" onclick="saveAllConfig()" title="将当前全部配置写入 .env 文件 (Ctrl+S)">
-          <span>保存配置</span>
-        </button>
-        <button class="btn sm hide-sm" onclick="reloadCfg()" title="从 .env 重新加载配置">
+        <button class="btn sm hide-sm" onclick="reloadCfg()" title="从磁盘 .env 重新加载配置">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           <span>热重载</span>
         </button>
@@ -553,42 +570,45 @@ tr:hover td{background:var(--surface-2)}
         </div>
 
         <div class="metrics">
-          <button type="button" class="metric clickable" onclick="switchSection('logs')">
-            <div class="metric-k"><span>运行时长</span><span class="arr">→</span></div>
-            <div class="metric-v tnum" id="mUptime">--</div>
-            <div class="metric-s" id="mPlatform">Go Runtime</div>
-          </button>
           <button type="button" class="metric clickable" onclick="switchSection('tunnel')">
-            <div class="metric-k"><span>监听端口与隧道</span><span class="arr">→</span></div>
+            <div class="metric-k"><span>接入模式</span><span class="arr">→</span></div>
             <div class="metric-v tnum" id="mPort">--</div>
             <div class="metric-s" id="mMode">--</div>
+          </button>
+          <button type="button" class="metric clickable" onclick="switchSection('permissions')">
+            <div class="metric-k"><span>权限级别</span><span class="arr">→</span></div>
+            <div class="metric-v tnum" id="mPerms">--</div>
+            <div class="metric-s" id="mPermLevel">点击切换只读 / 开发 / 全控</div>
           </button>
           <button type="button" class="metric clickable" onclick="switchSection('roots')">
             <div class="metric-k"><span>授权目录</span><span class="arr">→</span></div>
             <div class="metric-v tnum" id="mRoots">--</div>
-            <div class="metric-s">点击管理白名单与磁盘</div>
+            <div class="metric-s">文件与终端访问范围</div>
           </button>
-          <button type="button" class="metric clickable" onclick="switchSection('permissions')">
-            <div class="metric-k"><span>已开启权限</span><span class="arr">→</span></div>
-            <div class="metric-v tnum" id="mPerms">--</div>
-            <div class="metric-s">点击切换只读/开发/全控</div>
+          <button type="button" class="metric clickable" onclick="switchSection('logs')">
+            <div class="metric-k"><span>运行时长</span><span class="arr">→</span></div>
+            <div class="metric-v tnum" id="mUptime">--</div>
+            <div class="metric-s" id="mPlatform">Go Runtime</div>
           </button>
         </div>
 
         <div>
           <div class="card">
             <div class="card-h">
-              <h3>MCP 接入与鉴权密钥</h3>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h3>快速接入</h3>
+                <span class="tag" id="overviewModeBadge">仅本地</span>
+              </div>
               <span class="sub">Streamable HTTP · JSON-RPC 2.0</span>
             </div>
             <div class="card-b">
-              <div class="kv-label">接入地址 (Endpoint URL)</div>
+              <div class="kv-label">MCP 接入地址</div>
               <div class="endpoint-box">
                 <div class="endpoint-text" id="mcpUrlText">加载中...</div>
-                <button class="btn icon sm" id="revealBtn" onclick="toggleReveal()" title="显示或隐藏密钥">
+                <button class="btn icon sm reveal-eye-btn" id="revealBtn" onclick="toggleReveal()" title="显示或隐藏密钥" aria-pressed="false">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
                 </button>
-                <button class="btn sm primary" id="copyUrlBtn" onclick="copyMcpUrl(this)">复制</button>
+                <button class="btn sm primary" id="copyUrlBtn" onclick="copyMcpUrl(this)">复制地址</button>
               </div>
               <div class="kv-label" style="margin-top:12px">连接鉴权密钥 (Secret Key)</div>
               <div class="endpoint-box">
@@ -596,10 +616,9 @@ tr:hover td{background:var(--surface-2)}
                 <button class="btn sm" onclick="copyText(state.data?.secretKey || '', '已复制连接鉴权密钥', this)">复制</button>
                 <button class="btn sm" onclick="openSecretModal()">修改 / 重置</button>
               </div>
-              <div class="btn-group" style="margin-top:14px">
-                <button class="btn" onclick="switchSection('tunnel')">配置公网隧道</button>
-                <button class="btn" onclick="switchSection('roots')">管理授权目录</button>
-                <button class="btn" onclick="switchSection('permissions')">调整权限开关</button>
+              <div class="hint-bar" id="overviewLocalHint" style="display:none">
+                <span>当前仅允许本机回环访问。需要从手机、云端或远程客户端接入？</span>
+                <button type="button" class="btn sm primary" onclick="switchSection('tunnel')">开启公网隧道 →</button>
               </div>
             </div>
           </div>
@@ -617,7 +636,7 @@ tr:hover td{background:var(--surface-2)}
             <div class="card-b">
               <pre class="code-block" id="snippetCode">加载中...</pre>
               <div class="btn-group" style="margin-top:12px">
-                <button class="btn sm" onclick="copySnippet(this)">复制配置代码</button>
+                <button class="btn sm primary" onclick="copySnippet(this)">复制配置（自动含完整密钥）</button>
               </div>
             </div>
           </div>
@@ -709,8 +728,8 @@ tr:hover td{background:var(--surface-2)}
 
             <div class="btn-group" style="margin-top:16px">
               <button class="btn primary" id="tunnelStartBtn" onclick="startSelectedTunnel()">开启公网隧道</button>
-              <button class="btn" id="tunnelSaveBtn" onclick="saveTunnelConfig()">保存隧道配置</button>
               <button class="btn" onclick="loadAll(true)">重新检测客户端</button>
+              <span class="sub" style="margin-left:auto;font-size:12px;color:var(--text-3)">参数修改自动保存</span>
             </div>
           </div>
         </div>
@@ -721,13 +740,16 @@ tr:hover td{background:var(--surface-2)}
         <div class="sec-head">
           <div>
             <h2>权限控制</h2>
-            <p>所有开关实时生效，并会立即向已连接的 MCP 客户端广播工具列表变更。</p>
+            <p>开关实时生效，并立即向已连接的 MCP 客户端同步工具列表。</p>
           </div>
           <div class="btn-group" id="permPresetGroup">
-            <button class="btn sm" data-preset="readonly" onclick="applyPreset('readonly')">仅只读</button>
-            <button class="btn sm" data-preset="dev" onclick="applyPreset('dev')">开发模式</button>
-            <button class="btn sm" data-preset="full" onclick="applyPreset('full')">完全控制</button>
+            <button class="btn sm" data-preset="readonly" onclick="applyPreset('readonly')" title="仅允许读取与检索，禁止写入和命令执行">仅只读</button>
+            <button class="btn sm" data-preset="dev" onclick="applyPreset('dev')" title="允许文件读写、安全命令与截图，禁止任意命令与键鼠控制">开发模式</button>
+            <button class="btn sm" data-preset="full" onclick="applyPreset('full')" title="开放所有读写、任意命令与桌面键鼠控制">完全控制</button>
           </div>
+        </div>
+        <div class="hint-bar" id="permPresetDesc" style="margin-top:0;margin-bottom:14px">
+          <span id="permPresetDescText">当前权限组合：加载中...</span>
         </div>
 
         <div class="card">
@@ -792,21 +814,6 @@ tr:hover td{background:var(--surface-2)}
 
         <div class="card">
           <div class="card-h">
-            <h3>上传文件到本机</h3>
-            <span class="sub mono" id="fileUploadTargetLabel">未选择目标目录</span>
-          </div>
-          <div class="card-b">
-            <div class="dropzone" id="fileDropzone" onclick="document.getElementById('fileUploadInput').click()">
-              <input id="fileUploadInput" type="file" multiple style="display:none" onchange="handleFileUploadSelection(this.files)" />
-              <div style="font-size:14px;font-weight:500;margin-bottom:4px">点击选择文件或拖拽到此处上传</div>
-              <div style="font-size:12.5px;color:var(--text-3)">将上传至当前浏览目录（单次最大 256 MB，需开启文件写入权限）</div>
-            </div>
-            <div id="fileUploadStatus" class="row-desc" style="margin-top:8px;display:none"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">
             <h3>本机授权文件浏览</h3>
             <div class="btn-group">
               <select id="fileShareTtl" class="input" style="height:28px;width:auto;font-size:12px;padding:0 8px" title="临时链接有效期">
@@ -828,6 +835,21 @@ tr:hover td{background:var(--surface-2)}
             <div style="border:1px solid var(--border);border-radius:var(--radius-sm);max-height:380px;overflow:auto" id="fileBrowserList">
               <div class="empty">切换到此页面自动加载...</div>
             </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>上传文件到当前目录</h3>
+            <span class="sub mono" id="fileUploadTargetLabel">请先在上方进入目标目录</span>
+          </div>
+          <div class="card-b">
+            <div class="dropzone disabled" id="fileDropzone" onclick="if(fileState.path)document.getElementById('fileUploadInput').click();else toast('请先在上方点击进入一个目标文件夹', true)">
+              <input id="fileUploadInput" type="file" multiple style="display:none" onchange="handleFileUploadSelection(this.files)" />
+              <div id="fileDropzoneTitle" style="font-size:14px;font-weight:500;margin-bottom:4px">请先在上方点击进入目标文件夹</div>
+              <div id="fileDropzoneDesc" style="font-size:12.5px;color:var(--text-3)">进入具体目录后即可点击或拖拽上传（单次最大 256 MB，需开启文件写入权限）</div>
+            </div>
+            <div id="fileUploadStatus" class="row-desc" style="margin-top:8px;display:none"></div>
           </div>
         </div>
 
@@ -858,22 +880,22 @@ tr:hover td{background:var(--surface-2)}
         </div>
 
         <div class="metrics" style="margin-bottom:14px">
-          <div class="metric">
+          <button type="button" class="metric clickable" onclick="setMcpFilter('all')">
             <div class="metric-k"><span>已配置服务</span></div>
             <div class="metric-v tnum" id="mcpMetricTotal">0</div>
-          </div>
-          <div class="metric">
+          </button>
+          <button type="button" class="metric clickable" onclick="setMcpFilter('connected')">
             <div class="metric-k"><span>已连接</span></div>
             <div class="metric-v tnum" id="mcpMetricConn" style="color:var(--ok)">0</div>
-          </div>
-          <div class="metric">
+          </button>
+          <button type="button" class="metric clickable" onclick="setMcpFilter('connected')">
             <div class="metric-k"><span>已暴露工具</span></div>
             <div class="metric-v tnum" id="mcpMetricTools">0</div>
-          </div>
-          <div class="metric">
+          </button>
+          <button type="button" class="metric clickable" onclick="setMcpFilter('error')">
             <div class="metric-k"><span>异常服务</span></div>
             <div class="metric-v tnum" id="mcpMetricErr">0</div>
-          </div>
+          </button>
         </div>
 
         <div class="card">
@@ -917,22 +939,22 @@ tr:hover td{background:var(--surface-2)}
         </div>
 
         <div class="metrics" style="margin-bottom:14px">
-          <div class="metric">
+          <button type="button" class="metric clickable" onclick="setSkillStatusFilter('all')">
             <div class="metric-k"><span>本机技能总数</span></div>
             <div class="metric-v tnum" id="skillMetricTotal">0</div>
-          </div>
-          <div class="metric">
+          </button>
+          <button type="button" class="metric clickable" onclick="setSkillStatusFilter('enabled')">
             <div class="metric-k"><span>已启用</span></div>
             <div class="metric-v tnum" id="skillMetricEnabled" style="color:var(--ok)">0</div>
-          </div>
-          <div class="metric">
+          </button>
+          <button type="button" class="metric clickable" onclick="setSkillStatusFilter('pinned')">
             <div class="metric-k"><span>已置顶</span></div>
             <div class="metric-v tnum" id="skillMetricPinned">0</div>
-          </div>
-          <div class="metric">
+          </button>
+          <button type="button" class="metric clickable" onclick="setSkillStatusFilter('disabled')">
             <div class="metric-k"><span>来源目录</span></div>
             <div class="metric-v tnum" id="skillMetricSources">0</div>
-          </div>
+          </button>
         </div>
 
         <div class="card">
@@ -996,73 +1018,68 @@ tr:hover td{background:var(--surface-2)}
         <div class="sec-head">
           <div>
             <h2>服务与安全</h2>
-            <p>管理节点名称、二次验证 Control PIN，以及查看本机已发现的智能体引擎。</p>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h"><h3>节点标识与图标</h3><span class="sub">显示在 MCP 客户端与管理控制台顶部，修改自动持久化到 .env</span></div>
-          <div class="card-b">
-            <form id="serverNameForm" class="input-row">
-              <input id="serverNameInput" class="input" type="text" maxlength="80" placeholder="例如 LocalMCP (Workstation)" />
-              <button class="btn primary" type="submit">保存名称</button>
-            </form>
-            <div style="margin-top:14px">
-              <div class="field-label">设备图标预设</div>
-              <div class="preset-icons" id="presetIcons"></div>
-            </div>
+            <p>管理节点运行参数、鉴权保护、本机智能体引擎与在线热更新。</p>
           </div>
         </div>
 
         <div class="card">
           <div class="card-h">
-            <h3>连接鉴权密钥 (Secret Key)</h3>
-            <span class="sub">用于 MCP 接入与控制台登录，支持手动指定任意值</span>
-          </div>
-          <div class="card-b">
-            <div class="endpoint-box" style="margin-bottom:12px">
-              <div class="endpoint-text" id="secretKeyDisplay">加载中...</div>
-              <button class="btn icon sm" type="button" onclick="toggleReveal()" title="显示或隐藏密钥">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-              </button>
-              <button class="btn sm" type="button" onclick="copyText(state.data?.secretKey || '', '已复制连接鉴权密钥', this)">复制</button>
-            </div>
-            <form id="secretKeyForm" class="input-row">
-              <input id="secretKeyInput" class="input mono" type="text" placeholder="输入自定义连接鉴权密钥（不含空格）" autocomplete="off" />
-              <button class="btn primary" type="submit">保存自定义密钥</button>
-              <button class="btn" type="button" onclick="rotateRandomSecret()">随机生成</button>
-            </form>
-            <div class="row-desc" style="margin-top:8px">修改后立即持久化到 .env，当前浏览器会自动保持登录，外部客户端需同步更新密钥。</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">
-            <h3>启动与端口配置</h3>
-            <span class="sub">持久化到 .env，端口修改后重启生效</span>
+            <h3>节点与运行</h3>
+            <span class="tag" id="autostartTag">未安装自启</span>
           </div>
           <div class="card-b">
             <div class="row">
-              <div>
-                <div class="row-title">启动时自动打开浏览器控制台</div>
-                <div class="row-desc">运行 localmcp 时自动在系统默认浏览器中打开 /admin 管理页面</div>
+              <div style="flex:1;min-width:160px">
+                <div class="row-title">节点名称</div>
+                <div class="row-desc">显示在 MCP 客户端与控制台顶部</div>
               </div>
-              <button type="button" class="switch" id="autoOpenSwitch" role="switch" aria-checked="true" onclick="toggleAutoOpen()"></button>
+              <form id="serverNameForm" class="input-row" style="flex:1;max-width:340px">
+                <input id="serverNameInput" class="input" type="text" maxlength="80" placeholder="例如 LocalMCP (Workstation)" />
+                <button class="btn primary sm" type="submit">保存</button>
+              </form>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-title">设备图标</div>
+                <div class="row-desc">在多节点协作列表中区分当前设备</div>
+              </div>
+              <div class="preset-icons" id="presetIcons"></div>
             </div>
             <div class="row">
               <div style="flex:1">
                 <div class="row-title">监听端口 (PORT)</div>
-                <div class="row-desc">默认 8787，修改保存后下次启动生效</div>
+                <div class="row-desc">默认 8787，修改后需重启生效</div>
               </div>
               <form id="portForm" class="input-row" style="width:200px">
                 <input id="portInput" class="input mono" type="number" min="1" max="65535" value="8787" />
                 <button class="btn primary sm" type="submit">保存</button>
               </form>
             </div>
+            <div id="portRestartHint" class="hint-bar" style="display:none;margin:0 0 10px">
+              <span>端口已保存到 .env，重启服务后将使用新端口监听。</span>
+              <button type="button" class="btn sm primary" onclick="confirmRestartServer()">立即重启生效</button>
+            </div>
             <div class="row">
               <div>
-                <div class="row-title">配置文件路径 (.env)</div>
-                <div class="row-desc mono" id="envPathText">从磁盘读取并持久化环境变量配置</div>
+                <div class="row-title">启动时自动打开控制台</div>
+                <div class="row-desc">运行 localmcp 时自动在默认浏览器打开 /admin</div>
+              </div>
+              <button type="button" class="switch" id="autoOpenSwitch" role="switch" aria-checked="true" onclick="toggleAutoOpen()"></button>
+            </div>
+            <div class="row">
+              <div style="min-width:0">
+                <div class="row-title">开机自动启动</div>
+                <div class="row-desc mono" id="autostartPath" style="overflow:hidden;text-overflow:ellipsis">随系统登录自动启动</div>
+              </div>
+              <div class="btn-group">
+                <button class="btn sm primary" id="autostartInstallBtn" onclick="toggleAutostart('install')">安装自启</button>
+                <button class="btn sm" id="autostartUninstallBtn" onclick="toggleAutostart('uninstall')">卸载自启</button>
+              </div>
+            </div>
+            <div class="row">
+              <div style="min-width:0">
+                <div class="row-title">配置文件 (.env)</div>
+                <div class="row-desc mono" id="envPathText" style="overflow:hidden;text-overflow:ellipsis">从磁盘读取并持久化环境变量配置</div>
               </div>
               <button class="btn sm" onclick="reloadCfg()">重新加载</button>
             </div>
@@ -1071,56 +1088,72 @@ tr:hover td{background:var(--surface-2)}
 
         <div class="card">
           <div class="card-h">
-            <h3>Control PIN 二次保护</h3>
-            <span class="tag" id="pinStatusTag">未设置</span>
+            <h3>安全与鉴权</h3>
+            <span class="tag" id="pinStatusTag">PIN 未设置</span>
           </div>
           <div class="card-b">
-            <p style="margin:0 0 12px;font-size:13px;color:var(--text-2)">启用后，执行写入、Shell 或桌面控制等敏感工具时需提供此 PIN 码。留空保存可清除 PIN。</p>
-            <form id="pinForm" class="input-row">
-              <input id="pinInput" class="input mono" type="password" placeholder="输入新 Control PIN（留空即清除）" autocomplete="new-password" />
-              <button class="btn primary" type="submit">更新 PIN</button>
+            <div class="kv-label">连接鉴权密钥 (Secret Key)</div>
+            <div class="endpoint-box" style="margin-bottom:10px">
+              <div class="endpoint-text" id="secretKeyDisplay">加载中...</div>
+              <button class="btn icon sm reveal-eye-btn" type="button" onclick="toggleReveal()" title="显示或隐藏密钥" aria-pressed="false">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+              <button class="btn sm" type="button" onclick="copyText(state.data?.secretKey || '', '已复制连接鉴权密钥', this)">复制</button>
+            </div>
+            <form id="secretKeyForm" class="input-row">
+              <input id="secretKeyInput" class="input mono" type="text" placeholder="输入自定义密钥（不含空格）" autocomplete="off" />
+              <button class="btn primary" type="submit">保存密钥</button>
+              <button class="btn" type="button" onclick="rotateRandomSecret()">随机生成</button>
             </form>
+            <div class="row-desc" style="margin-top:6px;margin-bottom:16px">修改后当前浏览器保持登录，外部 MCP 客户端需同步更新密钥。</div>
+
+            <div class="row" style="padding-top:14px;border-top:1px solid var(--border);border-bottom:0;flex-direction:column;align-items:stretch;gap:8px">
+              <div>
+                <div class="row-title">Control PIN 二次保护</div>
+                <div class="row-desc">启用后，通过 OAuth 执行写入、终端或桌面控制等敏感操作需提供此 PIN（留空保存即清除）。</div>
+              </div>
+              <form id="pinForm" class="input-row">
+                <input id="pinInput" class="input mono" type="password" placeholder="输入新 Control PIN（留空即清除）" autocomplete="new-password" />
+                <button class="btn primary" type="submit">更新 PIN</button>
+              </form>
+            </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h"><h3>本机智能体引擎与配额</h3><span class="sub tnum" id="quotaSummarySub">自动检测本地 CLI 与任务统计</span></div>
+          <div class="card-h">
+            <h3>本机智能体与协作节点</h3>
+            <span class="sub tnum" id="quotaSummarySub">自动检测本地 CLI 与任务统计</span>
+          </div>
           <div class="card-b">
             <div class="engines-grid" id="enginesGrid"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h"><h3>协作节点 (Collab Nodes)</h3><span class="sub">记录局域网或公网中的其他 LocalMCP 节点</span></div>
-          <div class="card-b">
-            <form id="addCollabForm" class="form-grid" style="margin-top:0;margin-bottom:14px">
-              <input id="collabName" class="input" type="text" placeholder="节点名称，如 Mac Studio" />
-              <div class="input-row">
-                <input id="collabUrl" class="input mono" type="text" placeholder="https://... 或 http://192.168.x.x:8787" />
-                <button class="btn primary" type="submit">添加</button>
-              </div>
-            </form>
-            <div id="collabList"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h"><h3>系统服务与在线热更新</h3><span class="tag" id="autostartTag">未安装</span></div>
-          <div class="card-b">
-            <div class="row">
-              <div>
-                <div class="row-title">开机自动启动</div>
-                <div class="row-desc mono" id="autostartPath">注册当前可执行文件随系统登录自动启动</div>
-              </div>
-              <div class="btn-group">
-                <button class="btn sm primary" id="autostartInstallBtn" onclick="toggleAutostart('install')">安装自启</button>
-                <button class="btn sm" id="autostartUninstallBtn" onclick="toggleAutostart('uninstall')">卸载自启</button>
-              </div>
+            <div id="enginesToggleWrap" style="margin-top:10px;display:none">
+              <button type="button" class="btn sm" id="enginesToggleBtn" onclick="toggleShowAllEngines()">展开未安装引擎</button>
             </div>
-            <div class="row">
+            <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
+              <div class="kv-label">协作节点 (Collab Nodes) · 记录局域网或公网中的其他 LocalMCP 节点</div>
+              <form id="addCollabForm" class="form-grid" style="margin-top:8px;margin-bottom:10px">
+                <input id="collabName" class="input" type="text" placeholder="节点名称，如 Mac Studio" />
+                <div class="input-row">
+                  <input id="collabUrl" class="input mono" type="text" placeholder="https://... 或 http://192.168.x.x:8787" />
+                  <button class="btn primary" type="submit">添加</button>
+                </div>
+              </form>
+              <div id="collabList"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>版本与更新</h3>
+            <span class="tag mono">v__VERSION__</span>
+          </div>
+          <div class="card-b">
+            <div class="row" style="padding:0;border:0">
               <div style="flex:1;min-width:0">
-                <div class="row-title">版本检查与在线热更新</div>
-                <div class="row-desc" id="updateCheckText">当前版本 v__VERSION__（支持从 GitHub Releases 下载并原子替换重启）</div>
+                <div class="row-title">在线热更新</div>
+                <div class="row-desc" id="updateCheckText">支持从 GitHub Releases 检查、校验并原子替换重启</div>
                 <div id="updateProgressWrap" style="display:none;margin-top:8px">
                   <div style="height:6px;background:var(--surface-3);border-radius:999px;overflow:hidden">
                     <div id="updateProgressBar" style="height:100%;width:0%;background:var(--focus);transition:width .2s"></div>
@@ -1221,7 +1254,7 @@ tr:hover td{background:var(--surface-2)}
 <div class="modal-backdrop" id="secretModal" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-b">
-      <h3>修改 / 重置连接鉴权密钥</h3>
+      <div class="modal-head"><h3>修改 / 重置连接鉴权密钥</h3><button type="button" class="modal-close" onclick="closeSecretModal()" aria-label="关闭">×</button></div>
       <p style="margin-bottom:12px">可手动输入任意自定义密钥（不含空格），或直接点击「随机生成」。修改后当前浏览器会话会自动保持登录。</p>
       <input id="modalSecretInput" class="input mono" type="text" placeholder="输入自定义密钥（留空则点击随机生成）" autocomplete="off" />
     </div>
@@ -1237,7 +1270,7 @@ tr:hover td{background:var(--surface-2)}
 <div class="modal-backdrop" id="mcpEditModal" role="dialog" aria-modal="true">
   <div class="modal wide">
     <div class="modal-b" style="max-height:78vh;overflow-y:auto">
-      <h3 id="mcpModalTitle">添加外部 MCP 服务</h3>
+      <div class="modal-head"><h3 id="mcpModalTitle">添加外部 MCP 服务</h3><button type="button" class="modal-close" onclick="closeMcpModal()" aria-label="关闭">×</button></div>
       <input type="hidden" id="mcpPrevName" />
       <div class="form-grid" style="margin-top:10px">
         <div>
@@ -1299,7 +1332,7 @@ tr:hover td{background:var(--surface-2)}
 <div class="modal-backdrop" id="mcpImportModal" role="dialog" aria-modal="true">
   <div class="modal wide">
     <div class="modal-b">
-      <h3>粘贴 MCP JSON 配置导入</h3>
+      <div class="modal-head"><h3>粘贴 MCP JSON 配置导入</h3><button type="button" class="modal-close" onclick="closeMcpImportModal()" aria-label="关闭">×</button></div>
       <p style="margin-bottom:10px">兼容 Claude Desktop、Cursor、VS Code、Antigravity 的 <span class="mono">{"mcpServers": {...}}</span> 格式。</p>
       <textarea id="mcpImportJson" class="textarea mono" style="min-height:190px" placeholder='{"mcpServers": {"memory": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]}}}'></textarea>
       <label style="display:inline-flex;align-items:center;gap:6px;margin-top:10px;font-size:12.5px;color:var(--text-2);cursor:pointer">
@@ -1363,7 +1396,7 @@ tr:hover td{background:var(--surface-2)}
 <div class="modal-backdrop" id="confirmModal" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-b">
-      <h3 id="modalTitle">确认操作</h3>
+      <div class="modal-head"><h3 id="modalTitle">确认操作</h3><button type="button" class="modal-close" onclick="closeModal()" aria-label="关闭">×</button></div>
       <p id="modalDesc"></p>
     </div>
     <div class="modal-f">
@@ -1386,7 +1419,10 @@ const state = {
   autoRefresh: false,
   autoTimer: null,
   uptimeBase: 0,
-  uptimeFetchedAt: Date.now()
+  uptimeFetchedAt: Date.now(),
+  showAllEngines: false,
+  slowRetries: 0,
+  slowTimer: null
 };
 
 const permGroups = {
@@ -1494,6 +1530,22 @@ function formatTime(iso) {
   return d.toLocaleTimeString('zh-CN', { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
 }
 
+function formatExpiry(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  const diffMin = Math.round((d.getTime() - Date.now()) / 60000);
+  const hhmm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const datePart = sameDay ? hhmm : ((d.getMonth() + 1) + '/' + d.getDate() + ' ' + hhmm);
+  if (diffMin <= 0) return '即将过期 · ' + datePart;
+  if (diffMin < 60) return '剩余 ' + diffMin + ' 分钟 · ' + datePart;
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  return '剩余 ' + hrs + ' 小时' + (mins > 0 ? (mins + ' 分') : '') + ' · ' + datePart;
+}
+
 function buildSnippet(type) {
   const d = state.data;
   if (!d) return '';
@@ -1516,6 +1568,19 @@ function buildSnippet(type) {
   return 'curl -s -X POST \\\n  -H "Content-Type: application/json" \\\n  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\' \\\n  "' + url + '"';
 }
 
+const permPresets = {
+  readonly: { label: '仅只读', desc: '仅允许读取文件与检索，禁止修改文件、执行命令和桌面控制。', flags: { allowWrites: false, allowShell: false, allowUnsafeShell: false, allowScreenshot: false, allowOpen: false, allowGui: false, allowAgents: true } },
+  dev: { label: '开发模式', desc: '允许读写文件、安全白名单命令与截图，禁止任意命令与键鼠控制。', flags: { allowWrites: true, allowShell: true, allowUnsafeShell: false, allowScreenshot: true, allowOpen: true, allowGui: false, allowAgents: true } },
+  full: { label: '完全控制', desc: '已开放全部读写、任意命令与桌面键鼠自动化能力，请妥善保管密钥。', flags: { allowWrites: true, allowShell: true, allowUnsafeShell: true, allowScreenshot: true, allowOpen: true, allowGui: true, allowAgents: true } }
+};
+
+function detectPermPreset(perms) {
+  for (const [key, item] of Object.entries(permPresets)) {
+    if (Object.keys(item.flags).every(k => !!perms[k] === !!item.flags[k])) return key;
+  }
+  return 'custom';
+}
+
 function renderOverview() {
   const d = state.data;
   if (!d) return;
@@ -1524,8 +1589,18 @@ function renderOverview() {
   document.getElementById('deviceIdTag').textContent = d.deviceId || '-';
   document.getElementById('mUptime').textContent = formatUptime(state.uptimeBase);
   document.getElementById('mPlatform').textContent = (d.platform || 'go') + ' · v' + (d.version || '');
-  document.getElementById('mPort').textContent = ':' + (d.port || 8787);
-  document.getElementById('mMode').textContent = (d.tunnel?.status === 'connected' ? ('公网 · ' + (d.tunnel.resolvedProvider || d.tunnel.mode)) : (d.connectionMode === 'local' ? '仅本地回环' : ('隧道 · ' + (d.tunnelMode || 'auto'))));
+  const isPublic = d.tunnel?.status === 'connected' && !!d.tunnel?.publicUrl;
+  document.getElementById('mPort').textContent = isPublic ? '公网 HTTPS' : (':' + (d.port || 8787));
+  document.getElementById('mMode').textContent = isPublic
+    ? ('通道 · ' + (d.tunnel.resolvedProvider || d.tunnel.mode))
+    : (d.connectionMode === 'local' ? '仅本地回环访问' : ('端口 :' + (d.port || 8787) + ' · 未连隧道'));
+  const modeBadge = document.getElementById('overviewModeBadge');
+  if (modeBadge) {
+    modeBadge.textContent = isPublic ? '公网 HTTPS' : '仅本地';
+    modeBadge.className = 'tag ' + (isPublic ? 'ok' : '');
+  }
+  const localHint = document.getElementById('overviewLocalHint');
+  if (localHint) localHint.style.display = isPublic ? 'none' : '';
   const tb = document.getElementById('navTunnelBadge');
   if (d.tunnel?.status === 'connected') {
     tb.textContent = '已连接';
@@ -1541,8 +1616,12 @@ function renderOverview() {
     tb.style.color = '';
   }
   document.getElementById('mRoots').textContent = String((d.allowedRoots || []).length);
-  const enabledPerms = Object.values(d.permissions || {}).filter(Boolean).length;
+  const perms = d.permissions || {};
+  const enabledPerms = Object.values(perms).filter(Boolean).length;
+  const presetKey = detectPermPreset(perms);
   document.getElementById('mPerms').textContent = enabledPerms + ' / 7';
+  const permLvl = document.getElementById('mPermLevel');
+  if (permLvl) permLvl.textContent = permPresets[presetKey] ? ('当前：' + permPresets[presetKey].label) : '当前：自定义权限组合';
   document.getElementById('navPermCount').textContent = enabledPerms + '/7';
   document.getElementById('navRootCount').textContent = String((d.allowedRoots || []).length);
   document.getElementById('navLogCount').textContent = String((d.recentEvents || []).length);
@@ -1611,15 +1690,15 @@ function renderTunnel() {
   }
 
   const cfHost = document.getElementById('cfHostInput');
-  if (document.activeElement !== cfHost && t.cfHostname) cfHost.value = t.cfHostname;
+  if (document.activeElement !== cfHost) cfHost.value = t.cfHostname || '';
   const frpSrv = document.getElementById('frpServerInput');
-  if (document.activeElement !== frpSrv && t.frpServer) frpSrv.value = t.frpServer;
+  if (document.activeElement !== frpSrv) frpSrv.value = t.frpServer || '';
   const frpPort = document.getElementById('frpPortInput');
-  if (document.activeElement !== frpPort && t.frpPort) frpPort.value = t.frpPort;
+  if (document.activeElement !== frpPort) frpPort.value = t.frpPort || 7000;
   const frpDom = document.getElementById('frpDomainInput');
-  if (document.activeElement !== frpDom && t.frpDomain) frpDom.value = t.frpDomain;
+  if (document.activeElement !== frpDom) frpDom.value = t.frpDomain || '';
   const tsHost = document.getElementById('tsHostInput');
-  if (tsHost && document.activeElement !== tsHost && t.tsHostname) tsHost.value = t.tsHostname;
+  if (tsHost && document.activeElement !== tsHost) tsHost.value = t.tsHostname || '';
   const cfTag = document.getElementById('cfTokenSavedTag');
   if (cfTag) cfTag.style.display = t.hasCfToken ? '' : 'none';
   const frpTag = document.getElementById('frpTokenSavedTag');
@@ -1631,15 +1710,16 @@ function renderTunnel() {
   document.getElementById('tunnelProviderGrid').innerHTML = providers.map(p => {
     const sel = state.selectedTunnelMode === p.id;
     const isActive = t.status === 'connected' && (t.resolvedProvider === p.id || t.mode === p.id);
+    const isRec = p.id === 'auto' || p.id === 'cloudflare_quick';
     const badge = isActive
       ? '<span class="tag ok">运行中</span>'
       : (p.available && !p.autoDownload
           ? '<span class="tag ok">可用</span>'
           : (p.autoDownload
-              ? '<span class="tag" style="background:rgba(37,99,235,0.08);color:#2563eb;border-color:rgba(37,99,235,0.22)">首次自动下载</span>'
+              ? '<span class="tag rec">首次自动下载</span>'
               : '<span class="tag">缺少 ' + esc(p.binary || '客户端') + '</span>'));
     return '<button type="button" class="provider-card' + (sel ? ' selected' : '') + '" onclick="selectTunnelMode(\'' + p.id + '\')">' +
-      '<div class="provider-top"><span class="provider-name">' + esc(p.name) + '</span>' + badge + '</div>' +
+      '<div class="provider-top"><span class="provider-name">' + esc(p.name) + (isRec && !isActive ? ' <span class="tag rec" style="margin-left:4px">推荐</span>' : '') + '</span>' + badge + '</div>' +
       '<div class="provider-desc">' + esc(tunnelDescriptions[p.id] || '') + '</div>' +
     '</button>';
   }).join('');
@@ -1764,11 +1844,12 @@ function renderPermissions() {
   const perms = state.data?.permissions || {};
   const renderList = (items) => items.map(item => {
     const on = !!perms[item.key];
+    const depOff = item.key === 'allowUnsafeShell' && !perms.allowShell;
     return '<div class="row">' +
       '<div>' +
-        '<div class="row-title"><span>' + esc(item.title) + '</span>' +
-        '<span class="tag">' + esc(item.env) + '</span>' +
+        '<div class="row-title"><span title="环境变量：' + esc(item.env) + '">' + esc(item.title) + '</span>' +
         (item.risk ? '<span class="tag warn">高权限</span>' : '') +
+        (depOff ? '<span class="tag">需先开启终端命令</span>' : '') +
         '</div>' +
         '<div class="row-desc">' + esc(item.desc) + '</div>' +
       '</div>' +
@@ -1778,16 +1859,19 @@ function renderPermissions() {
   document.getElementById('permGroupCore').innerHTML = renderList(permGroups.core);
   document.getElementById('permGroupDesktop').innerHTML = renderList(permGroups.desktop);
 
-  const presets = {
-    readonly: { allowWrites: false, allowShell: false, allowUnsafeShell: false, allowScreenshot: false, allowOpen: false, allowGui: false, allowAgents: true },
-    dev: { allowWrites: true, allowShell: true, allowUnsafeShell: false, allowScreenshot: true, allowOpen: true, allowGui: false, allowAgents: true },
-    full: { allowWrites: true, allowShell: true, allowUnsafeShell: true, allowScreenshot: true, allowOpen: true, allowGui: true, allowAgents: true }
-  };
+  const presetKey = detectPermPreset(perms);
   document.querySelectorAll('#permPresetGroup button[data-preset]').forEach(btn => {
-    const p = presets[btn.dataset.preset];
-    const match = p && Object.keys(p).every(k => !!perms[k] === !!p[k]);
-    btn.classList.toggle('primary', !!match);
+    btn.classList.toggle('primary', btn.dataset.preset === presetKey);
   });
+  const descEl = document.getElementById('permPresetDescText');
+  if (descEl) {
+    if (permPresets[presetKey]) {
+      descEl.textContent = '当前预设「' + permPresets[presetKey].label + '」：' + permPresets[presetKey].desc;
+    } else {
+      const enabledCount = Object.values(perms).filter(Boolean).length;
+      descEl.textContent = '当前为自定义权限组合（已开启 ' + enabledCount + ' / 7 项），也可点击上方预设快速切换。';
+    }
+  }
 }
 
 function renderRoots() {
@@ -1853,23 +1937,39 @@ function renderSettings() {
   const skDisp = document.getElementById('secretKeyDisplay');
   if (skDisp) skDisp.textContent = state.revealed ? (d.secretKey || '') : '••••••••••••••••••••••••';
   const pinTag = document.getElementById('pinStatusTag');
-  pinTag.textContent = d.hasControlPin ? '已启用' : '未设置';
+  pinTag.textContent = d.hasControlPin ? 'PIN 已启用' : 'PIN 未设置';
   pinTag.className = 'tag ' + (d.hasControlPin ? 'ok' : '');
   document.getElementById('envPathText').textContent = d.envFilePath || '从磁盘重新读取环境变量配置';
 
   const engines = Array.isArray(d.engines) ? d.engines : [];
   const q = d.quota || {};
   document.getElementById('quotaSummarySub').textContent = '总任务 ' + (q.totalTasks ?? 0) + ' · 运行中 ' + (q.runningTasks ?? 0) + ' · 已注册 Agent ' + (q.registeredAgents ?? 0);
+  const toggleWrap = document.getElementById('enginesToggleWrap');
+  const toggleBtn = document.getElementById('enginesToggleBtn');
   if (!engines.length) {
-    document.getElementById('enginesGrid').innerHTML = '<div class="empty" style="grid-column:1/-1;padding:16px">未检测到本地 CLI 引擎</div>';
+    document.getElementById('enginesGrid').innerHTML = '<div class="empty" style="grid-column:1/-1;padding:16px">' + (d.slowReady === false ? '正在检测本地 CLI 引擎...' : '未检测到本地 CLI 引擎') + '</div>';
+    if (toggleWrap) toggleWrap.style.display = 'none';
   } else {
-    document.getElementById('enginesGrid').innerHTML = engines.map(e => {
+    const sorted = engines.slice().sort((a, b) => (b.available ? 1 : 0) - (a.available ? 1 : 0));
+    const availCount = sorted.filter(e => !!e.available).length;
+    const unavailCount = sorted.length - availCount;
+    const list = (availCount > 0 && unavailCount > 0 && !state.showAllEngines) ? sorted.filter(e => !!e.available) : sorted;
+    document.getElementById('enginesGrid').innerHTML = list.map(e => {
       const ok = !!e.available;
-      return '<div class="engine-item">' +
-        '<span class="engine-name">' + esc(e.name || e.id) + '</span>' +
+      const label = e.label || e.engine || e.name || e.id || '-';
+      return '<div class="engine-item" title="' + esc(e.executable || e.reason || '') + '">' +
+        '<span class="engine-name">' + esc(label) + '</span>' +
         '<span class="tag ' + (ok ? 'ok' : '') + '">' + (ok ? '可用' : '未安装') + '</span>' +
       '</div>';
     }).join('');
+    if (toggleWrap && toggleBtn) {
+      if (availCount > 0 && unavailCount > 0) {
+        toggleWrap.style.display = '';
+        toggleBtn.textContent = state.showAllEngines ? '仅显示可用引擎' : ('展开未安装引擎 (' + unavailCount + ')');
+      } else {
+        toggleWrap.style.display = 'none';
+      }
+    }
   }
 
   // Preset icons
@@ -1884,8 +1984,13 @@ function renderSettings() {
   // Autostart
   const as = d.autostart || {};
   const asTag = document.getElementById('autostartTag');
-  asTag.textContent = as.installed ? '已安装' : '未安装';
-  asTag.className = 'tag ' + (as.installed ? 'ok' : '');
+  if (d.slowReady === false && !as.path && !as.installed) {
+    asTag.textContent = '检测中...';
+    asTag.className = 'tag';
+  } else {
+    asTag.textContent = as.installed ? '已安装自启' : '未安装自启';
+    asTag.className = 'tag ' + (as.installed ? 'ok' : '');
+  }
   document.getElementById('autostartPath').textContent = as.path || '注册当前可执行文件随系统登录自动启动';
   document.getElementById('autostartInstallBtn').style.display = as.installed ? 'none' : '';
   document.getElementById('autostartUninstallBtn').style.display = as.installed ? '' : 'none';
@@ -1905,6 +2010,11 @@ function renderSettings() {
       '</div>'
     ).join('');
   }
+}
+
+function toggleShowAllEngines() {
+  state.showAllEngines = !state.showAllEngines;
+  renderSettings();
 }
 
 const skillState = { status: 'all', source: 'all', list: [], filteredNames: [], previewName: '', previewPath: '', saveTimer: null };
@@ -2000,7 +2110,10 @@ function renderSkills() {
   skillState.filteredNames = rows.map(({ s }) => String(s.name || '')).filter(Boolean);
 
   if (!rows.length) {
-    document.getElementById('skillsList').innerHTML = '<div class="empty" style="padding:24px">未发现匹配的技能，可点击右上角「重新扫描本机 Skills」刷新。</div>';
+    const emptyMsg = (d.slowReady === false && !all.length)
+      ? '正在扫描本机技能...'
+      : '未发现匹配的技能，可点击右上角「重新扫描本机 Skills」刷新。';
+    document.getElementById('skillsList').innerHTML = '<div class="empty" style="padding:24px">' + emptyMsg + '</div>';
     return;
   }
   document.getElementById('skillsList').innerHTML = rows.map(({ s, idx }) => {
@@ -2011,13 +2124,12 @@ function renderSkills() {
     return '<div class="row" style="' + (!isOn ? 'opacity:0.75' : '') + '">' +
       '<div style="min-width:0;flex:1">' +
         '<div class="row-title">' +
-          '<span class="mono">' + esc(name) + '</span>' +
+          '<span class="mono" title="' + esc(s.path || '') + '">' + esc(name) + '</span>' +
           (s.source ? '<span class="tag">' + esc(s.source) + '</span>' : '') +
           (isOn ? '<span class="tag ok">已启用</span>' : '<span class="tag">已禁用</span>') +
           (isPin ? '<span class="tag ok">已置顶</span>' : '') +
         '</div>' +
-        '<div class="row-desc">' + esc(s.description || s.path || '') + '</div>' +
-        (s.path ? '<div class="mono" style="font-size:11.5px;color:var(--text-3);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(s.path) + '">' + esc(s.path) + '</div>' : '') +
+        '<div class="row-desc" title="' + esc(s.path || '') + '">' + esc(s.description || s.path || '') + '</div>' +
       '</div>' +
       '<div class="btn-group" style="flex:none">' +
         '<button type="button" class="btn sm" onclick="openSkillPreview(' + idx + ')">预览</button>' +
@@ -2440,6 +2552,13 @@ async function loadAll(showToast) {
     updateFileSharesFromState(data.fileShares);
     updateMcpNavBadge(data.upstreamMcp);
     loadMcpServers();
+    if (data.slowReady === false && state.slowRetries < 3) {
+      state.slowRetries++;
+      clearTimeout(state.slowTimer);
+      state.slowTimer = setTimeout(() => loadAll(false), 1200);
+    } else if (data.slowReady) {
+      state.slowRetries = 0;
+    }
     if (showToast) toast('已刷新状态');
   } catch (err) {
     toast(err.message || '加载失败', true);
@@ -2468,12 +2587,7 @@ async function togglePerm(key, val) {
 }
 
 async function applyPreset(mode) {
-  const presets = {
-    readonly: { allowWrites: false, allowShell: false, allowUnsafeShell: false, allowScreenshot: false, allowOpen: false, allowGui: false, allowAgents: true },
-    dev: { allowWrites: true, allowShell: true, allowUnsafeShell: false, allowScreenshot: true, allowOpen: true, allowGui: false, allowAgents: true },
-    full: { allowWrites: true, allowShell: true, allowUnsafeShell: true, allowScreenshot: true, allowOpen: true, allowGui: true, allowAgents: true }
-  };
-  const next = presets[mode];
+  const next = permPresets[mode]?.flags;
   if (!next) return;
   try {
     await api('/api/ui/admin/config', {
@@ -2482,7 +2596,7 @@ async function applyPreset(mode) {
       body: JSON.stringify({ permissions: next })
     });
     await loadAll(false);
-    toast('已切换权限预设');
+    toast('已切换为「' + permPresets[mode].label + '」');
   } catch (err) {
     toast(err.message || '切换失败', true);
   }
@@ -2822,6 +2936,8 @@ document.getElementById('portForm').addEventListener('submit', async (e) => {
       body: JSON.stringify({ port })
     });
     await loadAll(false);
+    const hint = document.getElementById('portRestartHint');
+    if (hint) hint.style.display = '';
     toast('已保存监听端口 ' + port + '（重启后生效）');
   } catch (err) {
     toast(err.message || '保存端口失败', true);
@@ -2858,25 +2974,46 @@ async function reloadCfg() {
 
 function toggleReveal() {
   state.revealed = !state.revealed;
+  const eyeOpen = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const eyeOff = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>';
+  document.querySelectorAll('.reveal-eye-btn').forEach(btn => {
+    btn.setAttribute('aria-pressed', state.revealed ? 'true' : 'false');
+    btn.title = state.revealed ? '隐藏密钥' : '显示密钥';
+    btn.innerHTML = state.revealed ? eyeOff : eyeOpen;
+  });
   renderOverview();
   renderSettings();
 }
 
 function copyText(text, okMsg, btnEl) {
   if (!text) return;
-  navigator.clipboard.writeText(text).then(() => {
+  const done = () => {
     toast(okMsg || '已复制');
     if (btnEl && btnEl.tagName === 'BUTTON') {
-      const orig = btnEl.textContent;
+      if (!btnEl.dataset.origText) btnEl.dataset.origText = btnEl.textContent;
       btnEl.classList.add('copied');
       btnEl.textContent = '✓ 已复制';
       clearTimeout(btnEl._copyTimer);
       btnEl._copyTimer = setTimeout(() => {
         btnEl.classList.remove('copied');
-        btnEl.textContent = orig;
+        btnEl.textContent = btnEl.dataset.origText || btnEl.textContent;
       }, 1500);
     }
-  }).catch(() => toast('复制失败，请手动选择', true));
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => toast('复制失败，请手动选择', true));
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand && document.execCommand('copy');
+  document.body.removeChild(ta);
+  if (ok) done();
+  else toast('复制失败，请手动选择', true);
 }
 
 function copyMcpUrl(btnEl) {
@@ -2979,8 +3116,20 @@ async function loadFileDir(targetPath) {
     fileState.entries = Array.isArray(res.entries) ? res.entries : [];
     document.getElementById('fileCurrentPath').textContent = fileState.path || '已授权根目录';
     document.getElementById('fileUpBtn').disabled = !fileState.path;
-    const defaultDir = fileState.path || (Array.isArray(res.allowedRoots) && res.allowedRoots[0]) || '';
-    document.getElementById('fileUploadTargetLabel').textContent = defaultDir ? ('目标目录：' + defaultDir) : '未配置授权目录';
+    const dz = document.getElementById('fileDropzone');
+    const dzTitle = document.getElementById('fileDropzoneTitle');
+    const dzDesc = document.getElementById('fileDropzoneDesc');
+    if (fileState.path) {
+      document.getElementById('fileUploadTargetLabel').textContent = '目标目录：' + fileState.path;
+      if (dz) dz.classList.remove('disabled');
+      if (dzTitle) dzTitle.textContent = '点击选择文件，或将文件拖拽到此处上传';
+      if (dzDesc) dzDesc.textContent = '文件将保存到上方当前目录（单次最大 256 MB，需开启文件写入权限）';
+    } else {
+      document.getElementById('fileUploadTargetLabel').textContent = '请先在上方进入目标目录';
+      if (dz) dz.classList.add('disabled');
+      if (dzTitle) dzTitle.textContent = '请先在上方点击进入目标文件夹';
+      if (dzDesc) dzDesc.textContent = '进入具体目录后即可点击或拖拽上传（单次最大 256 MB，需开启文件写入权限）';
+    }
     const filterEl = document.getElementById('fileFilterInput');
     if (filterEl) filterEl.value = '';
     renderFileEntries();
@@ -3078,7 +3227,7 @@ function renderFileShares() {
           '<span class="tag tnum">已下载 ' + (s.downloads || 0) + (s.maxDownloads ? ('/' + s.maxDownloads) : '') + '</span>' +
         '</div>' +
         '<div class="row-desc mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(s.url) + '">' + esc(s.url) + '</div>' +
-        '<div style="font-size:11.5px;color:var(--text-3);margin-top:2px">到期：' + esc(formatTime(s.expiresAt)) + '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-3);margin-top:2px">到期：' + esc(formatExpiry(s.expiresAt)) + '</div>' +
       '</div>' +
       '<div class="btn-group" style="flex:none">' +
         '<button type="button" class="btn sm primary" onclick="copyShareUrlByIdx(' + idx + ', this)">复制链接</button>' +
@@ -3112,8 +3261,8 @@ async function revokeFileShareByIdx(idx) {
 
 async function handleFileUploadSelection(fileList) {
   if (!fileList || !fileList.length) return;
-  const targetDir = fileState.path || (state.data?.allowedRoots || [])[0] || '';
-  if (!targetDir) { toast('请先配置至少一个授权目录', true); return; }
+  const targetDir = fileState.path || '';
+  if (!targetDir) { toast('请先在上方点击进入一个目标文件夹', true); return; }
   const statusEl = document.getElementById('fileUploadStatus');
   if (statusEl) {
     statusEl.style.display = '';
@@ -3138,9 +3287,13 @@ async function handleFileUploadSelection(fileList) {
 (function initFileDropzone() {
   const dz = document.getElementById('fileDropzone');
   if (!dz) return;
-  ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('dragover'); }));
+  ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => {
+    e.preventDefault();
+    if (fileState.path) dz.classList.add('dragover');
+  }));
   ['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('dragover'); }));
   dz.addEventListener('drop', e => {
+    if (!fileState.path) { toast('请先在上方点击进入一个目标文件夹', true); return; }
     const files = e.dataTransfer?.files;
     if (files && files.length) handleFileUploadSelection(files);
   });
@@ -3543,7 +3696,8 @@ async function toggleMcpServer(idx) {
       body: JSON.stringify({ name, enabled })
     });
     if (res && res.server) {
-      mcpState.servers[idx] = res.server;
+      const curIdx = (mcpState.servers || []).findIndex(s => s.config?.name === name);
+      if (curIdx >= 0) mcpState.servers[curIdx] = res.server;
       updateMcpNavBadge(res.summary);
       renderMcpServers();
     }
@@ -3764,10 +3918,14 @@ document.addEventListener('keydown', (e) => {
     }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    if (document.querySelector('.modal-backdrop.open')) return;
     if (document.activeElement && document.activeElement.id === 'guideEditor') return;
     e.preventDefault();
     saveAllConfig();
   }
+});
+window.addEventListener('beforeunload', (e) => {
+  if (state._guideDirty) { e.preventDefault(); e.returnValue = ''; }
 });
 
 function toggleAutoRefresh() {
@@ -3784,6 +3942,9 @@ function switchSection(sec, skipHash) {
   if (!sectionTitles[sec]) sec = 'overview';
   document.querySelectorAll('.section').forEach(el => el.classList.toggle('active', el.id === 'sec-' + sec));
   document.querySelectorAll('.nav-btn[data-sec]').forEach(el => el.classList.toggle('active', el.dataset.sec === sec));
+  const activeMobile = document.querySelector('#mobileNav .nav-btn.active');
+  if (activeMobile && activeMobile.scrollIntoView) activeMobile.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  window.scrollTo({ top: 0 });
   document.getElementById('topTitle').textContent = sectionTitles[sec] || '控制台';
   if (sec === 'files' && !fileState.loaded) {
     loadFileDir('');

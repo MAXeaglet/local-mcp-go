@@ -471,6 +471,16 @@ func (a *AuthService) LookupMCPSession(id string) (MCPSession, bool) {
 	return s, ok
 }
 
+// DeleteMCPSession removes a terminated MCP session ID.
+func (a *AuthService) DeleteMCPSession(id string) {
+	if id == "" {
+		return
+	}
+	a.mu.Lock()
+	delete(a.mcpSessions, id)
+	a.mu.Unlock()
+}
+
 // --- OAuth 2.1 Endpoints ---
 
 // ProtectedResourceMetadata returns RFC 9728 OAuth protected resource metadata.

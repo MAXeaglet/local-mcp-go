@@ -130,10 +130,10 @@ func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
 	if v := strings.TrimSpace(opts.CFToken); v != "" {
 		tm.opts.CFToken = v
 	}
-	if v := strings.TrimSpace(opts.CFHostname); v != "" {
+	if v := strings.TrimSpace(opts.CFHostname); v != "" || opts.Mode == "cloudflare_auth" {
 		tm.opts.CFHostname = v
 	}
-	if v := strings.TrimSpace(opts.FRPServer); v != "" {
+	if v := strings.TrimSpace(opts.FRPServer); v != "" || opts.Mode == "frp_custom" {
 		tm.opts.FRPServer = v
 	}
 	if opts.FRPPort > 0 {
@@ -142,13 +142,13 @@ func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
 	if v := strings.TrimSpace(opts.FRPToken); v != "" {
 		tm.opts.FRPToken = v
 	}
-	if v := strings.TrimSpace(opts.FRPDomain); v != "" {
+	if v := strings.TrimSpace(opts.FRPDomain); v != "" || opts.Mode == "frp_custom" {
 		tm.opts.FRPDomain = v
 	}
 	if v := strings.TrimSpace(opts.TSAuthKey); v != "" {
 		tm.opts.TSAuthKey = v
 	}
-	if v := strings.TrimSpace(opts.TSHostname); v != "" {
+	if v := strings.TrimSpace(opts.TSHostname); v != "" || opts.Mode == "tailscale_funnel" {
 		tm.opts.TSHostname = v
 	}
 	saved := tm.opts

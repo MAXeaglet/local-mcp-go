@@ -181,19 +181,29 @@ func (m *Manager) UpsertServer(sc ServerConfig, previousName string) (ServerSnap
 		return ServerSnapshot{}, err
 	}
 	var oldClient *Client
+	var preservedDisabled []string
 	m.mu.Lock()
 	if previousName != "" && previousName != sc.Name {
 		if prev, ok := m.servers[previousName]; ok {
 			oldClient = prev.client
+			preservedDisabled = prev.cfg.DisabledTools
 			delete(m.servers, previousName)
 		}
 	}
-	if cur, ok := m.servers[sc.Name]; ok && cur.client != nil {
-		if oldClient == nil {
-			oldClient = cur.client
-		} else {
-			go cur.client.Close()
+	if cur, ok := m.servers[sc.Name]; ok {
+		if preservedDisabled == nil {
+			preservedDisabled = cur.cfg.DisabledTools
 		}
+		if cur.client != nil {
+			if oldClient == nil {
+				oldClient = cur.client
+			} else {
+				go cur.client.Close()
+			}
+		}
+	}
+	if sc.DisabledTools == nil && len(preservedDisabled) > 0 {
+		sc.DisabledTools = append([]string(nil), preservedDisabled...)
 	}
 	st := "disabled"
 	if sc.Enabled {

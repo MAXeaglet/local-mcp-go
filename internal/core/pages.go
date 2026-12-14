@@ -292,9 +292,15 @@ f.addEventListener('submit', async (e) => {
       location.replace(%q || '/admin');
       return;
     }
-    errEl.innerHTML = '<div class="alert">' + (data.error || '密钥无效，请检查后重试') + '</div>';
+    const box = document.createElement('div');
+    box.className = 'alert';
+    box.textContent = data.error || '密钥无效，请检查后重试';
+    errEl.appendChild(box);
   } catch {
-    errEl.innerHTML = '<div class="alert">无法连接到本地服务，请确认进程仍在运行</div>';
+    const box = document.createElement('div');
+    box.className = 'alert';
+    box.textContent = '无法连接到本地服务，请确认进程仍在运行';
+    errEl.appendChild(box);
   }
   btn.disabled = false;
   btn.textContent = '继续';

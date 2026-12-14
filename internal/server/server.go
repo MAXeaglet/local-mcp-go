@@ -358,6 +358,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
 		if sid != "" {
+			s.Auth.DeleteMCPSession(sid)
 			s.sseMu.Lock()
 			for c := range s.sseClients {
 				if c.sessionID == sid {

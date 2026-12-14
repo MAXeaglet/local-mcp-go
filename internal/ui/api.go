@@ -309,6 +309,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"rootStatus":     rootStatus,
 			"localDrives":    core.DetectLocalDrives(),
 			"engines":        slow.engines,
+			"slowReady":      !slow.updatedAt.IsZero(),
 			"tunnel":         u.tunnel.Snapshot(),
 			"quota":          slow.quota,
 			"autostart":      slow.autostart,
@@ -1174,6 +1175,10 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "path": abs}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/open-path":
+		if !s.AllowOpen {
+			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "已禁止打开本地目录 (ALLOW_OPEN=0)"}, nil)
+			return
+		}
 		var body struct {
 			Path string `json:"path"`
 		}
@@ -1184,6 +1189,10 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		target := strings.TrimSpace(body.Path)
 		if target == "" {
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "路径不能为空"}, nil)
+			return
+		}
+		if _, err := os.Stat(target); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "目标路径不存在: " + target}, nil)
 			return
 		}
 		if err := tools.OpenInOS(target); err != nil {

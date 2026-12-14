@@ -324,3 +324,36 @@ func TestPrefixDisambiguationAndTestConnection(t *testing.T) {
 		t.Fatalf("expected TestConnection OK with 1 tool, got %+v", res)
 	}
 }
+
+func TestUpsertServerPreservesDisabledTools(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := core.NewRuntimeConfig(tmp)
+	mgr := mcpclient.NewManager(cfg, nil)
+	defer mgr.Close()
+
+	_, err := mgr.UpsertServer(mcpclient.ServerConfig{
+		Name:          "demo",
+		Transport:     "stdio",
+		Command:       "echo",
+		Enabled:       false,
+		DisabledTools: []string{"dangerous_tool"},
+	}, "")
+	if err != nil {
+		t.Fatalf("initial upsert: %v", err)
+	}
+
+	// Editing server without DisabledTools (nil) must preserve previously disabled tools
+	snap, err := mgr.UpsertServer(mcpclient.ServerConfig{
+		Name:      "demo-renamed",
+		Transport: "stdio",
+		Command:   "echo",
+		Args:      []string{"v2"},
+		Enabled:   false,
+	}, "demo")
+	if err != nil {
+		t.Fatalf("edit upsert: %v", err)
+	}
+	if len(snap.Config.DisabledTools) != 1 || snap.Config.DisabledTools[0] != "dangerous_tool" {
+		t.Fatalf("expected DisabledTools to be preserved on edit, got %v", snap.Config.DisabledTools)
+	}
+}

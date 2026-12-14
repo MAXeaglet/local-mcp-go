@@ -515,13 +515,40 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 	if bin == "" {
 		return "", fmt.Errorf("engine %q CLI binary not found in PATH", engine)
 	}
-	cmd := core.HideWindow(exec.CommandContext(ctx, bin, args...))
-	cmd.Dir = cwd
-	cmd.Env = core.ChildEnvironment()
-	stdout, _ := cmd.StdoutPipe()
-	stderr, _ := cmd.StderrPipe()
-	if err := cmd.Start(); err != nil {
-		return "", err
+	var (
+		cmd    *exec.Cmd
+		hidden *core.HiddenProcess
+		stdout io.ReadCloser
+		stderr io.ReadCloser
+		err    error
+	)
+	if hp, used, herr := core.StartHiddenProcess(bin, args, cwd, core.ChildEnvironment(), false); used {
+		if herr != nil {
+			return "", herr
+		}
+		hidden = hp
+		stdout = hp.Stdout
+		stderr = hp.Stderr
+	} else {
+		cmd = core.HideWindow(exec.CommandContext(ctx, bin, args...))
+		cmd.Dir = cwd
+		cmd.Env = core.ChildEnvironment()
+		stdout, _ = cmd.StdoutPipe()
+		stderr, _ = cmd.StderrPipe()
+		if err = cmd.Start(); err != nil {
+			return "", err
+		}
+	}
+	var cancelStop chan struct{}
+	if hidden != nil {
+		cancelStop = make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = hidden.Kill()
+			case <-cancelStop:
+			}
+		}()
 	}
 	var all strings.Builder
 	var outMu sync.Mutex
@@ -552,8 +579,16 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 	wg.Add(2)
 	go func() { defer wg.Done(); readPipe(stdout, jsonStream) }()
 	go func() { defer wg.Done(); readPipe(stderr, false) }()
-	wg.Wait()
-	err := cmd.Wait()
+	if hidden != nil {
+		_, err = hidden.Wait()
+		close(cancelStop)
+		wg.Wait()
+		_ = stdout.Close()
+		_ = stderr.Close()
+	} else {
+		wg.Wait()
+		err = cmd.Wait()
+	}
 	return all.String(), err
 }
 

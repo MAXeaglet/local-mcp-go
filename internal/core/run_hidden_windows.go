@@ -5,6 +5,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -82,54 +83,99 @@ func buildEnvBlock(env []string) *uint16 {
 	return &block[0]
 }
 
-// RunHiddenCommand executes exe with argv on a dedicated hidden Windows desktop so neither
-// the process nor any grandchild (including Start-Process, cmd /c start, or Process.Start)
-// can ever show a window or flash on the user's desktop.
-func RunHiddenCommand(ctx context.Context, exe string, argv []string, cwd string, env []string) (stdout, stderr string, exitCode int, timedOut bool, used bool) {
+// HiddenProcess represents a running process launched on the dedicated hidden Windows desktop.
+type HiddenProcess struct {
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Stderr io.ReadCloser
+
+	mu      sync.Mutex
+	proc    syscall.Handle
+	closed  bool
+	waitCh  chan struct{}
+	exitErr error
+	code    int
+}
+
+// Wait blocks until the process exits and returns its exit code.
+func (p *HiddenProcess) Wait() (int, error) {
+	<-p.waitCh
+	return p.code, p.exitErr
+}
+
+// Kill forcibly terminates the process.
+func (p *HiddenProcess) Kill() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.proc == 0 {
+		return nil
+	}
+	return syscall.TerminateProcess(p.proc, 1)
+}
+
+// StartHiddenProcess launches exe with argv on a dedicated hidden Windows desktop so neither
+// the process nor any grandchild can show a window or flash on the user's desktop.
+func StartHiddenProcess(exe string, argv []string, cwd string, env []string, withStdin bool) (*HiddenProcess, bool, error) {
 	deskPtr := ensureHiddenDesktop()
 	if deskPtr == nil {
-		return "", "", 0, false, false
+		return nil, false, nil
 	}
 
 	resolvedExe, err := exec.LookPath(exe)
 	if err != nil {
-		return "", err.Error(), 1, false, true
+		return nil, true, err
 	}
 
 	appPtr, err := syscall.UTF16PtrFromString(resolvedExe)
 	if err != nil {
-		return "", err.Error(), 1, false, true
+		return nil, true, err
 	}
 	cmdLinePtr, err := syscall.UTF16PtrFromString(buildCommandLine(resolvedExe, argv))
 	if err != nil {
-		return "", err.Error(), 1, false, true
+		return nil, true, err
 	}
 	var cwdPtr *uint16
 	if cwd != "" {
 		cwdPtr, err = syscall.UTF16PtrFromString(cwd)
 		if err != nil {
-			return "", err.Error(), 1, false, true
+			return nil, true, err
 		}
 	}
 
-	stdinFile, err := os.Open(os.DevNull)
-	if err != nil {
-		return "", err.Error(), 1, false, true
+	var stdinChild *os.File
+	var stdinParent *os.File
+	if withStdin {
+		stdinChild, stdinParent, err = os.Pipe()
+		if err != nil {
+			return nil, true, err
+		}
+	} else {
+		stdinChild, err = os.Open(os.DevNull)
+		if err != nil {
+			return nil, true, err
+		}
 	}
+
 	outR, outW, err := os.Pipe()
 	if err != nil {
-		_ = stdinFile.Close()
-		return "", err.Error(), 1, false, true
+		_ = stdinChild.Close()
+		if stdinParent != nil {
+			_ = stdinParent.Close()
+		}
+		return nil, true, err
 	}
 	errR, errW, err := os.Pipe()
 	if err != nil {
-		_ = stdinFile.Close()
+		_ = stdinChild.Close()
+		if stdinParent != nil {
+			_ = stdinParent.Close()
+		}
 		_ = outR.Close()
 		_ = outW.Close()
-		return "", err.Error(), 1, false, true
+		return nil, true, err
 	}
 
-	_ = syscall.SetHandleInformation(syscall.Handle(stdinFile.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT)
+	_ = syscall.SetHandleInformation(syscall.Handle(stdinChild.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT)
 	_ = syscall.SetHandleInformation(syscall.Handle(outW.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT)
 	_ = syscall.SetHandleInformation(syscall.Handle(errW.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT)
 
@@ -138,7 +184,7 @@ func RunHiddenCommand(ctx context.Context, exe string, argv []string, cwd string
 		Desktop:    deskPtr,
 		Flags:      startfUseShowWindow | startfUseStdHandles,
 		ShowWindow: swHide,
-		StdInput:   syscall.Handle(stdinFile.Fd()),
+		StdInput:   syscall.Handle(stdinChild.Fd()),
 		StdOutput:  syscall.Handle(outW.Fd()),
 		StdErr:     syscall.Handle(errW.Fd()),
 	}
@@ -161,41 +207,76 @@ func RunHiddenCommand(ctx context.Context, exe string, argv []string, cwd string
 	)
 
 	// Close child-side handles in parent immediately so pipe EOF triggers when child exits.
-	_ = stdinFile.Close()
+	_ = stdinChild.Close()
 	_ = outW.Close()
 	_ = errW.Close()
 
 	if err != nil {
+		if stdinParent != nil {
+			_ = stdinParent.Close()
+		}
 		_ = outR.Close()
 		_ = errR.Close()
-		return "", err.Error(), 1, false, true
+		return nil, true, err
 	}
 
 	_ = syscall.CloseHandle(pi.Thread)
-	defer syscall.CloseHandle(pi.Process)
+
+	hp := &HiddenProcess{
+		Stdin:  stdinParent,
+		Stdout: outR,
+		Stderr: errR,
+		proc:   pi.Process,
+		waitCh: make(chan struct{}),
+	}
+	go func() {
+		_, _ = syscall.WaitForSingleObject(pi.Process, syscall.INFINITE)
+		var code uint32
+		if err := syscall.GetExitCodeProcess(pi.Process, &code); err == nil && code != stillActiveExitCode {
+			hp.code = int(code)
+			if hp.code != 0 {
+				hp.exitErr = fmt.Errorf("exit status %d", hp.code)
+			}
+		}
+		hp.mu.Lock()
+		hp.closed = true
+		_ = syscall.CloseHandle(hp.proc)
+		hp.proc = 0
+		hp.mu.Unlock()
+		close(hp.waitCh)
+	}()
+
+	return hp, true, nil
+}
+
+// RunHiddenCommand executes exe with argv on a dedicated hidden Windows desktop so neither
+// the process nor any grandchild (including Start-Process, cmd /c start, or Process.Start)
+// can ever show a window or flash on the user's desktop.
+func RunHiddenCommand(ctx context.Context, exe string, argv []string, cwd string, env []string) (stdout, stderr string, exitCode int, timedOut bool, used bool) {
+	hp, ok, err := StartHiddenProcess(exe, argv, cwd, env, false)
+	if !ok {
+		return "", "", 0, false, false
+	}
+	if err != nil {
+		return "", err.Error(), 1, false, true
+	}
 
 	var outBuf, errBuf bytes.Buffer
 	ioDone := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(&outBuf, outR)
+		_, _ = io.Copy(&outBuf, hp.Stdout)
 		ioDone <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(&errBuf, errR)
+		_, _ = io.Copy(&errBuf, hp.Stderr)
 		ioDone <- struct{}{}
-	}()
-
-	waitDone := make(chan struct{})
-	go func() {
-		_, _ = syscall.WaitForSingleObject(pi.Process, syscall.INFINITE)
-		close(waitDone)
 	}()
 
 	select {
-	case <-waitDone:
+	case <-hp.waitCh:
 	case <-ctx.Done():
-		_ = syscall.TerminateProcess(pi.Process, 1)
-		<-waitDone
+		_ = hp.Kill()
+		<-hp.waitCh
 		if ctx.Err() == context.DeadlineExceeded {
 			timedOut = true
 		}
@@ -210,24 +291,21 @@ func RunHiddenCommand(ctx context.Context, exe string, argv []string, cwd string
 		case <-ioDone:
 			drained++
 		case <-drainTimer.C:
-			_ = outR.Close()
-			_ = errR.Close()
+			_ = hp.Stdout.Close()
+			_ = hp.Stderr.Close()
 			for drained < 2 {
 				<-ioDone
 				drained++
 			}
 		}
 	}
-	_ = outR.Close()
-	_ = errR.Close()
+	_ = hp.Stdout.Close()
+	_ = hp.Stderr.Close()
 
 	if timedOut {
 		exitCode = 124
 	} else {
-		var code uint32
-		if err := syscall.GetExitCodeProcess(pi.Process, &code); err == nil && code != stillActiveExitCode {
-			exitCode = int(code)
-		}
+		exitCode = hp.code
 	}
 
 	return outBuf.String(), errBuf.String(), exitCode, timedOut, true

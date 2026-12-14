@@ -28,6 +28,7 @@ type ShellSession struct {
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
+	hidden *core.HiddenProcess
 	stdin  io.WriteCloser
 	buf    []byte
 	offset int64 // total bytes ever written (monotonic cursor)
@@ -85,24 +86,41 @@ func (m *ShellManager) Open(cwd, shellPref string) (*ShellSession, error) {
 	default:
 		args = []string{"-i"}
 	}
-	cmd := core.HideWindow(exec.Command(choice.Executable, args...))
-	cmd.Dir = resolved
-	cmd.Env = core.ChildEnvironment()
+	var (
+		cmd    *exec.Cmd
+		hidden *core.HiddenProcess
+		stdin  io.WriteCloser
+		stdout io.ReadCloser
+		stderr io.ReadCloser
+	)
+	if hp, used, herr := core.StartHiddenProcess(choice.Executable, args, resolved, core.ChildEnvironment(), true); used {
+		if herr != nil {
+			return nil, herr
+		}
+		hidden = hp
+		stdin = hp.Stdin
+		stdout = hp.Stdout
+		stderr = hp.Stderr
+	} else {
+		cmd = core.HideWindow(exec.Command(choice.Executable, args...))
+		cmd.Dir = resolved
+		cmd.Env = core.ChildEnvironment()
 
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		stderr, err = cmd.StderrPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
 	}
 
 	sess := &ShellSession{
@@ -113,6 +131,7 @@ func (m *ShellManager) Open(cwd, shellPref string) (*ShellSession, error) {
 		CreatedAt: time.Now().UTC(),
 		UpdatedAt: time.Now().UTC(),
 		cmd:       cmd,
+		hidden:    hidden,
 		stdin:     stdin,
 		buf:       make([]byte, 0, 8192),
 	}
@@ -132,7 +151,13 @@ func (m *ShellManager) Open(cwd, shellPref string) (*ShellSession, error) {
 	go readPipe(stdout)
 	go readPipe(stderr)
 	go func() {
-		_ = cmd.Wait()
+		if hidden != nil {
+			_, _ = hidden.Wait()
+			_ = stdout.Close()
+			_ = stderr.Close()
+		} else {
+			_ = cmd.Wait()
+		}
 		sess.mu.Lock()
 		sess.Status = "closed"
 		sess.UpdatedAt = time.Now().UTC()
@@ -244,6 +269,9 @@ func (m *ShellManager) Close(id string) error {
 	defer s.mu.Unlock()
 	if s.stdin != nil {
 		_ = s.stdin.Close()
+	}
+	if s.hidden != nil {
+		_ = s.hidden.Kill()
 	}
 	if s.cmd != nil && s.cmd.Process != nil {
 		_ = s.cmd.Process.Kill()

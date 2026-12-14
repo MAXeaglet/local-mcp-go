@@ -27,6 +27,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 	"github.com/ssesweb/local-mcp-go/internal/agents"
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
 	"github.com/ssesweb/local-mcp-go/internal/sessions"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
 	"github.com/ssesweb/local-mcp-go/internal/webrtc"
@@ -53,6 +54,7 @@ type Router struct {
 	audit          *core.AuditLogger
 	hub            *agents.Hub
 	tunnel         *core.TunnelManager
+	upstreams      *mcpclient.Manager
 	attachments    *AttachmentStore
 	shells         *ShellManager
 	streams        *StreamHub
@@ -73,6 +75,7 @@ func NewRouter(
 	audit *core.AuditLogger,
 	hub *agents.Hub,
 	tunnel *core.TunnelManager,
+	upstreams *mcpclient.Manager,
 	onToolsChanged func(),
 ) *Router {
 	r := &Router{
@@ -81,6 +84,7 @@ func NewRouter(
 		audit:          audit,
 		hub:            hub,
 		tunnel:         tunnel,
+		upstreams:      upstreams,
 		attachments:    NewAttachmentStore(cfg.State().ArtifactDir),
 		shells:         NewShellManager(cfg),
 		streams:        NewStreamHub(hub, audit),
@@ -961,6 +965,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"guideContent":   guideContent,
 			"iconPreset":     s.CustomIconPath,
 			"collabNodes":    core.ListCollabNodes(s.ArtifactDir),
+			"upstreamMcp":    u.upstreams.Summary(),
 			"permissions": map[string]bool{
 				"allowWrites":      s.AllowWrites,
 				"allowShell":       s.AllowShell,
@@ -1090,6 +1095,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/reload":
 		reloaded := u.config.Reload(true)
+		if u.upstreams != nil {
+			_ = u.upstreams.ReloadFromDisk()
+		}
 		if u.onToolsChanged != nil {
 			u.onToolsChanged()
 		}
@@ -1252,6 +1260,135 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "nodes": req.Nodes}, nil)
+
+	// Upstream Local MCP Aggregation APIs
+	case r.Method == http.MethodGet && p == "/api/ui/admin/mcp":
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"configPath": u.upstreams.ConfigPath(),
+			"summary":    u.upstreams.Summary(),
+			"servers":    u.upstreams.Snapshots(),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/save":
+		var req struct {
+			PreviousName string                 `json:"previousName"`
+			Server       mcpclient.ServerConfig `json:"server"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		snap, err := u.upstreams.UpsertServer(req.Server, req.PreviousName)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"server":  snap,
+			"summary": u.upstreams.Summary(),
+			"savedAt": time.Now().Format(time.RFC3339),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/delete":
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		if err := u.upstreams.DeleteServer(strings.TrimSpace(req.Name)); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"summary": u.upstreams.Summary(),
+			"savedAt": time.Now().Format(time.RFC3339),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/toggle":
+		var req struct {
+			Name          string    `json:"name"`
+			Enabled       *bool     `json:"enabled"`
+			DisabledTools *[]string `json:"disabledTools"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		snap, err := u.upstreams.SetServerEnabled(strings.TrimSpace(req.Name), req.Enabled, req.DisabledTools)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"server":  snap,
+			"summary": u.upstreams.Summary(),
+			"savedAt": time.Now().Format(time.RFC3339),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/reconnect":
+		var req struct {
+			Name string `json:"name"`
+		}
+		_ = readJSONBody(r, &req)
+		if err := u.upstreams.ReconnectServer(strings.TrimSpace(req.Name)); err != nil {
+			core.SendJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"warning": err.Error(),
+				"servers": u.upstreams.Snapshots(),
+				"summary": u.upstreams.Summary(),
+			}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"servers": u.upstreams.Snapshots(),
+			"summary": u.upstreams.Summary(),
+		}, nil)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/mcp/discover":
+		sources := mcpclient.DiscoverLocalMCPConfigs(s.Port)
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"sources": sources,
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/import":
+		var req struct {
+			JSON      string                   `json:"json"`
+			Servers   []mcpclient.ServerConfig `json:"servers"`
+			Overwrite bool                     `json:"overwrite"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		list := req.Servers
+		if strings.TrimSpace(req.JSON) != "" {
+			parsed, err := mcpclient.ParseImportJSON([]byte(req.JSON))
+			if err != nil {
+				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+				return
+			}
+			list = append(list, parsed...)
+		}
+		imported, err := u.upstreams.ImportServers(list, req.Overwrite)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"imported": imported,
+			"servers":  u.upstreams.Snapshots(),
+			"summary":  u.upstreams.Summary(),
+			"savedAt":  time.Now().Format(time.RFC3339),
+		}, nil)
 
 	case r.Method == http.MethodGet && p == "/api/ui/admin/browse-dirs":
 		rawPath := strings.TrimSpace(r.URL.Query().Get("path"))

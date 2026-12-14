@@ -1,0 +1,678 @@
+package mcpclient
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
+)
+
+// ToolSnapshot describes one upstream tool for the /admin UI.
+type ToolSnapshot struct {
+	Name         string `json:"name"`
+	PrefixedName string `json:"prefixedName"`
+	Description  string `json:"description"`
+	Enabled      bool   `json:"enabled"`
+}
+
+// ServerSnapshot describes one configured upstream MCP server and its live state.
+type ServerSnapshot struct {
+	Config           ServerConfig   `json:"config"`
+	Status           string         `json:"status"` // "connected" | "connecting" | "error" | "disabled"
+	LastError        string         `json:"lastError,omitempty"`
+	StderrTail       string         `json:"stderrTail,omitempty"`
+	ConnectedAt      string         `json:"connectedAt,omitempty"`
+	Tools            []ToolSnapshot `json:"tools"`
+	ToolCount        int            `json:"toolCount"`
+	EnabledToolCount int            `json:"enabledToolCount"`
+}
+
+type managedServer struct {
+	cfg         ServerConfig
+	client      *Client
+	tools       []UpstreamTool
+	status      string
+	lastError   string
+	stderrTail  string
+	connectedAt time.Time
+}
+
+// Manager orchestrates all configured upstream MCP servers and aggregates their tools.
+type Manager struct {
+	config         *core.RuntimeConfig
+	configPath     string
+	onToolsChanged func()
+
+	mu      sync.RWMutex
+	servers map[string]*managedServer
+}
+
+// NewManager loads mcp_servers.json from ArtifactDir and constructs the Manager.
+func NewManager(cfg *core.RuntimeConfig, onToolsChanged func()) *Manager {
+	path := filepath.Join(cfg.State().ArtifactDir, ConfigFileName)
+	m := &Manager{
+		config:         cfg,
+		configPath:     path,
+		onToolsChanged: onToolsChanged,
+		servers:        make(map[string]*managedServer),
+	}
+	if list, err := LoadConfigFile(path); err == nil {
+		for _, sc := range list {
+			status := "disabled"
+			if sc.Enabled {
+				status = "connecting"
+			}
+			m.servers[sc.Name] = &managedServer{
+				cfg:    sc,
+				status: status,
+			}
+		}
+	}
+	return m
+}
+
+// ConfigPath returns the on-disk path of mcp_servers.json.
+func (m *Manager) ConfigPath() string {
+	return m.configPath
+}
+
+// StartAll connects all enabled upstream MCP servers asynchronously.
+func (m *Manager) StartAll() {
+	m.mu.RLock()
+	names := make([]string, 0, len(m.servers))
+	for name, ms := range m.servers {
+		if ms.cfg.Enabled {
+			names = append(names, name)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, name := range names {
+		go func(n string) {
+			_ = m.connectOne(n)
+		}(name)
+	}
+}
+
+// Close shuts down all active upstream MCP clients cleanly.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	clients := make([]*Client, 0, len(m.servers))
+	for _, ms := range m.servers {
+		if ms.client != nil {
+			clients = append(clients, ms.client)
+			ms.client = nil
+		}
+	}
+	m.mu.Unlock()
+	for _, c := range clients {
+		c.Close()
+	}
+}
+
+// ReloadFromDisk reloads mcp_servers.json and reconciles added/removed/changed servers.
+func (m *Manager) ReloadFromDisk() error {
+	list, err := LoadConfigFile(m.configPath)
+	if err != nil {
+		return err
+	}
+	nextByName := make(map[string]ServerConfig, len(list))
+	for _, sc := range list {
+		nextByName[sc.Name] = sc
+	}
+
+	var toClose []*Client
+	var toConnect []string
+
+	m.mu.Lock()
+	for name, ms := range m.servers {
+		if _, ok := nextByName[name]; !ok {
+			if ms.client != nil {
+				toClose = append(toClose, ms.client)
+			}
+			delete(m.servers, name)
+		}
+	}
+	for name, sc := range nextByName {
+		cur, exists := m.servers[name]
+		if !exists {
+			st := "disabled"
+			if sc.Enabled {
+				st = "connecting"
+				toConnect = append(toConnect, name)
+			}
+			m.servers[name] = &managedServer{cfg: sc, status: st}
+			continue
+		}
+		cur.cfg = sc
+		if !sc.Enabled {
+			if cur.client != nil {
+				toClose = append(toClose, cur.client)
+				cur.client = nil
+			}
+			cur.status = "disabled"
+			cur.tools = nil
+			cur.lastError = ""
+		} else if cur.client == nil || cur.client.IsClosed() {
+			cur.status = "connecting"
+			toConnect = append(toConnect, name)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, c := range toClose {
+		c.Close()
+	}
+	for _, name := range toConnect {
+		go func(n string) { _ = m.connectOne(n) }(name)
+	}
+	m.notifyChanged()
+	return nil
+}
+
+// UpsertServer saves a new or updated server config to disk and connects it if enabled.
+func (m *Manager) UpsertServer(sc ServerConfig, previousName string) (ServerSnapshot, error) {
+	if err := sc.Normalize(); err != nil {
+		return ServerSnapshot{}, err
+	}
+	var oldClient *Client
+	m.mu.Lock()
+	if previousName != "" && previousName != sc.Name {
+		if prev, ok := m.servers[previousName]; ok {
+			oldClient = prev.client
+			delete(m.servers, previousName)
+		}
+	}
+	if cur, ok := m.servers[sc.Name]; ok && cur.client != nil {
+		if oldClient == nil {
+			oldClient = cur.client
+		} else {
+			go cur.client.Close()
+		}
+	}
+	st := "disabled"
+	if sc.Enabled {
+		st = "connecting"
+	}
+	m.servers[sc.Name] = &managedServer{
+		cfg:    sc,
+		status: st,
+	}
+	err := m.persistLocked()
+	m.mu.Unlock()
+
+	if oldClient != nil {
+		oldClient.Close()
+	}
+	if err != nil {
+		return ServerSnapshot{}, err
+	}
+	if sc.Enabled {
+		_ = m.connectOne(sc.Name)
+	} else {
+		m.notifyChanged()
+	}
+	return m.SnapshotOne(sc.Name), nil
+}
+
+// DeleteServer removes a server, stops its process/connection, and persists.
+func (m *Manager) DeleteServer(name string) error {
+	m.mu.Lock()
+	ms, ok := m.servers[name]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("MCP server %q not found", name)
+	}
+	c := ms.client
+	delete(m.servers, name)
+	err := m.persistLocked()
+	m.mu.Unlock()
+
+	if c != nil {
+		c.Close()
+	}
+	m.notifyChanged()
+	return err
+}
+
+// SetServerEnabled toggles enabled state or disabledTools for a server.
+func (m *Manager) SetServerEnabled(name string, enabled *bool, disabledTools *[]string) (ServerSnapshot, error) {
+	var toClose *Client
+	shouldConnect := false
+
+	m.mu.Lock()
+	ms, ok := m.servers[name]
+	if !ok {
+		m.mu.Unlock()
+		return ServerSnapshot{}, fmt.Errorf("MCP server %q not found", name)
+	}
+	if disabledTools != nil {
+		ms.cfg.DisabledTools = append([]string(nil), (*disabledTools)...)
+	}
+	if enabled != nil && ms.cfg.Enabled != *enabled {
+		ms.cfg.Enabled = *enabled
+		if *enabled {
+			ms.status = "connecting"
+			ms.lastError = ""
+			shouldConnect = true
+		} else {
+			toClose = ms.client
+			ms.client = nil
+			ms.tools = nil
+			ms.status = "disabled"
+			ms.lastError = ""
+		}
+	}
+	err := m.persistLocked()
+	m.mu.Unlock()
+
+	if toClose != nil {
+		toClose.Close()
+	}
+	if err != nil {
+		return ServerSnapshot{}, err
+	}
+	if shouldConnect {
+		_ = m.connectOne(name)
+	} else {
+		m.notifyChanged()
+	}
+	return m.SnapshotOne(name), nil
+}
+
+// ImportServers merges a list of ServerConfig entries (overwriting by name if overwrite=true).
+func (m *Manager) ImportServers(list []ServerConfig, overwrite bool) ([]string, error) {
+	if len(list) == 0 {
+		return nil, fmt.Errorf("no servers to import")
+	}
+	var toClose []*Client
+	var imported []string
+	var toConnect []string
+
+	m.mu.Lock()
+	for _, sc := range list {
+		if err := sc.Normalize(); err != nil {
+			continue
+		}
+		if cur, exists := m.servers[sc.Name]; exists {
+			if !overwrite {
+				continue
+			}
+			if cur.client != nil {
+				toClose = append(toClose, cur.client)
+			}
+		}
+		st := "disabled"
+		if sc.Enabled {
+			st = "connecting"
+			toConnect = append(toConnect, sc.Name)
+		}
+		m.servers[sc.Name] = &managedServer{cfg: sc, status: st}
+		imported = append(imported, sc.Name)
+	}
+	err := m.persistLocked()
+	m.mu.Unlock()
+
+	for _, c := range toClose {
+		c.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range toConnect {
+		go func(n string) { _ = m.connectOne(n) }(name)
+	}
+	m.notifyChanged()
+	return imported, nil
+}
+
+// ReconnectServer reconnects one named server (or all enabled servers if name == "").
+func (m *Manager) ReconnectServer(name string) error {
+	if name == "" {
+		m.mu.RLock()
+		names := make([]string, 0, len(m.servers))
+		for n, ms := range m.servers {
+			if ms.cfg.Enabled {
+				names = append(names, n)
+			}
+		}
+		m.mu.RUnlock()
+		var wg sync.WaitGroup
+		for _, n := range names {
+			wg.Add(1)
+			go func(target string) {
+				defer wg.Done()
+				_ = m.connectOne(target)
+			}(n)
+		}
+		wg.Wait()
+		return nil
+	}
+	return m.connectOne(name)
+}
+
+func (m *Manager) connectOne(name string) error {
+	m.mu.Lock()
+	ms, ok := m.servers[name]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("MCP server %q not found", name)
+	}
+	if !ms.cfg.Enabled {
+		m.mu.Unlock()
+		return nil
+	}
+	cfg := ms.cfg
+	oldClient := ms.client
+	ms.client = nil
+	ms.status = "connecting"
+	ms.lastError = ""
+	m.mu.Unlock()
+
+	if oldClient != nil {
+		oldClient.Close()
+	}
+
+	onUpstreamChange := func() {
+		m.refreshTools(name)
+	}
+	client, tools, err := Connect(context.Background(), cfg, onUpstreamChange)
+
+	m.mu.Lock()
+	cur, exists := m.servers[name]
+	if !exists || !cur.cfg.Enabled {
+		m.mu.Unlock()
+		if client != nil {
+			client.Close()
+		}
+		return nil
+	}
+	if err != nil {
+		cur.status = "error"
+		cur.lastError = err.Error()
+		cur.tools = nil
+		if client != nil {
+			cur.stderrTail = client.StderrTail()
+			client.Close()
+		}
+		m.mu.Unlock()
+		m.notifyChanged()
+		return err
+	}
+	cur.client = client
+	cur.tools = tools
+	cur.status = "connected"
+	cur.lastError = ""
+	cur.stderrTail = client.StderrTail()
+	cur.connectedAt = time.Now()
+	m.mu.Unlock()
+
+	m.notifyChanged()
+	return nil
+}
+
+func (m *Manager) refreshTools(name string) {
+	m.mu.RLock()
+	ms, ok := m.servers[name]
+	if !ok || ms.client == nil || ms.client.IsClosed() {
+		m.mu.RUnlock()
+		return
+	}
+	client := ms.client
+	timeout := time.Duration(ms.cfg.TimeoutMs) * time.Millisecond
+	m.mu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	tools, err := client.ListTools(ctx)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	if cur, ok := m.servers[name]; ok && cur.client == client {
+		cur.tools = tools
+	}
+	m.mu.Unlock()
+	m.notifyChanged()
+}
+
+// Descriptors returns MCP tool descriptors for all enabled tools across connected upstream servers.
+func (m *Manager) Descriptors() []map[string]any {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	names := make([]string, 0, len(m.servers))
+	for n := range m.servers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	var out []map[string]any
+	for _, name := range names {
+		ms := m.servers[name]
+		if !ms.cfg.Enabled || ms.status != "connected" || len(ms.tools) == 0 {
+			continue
+		}
+		disabled := disabledSet(ms.cfg.DisabledTools)
+		for _, t := range ms.tools {
+			if _, isOff := disabled[t.Name]; isOff {
+				continue
+			}
+			prefixed := ms.cfg.Prefix + "__" + t.Name
+			descText := t.Description
+			if descText != "" {
+				descText = fmt.Sprintf("[%s] %s", ms.cfg.Name, descText)
+			} else {
+				descText = fmt.Sprintf("[%s] %s", ms.cfg.Name, t.Name)
+			}
+			item := map[string]any{
+				"name":        prefixed,
+				"description": descText,
+				"inputSchema": t.InputSchema,
+			}
+			if len(t.Annotations) > 0 {
+				item["annotations"] = t.Annotations
+			}
+			out = append(out, item)
+		}
+	}
+	m.mu.RUnlock()
+	return out
+}
+
+// CallTool resolves a prefixed upstream tool name (<prefix>__<tool>) and executes it.
+// Returns (result, true) if the tool belongs to an upstream server, or (_, false) otherwise.
+func (m *Manager) CallTool(prefixedName string, args map[string]any) (core.ToolResult, bool) {
+	if m == nil {
+		return core.ToolResult{}, false
+	}
+	sep := strings.Index(prefixedName, "__")
+	if sep <= 0 || sep+2 >= len(prefixedName) {
+		return core.ToolResult{}, false
+	}
+	prefix := prefixedName[:sep]
+	toolName := prefixedName[sep+2:]
+
+	m.mu.RLock()
+	var targetName string
+	var ms *managedServer
+	for name, s := range m.servers {
+		if s.cfg.Prefix == prefix {
+			targetName = name
+			ms = s
+			break
+		}
+	}
+	if ms == nil {
+		m.mu.RUnlock()
+		return core.ToolResult{}, false
+	}
+	if !ms.cfg.Enabled {
+		m.mu.RUnlock()
+		return core.ErrorResult(fmt.Errorf("upstream MCP server %q is disabled", targetName)), true
+	}
+	if _, isOff := disabledSet(ms.cfg.DisabledTools)[toolName]; isOff {
+		m.mu.RUnlock()
+		return core.ErrorResult(fmt.Errorf("tool %q on MCP server %q is disabled", toolName, targetName)), true
+	}
+	client := ms.client
+	timeout := time.Duration(ms.cfg.TimeoutMs) * time.Millisecond
+	m.mu.RUnlock()
+
+	// Auto-reconnect once if stdio process exited or not yet connected.
+	if client == nil || client.IsClosed() {
+		if err := m.connectOne(targetName); err != nil {
+			return core.ErrorResult(fmt.Errorf("reconnect MCP server %q failed: %w", targetName, err)), true
+		}
+		m.mu.RLock()
+		if cur, ok := m.servers[targetName]; ok {
+			client = cur.client
+		}
+		m.mu.RUnlock()
+		if client == nil {
+			return core.ErrorResult(fmt.Errorf("MCP server %q unavailable", targetName)), true
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	res, err := client.CallTool(ctx, toolName, args)
+	if err != nil {
+		// Record last error for observability in /admin.
+		m.mu.Lock()
+		if cur, ok := m.servers[targetName]; ok && cur.client == client {
+			if client.IsClosed() {
+				cur.status = "error"
+				cur.lastError = err.Error()
+				cur.stderrTail = client.StderrTail()
+			}
+		}
+		m.mu.Unlock()
+		return core.ErrorResult(err), true
+	}
+	return res, true
+}
+
+// Snapshots returns sorted snapshots of all configured upstream MCP servers.
+func (m *Manager) Snapshots() []ServerSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	names := make([]string, 0, len(m.servers))
+	for n := range m.servers {
+		names = append(names, n)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return strings.ToLower(names[i]) < strings.ToLower(names[j])
+	})
+
+	out := make([]ServerSnapshot, 0, len(names))
+	for _, name := range names {
+		out = append(out, buildSnapshot(m.servers[name]))
+	}
+	return out
+}
+
+// SnapshotOne returns a snapshot for a single named server.
+func (m *Manager) SnapshotOne(name string) ServerSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ms, ok := m.servers[name]
+	if !ok {
+		return ServerSnapshot{}
+	}
+	return buildSnapshot(ms)
+}
+
+// Summary returns compact counts for the /admin overview badge.
+func (m *Manager) Summary() map[string]int {
+	if m == nil {
+		return map[string]int{"total": 0, "connected": 0, "tools": 0}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	total := len(m.servers)
+	connected := 0
+	toolsCount := 0
+	for _, ms := range m.servers {
+		if ms.status == "connected" && ms.cfg.Enabled {
+			connected++
+			disabled := disabledSet(ms.cfg.DisabledTools)
+			for _, t := range ms.tools {
+				if _, off := disabled[t.Name]; !off {
+					toolsCount++
+				}
+			}
+		}
+	}
+	return map[string]int{
+		"total":     total,
+		"connected": connected,
+		"tools":     toolsCount,
+	}
+}
+
+func buildSnapshot(ms *managedServer) ServerSnapshot {
+	disabled := disabledSet(ms.cfg.DisabledTools)
+	tools := make([]ToolSnapshot, 0, len(ms.tools))
+	enabledCount := 0
+	for _, t := range ms.tools {
+		_, off := disabled[t.Name]
+		if !off {
+			enabledCount++
+		}
+		tools = append(tools, ToolSnapshot{
+			Name:         t.Name,
+			PrefixedName: ms.cfg.Prefix + "__" + t.Name,
+			Description:  t.Description,
+			Enabled:      !off,
+		})
+	}
+	snap := ServerSnapshot{
+		Config:           ms.cfg,
+		Status:           ms.status,
+		LastError:        ms.lastError,
+		StderrTail:       ms.stderrTail,
+		Tools:            tools,
+		ToolCount:        len(tools),
+		EnabledToolCount: enabledCount,
+	}
+	if !ms.connectedAt.IsZero() && ms.status == "connected" {
+		snap.ConnectedAt = ms.connectedAt.Format(time.RFC3339)
+	}
+	return snap
+}
+
+func (m *Manager) persistLocked() error {
+	list := make([]ServerConfig, 0, len(m.servers))
+	for _, ms := range m.servers {
+		list = append(list, ms.cfg)
+	}
+	return SaveConfigFile(m.configPath, list)
+}
+
+func (m *Manager) notifyChanged() {
+	if m.onToolsChanged != nil {
+		m.onToolsChanged()
+	}
+}
+
+func disabledSet(list []string) map[string]struct{} {
+	if len(list) == 0 {
+		return nil
+	}
+	s := make(map[string]struct{}, len(list))
+	for _, item := range list {
+		s[item] = struct{}{}
+	}
+	return s
+}

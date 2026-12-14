@@ -12,6 +12,7 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/agents"
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
 	"github.com/ssesweb/local-mcp-go/internal/sessions"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
 	"github.com/ssesweb/local-mcp-go/internal/ui"
@@ -24,15 +25,16 @@ type sseClient struct {
 
 // Server is the unified LocalMCP Go HTTP/MCP/UI/Admin/Proxy server.
 type Server struct {
-	Config   *core.RuntimeConfig
-	Audit    *core.AuditLogger
-	Auth     *core.AuthService
-	Sessions *sessions.Index
-	Hub      *agents.Hub
-	Proxy    *core.PortProxy
-	Tunnel   *core.TunnelManager
-	Registry *tools.Registry
-	UIRouter *ui.Router
+	Config    *core.RuntimeConfig
+	Audit     *core.AuditLogger
+	Auth      *core.AuthService
+	Sessions  *sessions.Index
+	Hub       *agents.Hub
+	Proxy     *core.PortProxy
+	Tunnel    *core.TunnelManager
+	Upstreams *mcpclient.Manager
+	Registry  *tools.Registry
+	UIRouter  *ui.Router
 
 	httpServer *http.Server
 	sseMu      sync.Mutex
@@ -51,13 +53,24 @@ func New(cfg *core.RuntimeConfig) *Server {
 		sseClients: make(map[*sseClient]struct{}),
 	}
 	s.Hub = agents.NewHub(cfg, s.Sessions)
-	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, func() {
+	s.Upstreams = mcpclient.NewManager(cfg, func() {
 		s.BroadcastToolsListChanged()
 	})
-	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, func() {
+	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, s.Upstreams, func() {
 		s.BroadcastToolsListChanged()
 	})
+	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, s.Upstreams, func() {
+		s.BroadcastToolsListChanged()
+	})
+	s.Upstreams.StartAll()
 	return s
+}
+
+// Close releases background upstream MCP child processes and resources.
+func (s *Server) Close() {
+	if s.Upstreams != nil {
+		s.Upstreams.Close()
+	}
 }
 
 // BroadcastToolsListChanged notifies all connected MCP SSE clients that tool definitions changed.
@@ -100,10 +113,12 @@ func (s *Server) Start(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
+		s.Close()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return s.httpServer.Shutdown(shutCtx)
 	case err := <-errCh:
+		s.Close()
 		return err
 	}
 }
@@ -348,6 +363,9 @@ func (s *Server) handleLocalAdmin(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && p == "/__local_admin/reload":
 		prevHash := s.Registry.ComputeToolsHash(core.AuthContext{Kind: "secret-key"})
 		reloaded := s.Config.Reload(true)
+		if s.Upstreams != nil {
+			_ = s.Upstreams.ReloadFromDisk()
+		}
 		nextHash := s.Registry.ComputeToolsHash(core.AuthContext{Kind: "secret-key"})
 		notified := 0
 		if nextHash != prevHash || r.URL.Query().Get("notify") == "1" {

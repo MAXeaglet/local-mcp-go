@@ -1,0 +1,648 @@
+package mcpclient
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
+)
+
+// UpstreamTool is one tool schema discovered from an upstream MCP server.
+type UpstreamTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"inputSchema,omitempty"`
+	Annotations map[string]any `json:"annotations,omitempty"`
+}
+
+type rpcReply struct {
+	Result json.RawMessage
+	Error  *core.RPCError
+	Err    error
+}
+
+// Client is a connected MCP client for a single upstream server (stdio, http, or sse).
+type Client struct {
+	cfg            ServerConfig
+	onToolsChanged func()
+	nextID         atomic.Int64
+
+	// stdio / sse shared pending map
+	mu      sync.Mutex
+	pending map[int64]chan rpcReply
+	closed  bool
+
+	// stdio fields
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	writeMu  sync.Mutex
+	pt       *procTree
+	stderrMu sync.Mutex
+	stderr   bytes.Buffer
+
+	// http / sse fields
+	httpClient  *http.Client
+	sessionID   string
+	sseEndpoint string
+	sseCancel   context.CancelFunc
+}
+
+// Connect creates and initializes a Client, then fetches its tool list.
+func Connect(ctx context.Context, cfg ServerConfig, onToolsChanged func()) (*Client, []UpstreamTool, error) {
+	c := &Client{
+		cfg:            cfg,
+		onToolsChanged: onToolsChanged,
+		pending:        make(map[int64]chan rpcReply),
+		httpClient:     &http.Client{},
+	}
+
+	var err error
+	switch cfg.Transport {
+	case "stdio":
+		err = c.startStdio()
+	case "sse":
+		err = c.startSSE(ctx)
+	case "http":
+		// Stateless/Streamable HTTP requires no persistent open before initialize.
+	default:
+		err = fmt.Errorf("unsupported transport: %s", cfg.Transport)
+	}
+	if err != nil {
+		c.Close()
+		return nil, nil, err
+	}
+
+	initCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutMs)*time.Millisecond)
+	defer cancel()
+
+	initParams := map[string]any{
+		"protocolVersion": core.DefaultProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo": map[string]any{
+			"name":    "local-mcp-go",
+			"version": core.Version,
+		},
+	}
+	if _, err := c.callRPC(initCtx, "initialize", initParams); err != nil {
+		tail := c.StderrTail()
+		c.Close()
+		if tail != "" {
+			return nil, nil, fmt.Errorf("initialize failed: %w (stderr: %s)", err, tail)
+		}
+		return nil, nil, fmt.Errorf("initialize failed: %w", err)
+	}
+	_ = c.notify(initCtx, "notifications/initialized", map[string]any{})
+
+	tools, err := c.ListTools(initCtx)
+	if err != nil {
+		c.Close()
+		return nil, nil, fmt.Errorf("tools/list failed: %w", err)
+	}
+	return c, tools, nil
+}
+
+// ListTools fetches all tools from the upstream server (following nextCursor pagination).
+func (c *Client) ListTools(ctx context.Context) ([]UpstreamTool, error) {
+	var all []UpstreamTool
+	cursor := ""
+	for page := 0; page < 20; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err := c.callRPC(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
+		}
+		var resp struct {
+			Tools      []UpstreamTool `json:"tools"`
+			NextCursor string         `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, fmt.Errorf("decode tools/list: %w", err)
+		}
+		for _, t := range resp.Tools {
+			if t.Name == "" {
+				continue
+			}
+			if t.InputSchema == nil {
+				t.InputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			all = append(all, t)
+		}
+		if resp.NextCursor == "" {
+			break
+		}
+		cursor = resp.NextCursor
+	}
+	return all, nil
+}
+
+// CallTool invokes a tool on the upstream MCP server and maps the response to core.ToolResult.
+func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]any) (core.ToolResult, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	raw, err := c.callRPC(ctx, "tools/call", map[string]any{
+		"name":      toolName,
+		"arguments": args,
+	})
+	if err != nil {
+		return core.ErrorResult(err), err
+	}
+	var res core.ToolResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return core.TextResult(string(raw)), nil
+	}
+	if len(res.Content) == 0 && res.StructuredContent == nil {
+		res.Content = []core.ContentItem{{Type: "text", Text: string(raw)}}
+	}
+	return res, nil
+}
+
+// IsClosed reports whether the client connection/process has terminated.
+func (c *Client) IsClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// StderrTail returns the last captured stderr lines (for stdio diagnostics).
+func (c *Client) StderrTail() string {
+	c.stderrMu.Lock()
+	defer c.stderrMu.Unlock()
+	return strings.TrimSpace(c.stderr.String())
+}
+
+// Close terminates the upstream process or SSE stream and fails all pending RPCs.
+func (c *Client) Close() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	pending := c.pending
+	c.pending = make(map[int64]chan rpcReply)
+	stdin := c.stdin
+	pt := c.pt
+	cmd := c.cmd
+	sseCancel := c.sseCancel
+	c.mu.Unlock()
+
+	for _, ch := range pending {
+		select {
+		case ch <- rpcReply{Err: fmt.Errorf("upstream MCP server %q closed", c.cfg.Name)}:
+		default:
+		}
+	}
+	if sseCancel != nil {
+		sseCancel()
+	}
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if pt != nil {
+		pt.Kill()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
+func (c *Client) startStdio() error {
+	cmd := exec.Command(c.cfg.Command, c.cfg.Args...)
+	core.HideWindow(cmd)
+	prepareProcTree(cmd)
+
+	env := core.ChildEnvironment()
+	for k, v := range c.cfg.Env {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+	if c.cfg.Cwd != "" {
+		cmd.Dir = core.ExpandHome(c.cfg.Cwd)
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("stdout pipe: %w", err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("stderr pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %q: %w", c.cfg.Command, err)
+	}
+
+	c.cmd = cmd
+	c.stdin = stdin
+	c.pt = attachProcTree(cmd)
+
+	go c.readStderrLoop(stderr)
+	go c.readStdioLoop(stdout)
+	go func() {
+		_ = cmd.Wait()
+		c.Close()
+	}()
+	return nil
+}
+
+func (c *Client) readStderrLoop(r io.Reader) {
+	buf := make([]byte, 2048)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			c.stderrMu.Lock()
+			c.stderr.Write(buf[:n])
+			if c.stderr.Len() > 4096 {
+				b := c.stderr.Bytes()
+				trimmed := append([]byte(nil), b[len(b)-4096:]...)
+				c.stderr.Reset()
+				c.stderr.Write(trimmed)
+			}
+			c.stderrMu.Unlock()
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *Client) readStdioLoop(r io.Reader) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		c.handleIncomingJSON(line)
+	}
+	c.Close()
+}
+
+func (c *Client) startSSE(ctx context.Context) error {
+	sseCtx, cancel := context.WithCancel(context.Background())
+	c.sseCancel = cancel
+
+	req, err := http.NewRequestWithContext(sseCtx, http.MethodGet, c.cfg.URL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	for k, v := range c.cfg.Headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
+		return fmt.Errorf("SSE connect HTTP %d", resp.StatusCode)
+	}
+
+	endpointCh := make(chan string, 1)
+	go c.readSSELoop(resp.Body, endpointCh)
+
+	waitCtx, waitCancel := context.WithTimeout(ctx, time.Duration(c.cfg.TimeoutMs)*time.Millisecond)
+	defer waitCancel()
+	select {
+	case ep, ok := <-endpointCh:
+		if !ok || ep == "" {
+			return fmt.Errorf("SSE stream closed before endpoint event")
+		}
+		resolved, err := resolveRelativeURL(c.cfg.URL, ep)
+		if err != nil {
+			return err
+		}
+		c.sseEndpoint = resolved
+		return nil
+	case <-waitCtx.Done():
+		return fmt.Errorf("timed out waiting for SSE endpoint event")
+	}
+}
+
+func (c *Client) readSSELoop(body io.ReadCloser, endpointCh chan<- string) {
+	defer func() {
+		_ = body.Close()
+		if endpointCh != nil {
+			close(endpointCh)
+		}
+		c.Close()
+	}()
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+
+	eventType := ""
+	var dataLines []string
+	flush := func() {
+		if len(dataLines) == 0 {
+			eventType = ""
+			return
+		}
+		payload := strings.Join(dataLines, "\n")
+		dataLines = nil
+		if eventType == "endpoint" && endpointCh != nil {
+			endpointCh <- strings.TrimSpace(payload)
+			endpointCh = nil
+		} else if strings.HasPrefix(strings.TrimSpace(payload), "{") {
+			c.handleIncomingJSON([]byte(payload))
+		}
+		eventType = ""
+	}
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	flush()
+}
+
+func (c *Client) handleIncomingJSON(line []byte) {
+	var envelope struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Result json.RawMessage `json:"result"`
+		Error  *core.RPCError  `json:"error"`
+	}
+	if err := json.Unmarshal(line, &envelope); err != nil {
+		return
+	}
+
+	// Server-initiated notification
+	if len(envelope.ID) == 0 || string(envelope.ID) == "null" {
+		if envelope.Method == "notifications/tools/list_changed" && c.onToolsChanged != nil {
+			go c.onToolsChanged()
+		}
+		return
+	}
+
+	id, ok := parseRPCID(envelope.ID)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	ch := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	if ch != nil {
+		ch <- rpcReply{Result: envelope.Result, Error: envelope.Error}
+	}
+}
+
+func (c *Client) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	id := c.nextID.Add(1)
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if c.cfg.Transport == "http" {
+		return c.callStreamableHTTP(ctx, id, payload)
+	}
+
+	ch := make(chan rpcReply, 1)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("upstream MCP server %q is closed", c.cfg.Name)
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	var sendErr error
+	if c.cfg.Transport == "stdio" {
+		c.writeMu.Lock()
+		_, sendErr = c.stdin.Write(append(payload, '\n'))
+		c.writeMu.Unlock()
+	} else if c.cfg.Transport == "sse" {
+		sendErr = c.postSSEMessage(ctx, payload)
+	}
+	if sendErr != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, sendErr
+	}
+
+	select {
+	case rep := <-ch:
+		if rep.Err != nil {
+			return nil, rep.Err
+		}
+		if rep.Error != nil {
+			return nil, fmt.Errorf("MCP error %d: %s", rep.Error.Code, rep.Error.Message)
+		}
+		return rep.Result, nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (c *Client) notify(ctx context.Context, method string, params any) error {
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  params,
+	})
+	if err != nil {
+		return err
+	}
+	switch c.cfg.Transport {
+	case "stdio":
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		if c.stdin == nil {
+			return fmt.Errorf("stdin closed")
+		}
+		_, err = c.stdin.Write(append(payload, '\n'))
+		return err
+	case "http":
+		_, err = c.postHTTP(ctx, c.cfg.URL, payload)
+		return err
+	case "sse":
+		return c.postSSEMessage(ctx, payload)
+	default:
+		return nil
+	}
+}
+
+func (c *Client) callStreamableHTTP(ctx context.Context, expectedID int64, payload []byte) (json.RawMessage, error) {
+	resp, err := c.postHTTP(ctx, c.cfg.URL, payload)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if sid := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id")); sid != "" {
+		c.mu.Lock()
+		c.sessionID = sid
+		c.mu.Unlock()
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, core.MaxRPCBodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(body))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") {
+		return extractRPCReplyFromSSE(body, expectedID)
+	}
+	return decodeRPCReply(body)
+}
+
+func (c *Client) postHTTP(ctx context.Context, targetURL string, payload []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	c.mu.Lock()
+	sid := c.sessionID
+	c.mu.Unlock()
+	if sid != "" {
+		req.Header.Set("Mcp-Session-Id", sid)
+	}
+	for k, v := range c.cfg.Headers {
+		req.Header.Set(k, v)
+	}
+	return c.httpClient.Do(req)
+}
+
+func (c *Client) postSSEMessage(ctx context.Context, payload []byte) error {
+	resp, err := c.postHTTP(ctx, c.sseEndpoint, payload)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("SSE POST HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+func decodeRPCReply(body []byte) (json.RawMessage, error) {
+	var env struct {
+		Result json.RawMessage `json:"result"`
+		Error  *core.RPCError  `json:"error"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return nil, fmt.Errorf("invalid JSON-RPC response: %w", err)
+	}
+	if env.Error != nil {
+		return nil, fmt.Errorf("MCP error %d: %s", env.Error.Code, env.Error.Message)
+	}
+	return env.Result, nil
+}
+
+func extractRPCReplyFromSSE(body []byte, expectedID int64) (json.RawMessage, error) {
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	var lastResult json.RawMessage
+	var lastErr error
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if !strings.HasPrefix(data, "{") {
+			continue
+		}
+		var env struct {
+			ID     json.RawMessage `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *core.RPCError  `json:"error"`
+		}
+		if json.Unmarshal([]byte(data), &env) != nil {
+			continue
+		}
+		if id, ok := parseRPCID(env.ID); ok && id == expectedID {
+			if env.Error != nil {
+				return nil, fmt.Errorf("MCP error %d: %s", env.Error.Code, env.Error.Message)
+			}
+			return env.Result, nil
+		}
+		if env.Error != nil {
+			lastErr = fmt.Errorf("MCP error %d: %s", env.Error.Code, env.Error.Message)
+		} else if len(env.Result) > 0 {
+			lastResult = env.Result
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	if len(lastResult) > 0 {
+		return lastResult, nil
+	}
+	return nil, fmt.Errorf("no JSON-RPC response found in SSE stream")
+}
+
+func parseRPCID(raw json.RawMessage) (int64, bool) {
+	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return id, true
+}
+
+func resolveRelativeURL(baseRaw, rel string) (string, error) {
+	base, err := url.Parse(baseRaw)
+	if err != nil {
+		return "", err
+	}
+	ref, err := url.Parse(rel)
+	if err != nil {
+		return "", err
+	}
+	return base.ResolveReference(ref).String(), nil
+}

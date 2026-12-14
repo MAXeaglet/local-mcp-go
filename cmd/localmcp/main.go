@@ -348,6 +348,7 @@ func main() {
 	})
 
 	// Start tunnel if configured
+	defer srv.Close()
 	defer srv.Tunnel.Stop()
 	st := cfg.State()
 	tMode := st.TunnelMode

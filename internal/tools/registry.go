@@ -9,6 +9,7 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/agents"
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
 )
 
 // ToolDef defines one registered MCP tool.
@@ -67,21 +68,23 @@ var (
 	}
 )
 
-// Registry manages all 30 deterministic MCP tools and implements core.MCPHandler.
+// Registry manages all 30 deterministic built-in MCP tools plus aggregated upstream MCP tools, and implements core.MCPHandler.
 type Registry struct {
-	config  *core.RuntimeConfig
-	audit   *core.AuditLogger
-	byName  map[string]ToolDef
-	ordered []ToolDef
+	config    *core.RuntimeConfig
+	audit     *core.AuditLogger
+	upstreams *mcpclient.Manager
+	byName    map[string]ToolDef
+	ordered   []ToolDef
 }
 
-// NewRegistry constructs the deterministic 30-tool MCP Registry.
+// NewRegistry constructs the MCP Registry.
 func NewRegistry(
 	cfg *core.RuntimeConfig,
 	auth *core.AuthService,
 	audit *core.AuditLogger,
 	hub *agents.Hub,
 	proxy *core.PortProxy,
+	upstreams *mcpclient.Manager,
 	onToolsChanged func(),
 ) *Registry {
 	all := make([]ToolDef, 0, 32)
@@ -102,10 +105,11 @@ func NewRegistry(
 		}
 	}
 	return &Registry{
-		config:  cfg,
-		audit:   audit,
-		byName:  byName,
-		ordered: ordered,
+		config:    cfg,
+		audit:     audit,
+		upstreams: upstreams,
+		byName:    byName,
+		ordered:   ordered,
 	}
 }
 
@@ -170,6 +174,9 @@ func (r *Registry) DescriptorsFor(authCtx core.AuthContext) []map[string]any {
 		}
 		out = append(out, desc)
 	}
+	if r.upstreams != nil {
+		out = append(out, r.upstreams.Descriptors()...)
+	}
 	return out
 }
 
@@ -206,6 +213,18 @@ func (r *Registry) CallTool(name string, args map[string]any, authCtx core.AuthC
 	started := time.Now()
 	t, ok := r.byName[name]
 	if !ok {
+		if r.upstreams != nil {
+			if res, handled := r.upstreams.CallTool(name, args); handled {
+				r.audit.Record(core.AuditEvent{
+					Tool:       name,
+					OK:         !res.IsError,
+					AuthKind:   authCtx.Kind,
+					DurationMs: time.Since(started).Milliseconds(),
+					Caller:     authCtx.CallerID,
+				})
+				return res
+			}
+		}
 		r.audit.Record(core.AuditEvent{
 			Tool:       name,
 			OK:         false,

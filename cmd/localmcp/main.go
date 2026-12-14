@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -36,7 +37,10 @@ Options:
   --port N                    Listening port (default: 8787)
   --root PATH                 Authorized root directory (repeatable via OS path delimiter)
   --secret-key KEY            Custom connection authentication secret key (SECRET_KEY)
-  --profile NAME              Isolated instance profile
+  --profile NAME              Isolated instance profile (alias: --instance)
+  --lang zh|en|ja             UI language preference
+  --daemon | --foreground     Run in background daemon mode or foreground
+  --resume                    Resume using saved .env settings
   --read-only                 Disable write/shell/gui tools
   --full-control              Enable write, shell, screenshot, open, gui, and agent tools
   --local-only                Loopback only (alias for --tunnel local)
@@ -89,6 +93,11 @@ func main() {
 	root := fs.String("root", "", "")
 	secretKeyFlag := fs.String("secret-key", "", "")
 	profile := fs.String("profile", "", "")
+	instance := fs.String("instance", "", "")
+	langFlag := fs.String("lang", "", "")
+	daemonFlag := fs.Bool("daemon", false, "")
+	foregroundFlag := fs.Bool("foreground", false, "")
+	resumeFlag := fs.Bool("resume", false, "")
 	readOnly := fs.Bool("read-only", false, "")
 	fullControl := fs.Bool("full-control", false, "")
 	localOnly := fs.Bool("local-only", false, "")
@@ -205,14 +214,64 @@ func main() {
 		return
 	}
 
+	if *daemonFlag && *foregroundFlag {
+		fmt.Fprintln(os.Stderr, "Error: conflicting options --daemon and --foreground")
+		os.Exit(2)
+	}
+	if *readOnly && *fullControl {
+		fmt.Fprintln(os.Stderr, "Error: conflicting options --read-only and --full-control")
+		os.Exit(2)
+	}
+	if *langFlag != "" {
+		switch strings.ToLower(strings.TrimSpace(*langFlag)) {
+		case "zh", "en", "ja", "auto":
+			_ = os.Setenv("LOCALMCP_UI_LANGUAGE", strings.ToLower(strings.TrimSpace(*langFlag)))
+			_ = os.Setenv("UI_LANGUAGE", strings.ToLower(strings.TrimSpace(*langFlag)))
+		default:
+			fmt.Fprintln(os.Stderr, "Error: --lang must be zh|en|ja|auto")
+			os.Exit(2)
+		}
+	}
+	_ = *resumeFlag
+
+	// Daemon mode: re-exec self in background with --foreground --no-open
+	if *daemonFlag && (cmd == "start" || cmd == "tray") {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
+		childArgs := make([]string, 0, len(os.Args))
+		for _, a := range os.Args[1:] {
+			if a == "--daemon" || a == "-daemon" {
+				continue
+			}
+			childArgs = append(childArgs, a)
+		}
+		childArgs = append(childArgs, "--foreground", "--no-open")
+		c := exec.Command(exe, childArgs...)
+		c.Dir = workDir
+		c.Env = os.Environ()
+		if err := c.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "Error starting daemon:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("LocalMCP started in background (PID %d)\n", c.Process.Pid)
+		return
+	}
+
 	// Start or Tray mode
 	if cmd == "tray" {
 		*enableTray = true
 		*openAdmin = true
 	}
 
-	if *profile != "" {
-		_ = os.Setenv("LOCALMCP_INSTANCE_ID", *profile)
+	prof := *profile
+	if prof == "" {
+		prof = *instance
+	}
+	if prof != "" {
+		_ = os.Setenv("LOCALMCP_INSTANCE_ID", prof)
 	}
 	if *port > 0 {
 		_ = os.Setenv("PORT", fmt.Sprintf("%d", *port))

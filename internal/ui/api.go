@@ -295,7 +295,10 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
-	// Favicon & manifest directly from embedded public/
+	// Favicon, apple-touch-icon & manifest directly from embedded public/
+	if p == "/apple-touch-icon.png" {
+		return ServeEmbeddedAsset(w, r, "favicon.png")
+	}
 	if p == "/favicon.ico" || p == "/favicon.png" || p == "/icon.svg" || p == "/manifest.json" {
 		return ServeEmbeddedAsset(w, r, strings.TrimPrefix(p, "/"))
 	}

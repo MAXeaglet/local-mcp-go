@@ -484,14 +484,29 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 		if model != "" {
 			args = append(args, "-m", model)
 		}
-	case "workbuddy":
+	case "workbuddy", "codebuddy":
 		bin = lookBinary("codebuddy", "workbuddy")
 		args = []string{"-p", prompt}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
 	case "zcode":
 		bin = lookBinary("zcode")
 		args = []string{"-p", prompt}
 	case "kimi":
 		bin = lookBinary("kimi")
+		args = []string{"-p", prompt}
+	case "pi":
+		bin = lookBinary("pi")
+		args = []string{"-p", prompt}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+	case "dsh":
+		bin = lookBinary("dsh")
+		args = []string{"-p", prompt}
+	case "qoder":
+		bin = lookBinary("qodercli", "qoder")
 		args = []string{"-p", prompt}
 	default:
 		bin = lookBinary(engine)

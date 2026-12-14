@@ -1359,7 +1359,36 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true}, nil)
 
 	case r.Method == http.MethodGet && p == "/api/ui/admin/update-check":
-		core.SendJSON(w, http.StatusOK, core.CheckUpstreamRelease(r.Context()), nil)
+		core.SendJSON(w, http.StatusOK, core.CheckSelfUpdate(r.Context()), nil)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/update/status":
+		core.SendJSON(w, http.StatusOK, core.GetSelfUpdateStatus(), nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/update/apply":
+		var body struct {
+			DownloadURL string `json:"downloadUrl"`
+			ChecksumURL string `json:"checksumUrl"`
+			AssetName   string `json:"assetName"`
+			Restart     *bool  `json:"restart"`
+		}
+		_ = readJSONBody(r, &body)
+		restartAfter := true
+		if body.Restart != nil {
+			restartAfter = *body.Restart
+		}
+		st, err := core.StartSelfUpdateAsync(body.DownloadURL, body.ChecksumURL, body.AssetName, restartAfter)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "status": st}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/restart":
+		if !core.TriggerRestart() {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "当前运行模式不支持自动重启，请手动重启进程"}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true}, nil)
 
 	// Remote Workbench: Attachments upload & retrieval
 	case r.Method == http.MethodPost && p == "/api/ui/attachments/upload":

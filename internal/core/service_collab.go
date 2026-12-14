@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
-	"time"
 )
 
 // CollabNode represents a peer LocalMCP node in a multi-machine mesh.
@@ -148,37 +145,7 @@ func UninstallAutostart() (string, error) {
 	return "已卸载开机自启项", nil
 }
 
-// CheckUpstreamRelease queries GitHub Releases for the latest upstream local-mcp tag.
-func CheckUpstreamRelease(ctx context.Context) map[string]any {
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://api.github.com/repos/ssesweb/local-mcp/releases/latest", nil)
-	if err != nil {
-		return map[string]any{"ok": false, "currentVersion": Version, "error": err.Error()}
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return map[string]any{"ok": false, "currentVersion": Version, "error": "无法连接 GitHub Releases API"}
-	}
-	defer resp.Body.Close()
-	var rel struct {
-		TagName     string `json:"tag_name"`
-		HTMLURL     string `json:"html_url"`
-		PublishedAt string `json:"published_at"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return map[string]any{"ok": false, "currentVersion": Version, "error": "解析版本信息失败"}
-	}
-	latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
-	curBase := strings.TrimSuffix(Version, "-go")
-	return map[string]any{
-		"ok":             true,
-		"currentVersion": Version,
-		"latestUpstream": latest,
-		"hasUpdate":      latest != "" && latest != curBase,
-		"releaseUrl":     rel.HTMLURL,
-		"publishedAt":    rel.PublishedAt,
-	}
+// CheckUpstreamRelease queries GitHub Releases via the unified self-updater.
+func CheckUpstreamRelease(ctx context.Context) SelfUpdateStatus {
+	return CheckSelfUpdate(ctx)
 }

@@ -917,7 +917,7 @@ tr:hover td{background:var(--surface-2)}
         </div>
 
         <div class="card">
-          <div class="card-h"><h3>系统服务与版本检查</h3><span class="tag" id="autostartTag">未安装</span></div>
+          <div class="card-h"><h3>系统服务与在线热更新</h3><span class="tag" id="autostartTag">未安装</span></div>
           <div class="card-b">
             <div class="row">
               <div>
@@ -930,11 +930,21 @@ tr:hover td{background:var(--surface-2)}
               </div>
             </div>
             <div class="row">
-              <div>
-                <div class="row-title">上游版本检查</div>
-                <div class="row-desc" id="updateCheckText">当前版本 v__VERSION__</div>
+              <div style="flex:1;min-width:0">
+                <div class="row-title">版本检查与在线热更新</div>
+                <div class="row-desc" id="updateCheckText">当前版本 v__VERSION__（支持从 GitHub Releases 下载并原子替换重启）</div>
+                <div id="updateProgressWrap" style="display:none;margin-top:8px">
+                  <div style="height:6px;background:var(--surface-3);border-radius:999px;overflow:hidden">
+                    <div id="updateProgressBar" style="height:100%;width:0%;background:var(--focus);transition:width .2s"></div>
+                  </div>
+                  <div id="updateProgressText" class="row-desc mono" style="margin-top:4px"></div>
+                </div>
               </div>
-              <button class="btn sm" onclick="checkUpdates()">检查更新</button>
+              <div class="btn-group">
+                <button class="btn sm" id="checkUpdateBtn" onclick="checkUpdates()">检查更新</button>
+                <button class="btn sm primary" id="applyUpdateBtn" style="display:none" onclick="applySelfUpdate()">一键热更新并重启</button>
+                <button class="btn sm" id="restartSrvBtn" onclick="confirmRestartServer()">重启服务</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1706,19 +1716,124 @@ async function toggleAutostart(action) {
   } catch (err) { toast(err.message || '操作失败', true); }
 }
 
+let latestUpdateInfo = null;
+
 async function checkUpdates() {
   const el = document.getElementById('updateCheckText');
-  el.textContent = '正在检查上游版本...';
+  const applyBtn = document.getElementById('applyUpdateBtn');
+  const checkBtn = document.getElementById('checkUpdateBtn');
+  if (checkBtn) checkBtn.disabled = true;
+  el.textContent = '正在检查 GitHub Releases 最新版本...';
   try {
     const res = await api('/api/ui/admin/update-check');
+    latestUpdateInfo = res;
+    const latest = res.latestVersion || res.latestUpstream || res.currentVersion;
     if (res.hasUpdate) {
-      el.innerHTML = '发现新版本 <span class="mono">v' + esc(res.latestUpstream) + '</span>（当前 v' + esc(res.currentVersion) + '）';
+      let msg = '发现新版本 <span class="mono">v' + esc(latest) + '</span>（当前 v' + esc(res.currentVersion) + '）';
+      if (res.canSelfUpdate && res.assetName) {
+        const mb = res.assetSize ? (' · ' + (res.assetSize / 1048576).toFixed(1) + ' MB') : '';
+        msg += ' · 可直接热更新（' + esc(res.assetName) + mb + '）';
+        if (applyBtn) applyBtn.style.display = '';
+      } else if (res.releaseUrl) {
+        msg += ' · <a href="' + esc(res.releaseUrl) + '" target="_blank" rel="noopener" style="color:var(--focus)">查看 Release 页面</a>';
+        if (applyBtn) applyBtn.style.display = 'none';
+      }
+      el.innerHTML = msg;
     } else {
-      el.textContent = '已是最新上游基线（v' + (res.latestUpstream || res.currentVersion) + '）';
+      el.textContent = '已是最新版本（v' + latest + '，来源 ' + (res.repo || 'GitHub') + '）';
+      if (applyBtn) applyBtn.style.display = 'none';
     }
   } catch (err) {
     el.textContent = err.message || '检查更新失败';
+  } finally {
+    if (checkBtn) checkBtn.disabled = false;
   }
+}
+
+async function applySelfUpdate() {
+  const applyBtn = document.getElementById('applyUpdateBtn');
+  const wrap = document.getElementById('updateProgressWrap');
+  const bar = document.getElementById('updateProgressBar');
+  const ptxt = document.getElementById('updateProgressText');
+  if (applyBtn) applyBtn.disabled = true;
+  if (wrap) wrap.style.display = '';
+  if (bar) bar.style.width = '5%';
+  if (ptxt) ptxt.textContent = '正在启动下载任务...';
+  try {
+    await api('/api/ui/admin/update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        downloadUrl: latestUpdateInfo?.downloadUrl || '',
+        checksumUrl: latestUpdateInfo?.checksumUrl || '',
+        assetName: latestUpdateInfo?.assetName || '',
+        restart: true
+      })
+    });
+    const poll = setInterval(async () => {
+      try {
+        const st = await api('/api/ui/admin/update/status');
+        const pct = Math.max(5, Number(st.percent || 0));
+        if (bar) bar.style.width = pct + '%';
+        if (st.state === 'downloading') {
+          const dl = ((st.downloadedBytes || 0) / 1048576).toFixed(1);
+          const tot = st.totalBytes ? (' / ' + (st.totalBytes / 1048576).toFixed(1) + ' MB') : '';
+          if (ptxt) ptxt.textContent = '正在下载更新包：' + dl + tot + ' (' + pct + '%)';
+        } else if (st.state === 'verifying') {
+          if (ptxt) ptxt.textContent = '正在校验可执行文件与 SHA-256...';
+        } else if (st.state === 'applying') {
+          if (ptxt) ptxt.textContent = '正在原子替换可执行文件...';
+        } else if (st.state === 'restarting' || st.state === 'updated') {
+          clearInterval(poll);
+          if (bar) bar.style.width = '100%';
+          if (ptxt) ptxt.textContent = '更新完成，服务正在重启，等待自动重连...';
+          waitForServerBackOnline();
+        } else if (st.state === 'error') {
+          clearInterval(poll);
+          if (ptxt) ptxt.textContent = '更新失败：' + (st.error || '未知错误');
+          toast(st.error || '更新失败', true);
+          if (applyBtn) applyBtn.disabled = false;
+        }
+      } catch (_) {
+        // Server likely restarting
+        clearInterval(poll);
+        if (ptxt) ptxt.textContent = '服务重启中，正在等待重新上线...';
+        waitForServerBackOnline();
+      }
+    }, 500);
+  } catch (err) {
+    if (ptxt) ptxt.textContent = err.message || '启动热更新失败';
+    toast(err.message || '启动热更新失败', true);
+    if (applyBtn) applyBtn.disabled = false;
+  }
+}
+
+function confirmRestartServer() {
+  openConfirm('重启 LocalMCP 服务', '服务将优雅关闭并自动拉起新进程（约 1-2 秒），修改过的端口或配置将生效。', async () => {
+    try {
+      await api('/api/ui/admin/restart', { method: 'POST' });
+      toast('服务正在重启，请稍候...');
+      waitForServerBackOnline();
+    } catch (err) {
+      toast(err.message || '触发重启失败', true);
+    }
+  });
+}
+
+function waitForServerBackOnline() {
+  let tries = 0;
+  const timer = setInterval(async () => {
+    tries++;
+    if (tries > 40) { clearInterval(timer); return; }
+    try {
+      const r = await fetch('/health', { cache: 'no-store' });
+      if (r.ok) {
+        clearInterval(timer);
+        toast('服务已重启上线，正在刷新页面');
+        setTimeout(() => location.reload(), 400);
+      }
+    } catch (_) {}
+  }, 800);
 }
 
 function renderLogs() {

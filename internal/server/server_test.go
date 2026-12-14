@@ -2,11 +2,16 @@ package server_test
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -439,5 +444,85 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 		if !strings.Contains(envText, want) {
 			t.Fatalf("expected .env to contain %q, got:\n%s", want, envText)
 		}
+	}
+}
+
+func TestSelfUpdateCheckAndAtomicSwap(t *testing.T) {
+	if core.CompareVersions("0.2.11-go", "0.2.10-go") != 1 {
+		t.Fatalf("expected 0.2.11-go > 0.2.10-go")
+	}
+	if core.CompareVersions("v0.2.10", "0.2.10-go") != 0 {
+		t.Fatalf("expected v0.2.10 == 0.2.10-go")
+	}
+
+	ext := ""
+	magic := []byte{0x7f, 'E', 'L', 'F', ' ', 'N', 'E', 'W', 'B', 'I', 'N'}
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+		magic = []byte{'M', 'Z', 0x90, 0x00, 'N', 'E', 'W', 'B', 'I', 'N'}
+	} else if runtime.GOOS == "darwin" {
+		magic = []byte{0xcf, 0xfa, 0xed, 0xfe, 'N', 'E', 'W', 'B', 'I', 'N'}
+	}
+	assetName := fmt.Sprintf("localmcp-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
+	sum := sha256.Sum256(magic)
+	checksumBody := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName)
+
+	var mockSrv *httptest.Server
+	mockSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/local-mcp-go/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name":     "v9.9.9",
+				"html_url":     mockSrv.URL + "/releases/v9.9.9",
+				"body":         "Hot update test release",
+				"published_at": "2026-12-14T00:00:00Z",
+				"assets": []map[string]any{
+					{"name": assetName, "size": len(magic), "browser_download_url": mockSrv.URL + "/dl/" + assetName},
+					{"name": "checksums.txt", "size": len(checksumBody), "browser_download_url": mockSrv.URL + "/dl/checksums.txt"},
+				},
+			})
+		case "/dl/" + assetName:
+			_, _ = w.Write(magic)
+		case "/dl/checksums.txt":
+			_, _ = w.Write([]byte(checksumBody))
+		case "/dl/bad":
+			_, _ = w.Write([]byte("NOT_A_BINARY"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSrv.Close()
+
+	t.Setenv("LOCALMCP_UPDATE_REPO", "test/local-mcp-go")
+	t.Setenv("LOCALMCP_UPDATE_API_BASE", mockSrv.URL)
+
+	st := core.CheckSelfUpdate(context.Background())
+	if !st.OK || !st.HasUpdate || !st.CanSelfUpdate || st.LatestVersion != "9.9.9" || st.AssetName != assetName {
+		t.Fatalf("unexpected CheckSelfUpdate result: %+v", st)
+	}
+
+	// Test atomic swap on a temp fake executable
+	tmpDir := t.TempDir()
+	fakeExe := filepath.Join(tmpDir, "localmcp"+ext)
+	if err := os.WriteFile(fakeExe, []byte("OLD_BINARY_DATA"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Reject invalid magic header without touching original
+	if err := core.DownloadAndSwapBinary(context.Background(), mockSrv.URL+"/dl/bad", "", assetName, fakeExe); err == nil {
+		t.Fatalf("expected error for invalid binary magic header")
+	}
+	got, _ := os.ReadFile(fakeExe)
+	if string(got) != "OLD_BINARY_DATA" {
+		t.Fatalf("expected original binary untouched after failed verification, got %q", string(got))
+	}
+
+	// Valid download + SHA-256 + atomic swap
+	if err := core.DownloadAndSwapBinary(context.Background(), st.DownloadURL, st.ChecksumURL, st.AssetName, fakeExe); err != nil {
+		t.Fatalf("DownloadAndSwapBinary failed: %v", err)
+	}
+	got, err := os.ReadFile(fakeExe)
+	if err != nil || !bytes.Equal(got, magic) {
+		t.Fatalf("expected swapped binary content %x, got %x (err=%v)", magic, got, err)
 	}
 }

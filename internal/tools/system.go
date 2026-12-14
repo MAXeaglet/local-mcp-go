@@ -134,7 +134,13 @@ func buildSystemTools(
 				case "stats":
 					return core.JSONResult(map[string]any{"ok": true, "stats": audit.Stats(), "recent": audit.Recent(30)})
 				case "check":
-					return core.JSONResult(core.CheckLatestRelease())
+					return core.JSONResult(core.CheckSelfUpdate(context.Background()))
+				case "apply":
+					st, err := core.StartSelfUpdateAsync("", "", "", true)
+					if err != nil {
+						return core.JSONResult(map[string]any{"ok": false, "error": err.Error(), "status": st})
+					}
+					return core.JSONResult(map[string]any{"ok": true, "message": "Self-update started; server will swap binary and restart automatically.", "status": st})
 				case "reload":
 					reloaded := cfg.Reload(true)
 					if onToolsChanged != nil {

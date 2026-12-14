@@ -1,13 +1,9 @@
 package core
 
 import (
-	"encoding/json"
-	"fmt"
-	"net/http"
+	"context"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 )
 
 const meshSkillContent = `---
@@ -105,47 +101,15 @@ type UpdateStatus struct {
 	Error           string `json:"error,omitempty"`
 }
 
-// CheckLatestRelease queries GitHub Releases for ssesweb/local-mcp.
+// CheckLatestRelease queries GitHub Releases via the unified self-updater.
 func CheckLatestRelease() UpdateStatus {
-	st := UpdateStatus{
-		CurrentVersion: Version,
-		LatestVersion:  Version,
-		CheckedAt:      time.Now().UTC().Format(time.RFC3339),
-		ReleaseURL:     "https://github.com/ssesweb/local-mcp/releases/latest",
+	s := CheckSelfUpdate(context.Background())
+	return UpdateStatus{
+		CurrentVersion:  s.CurrentVersion,
+		LatestVersion:   s.LatestVersion,
+		UpdateAvailable: s.HasUpdate,
+		ReleaseURL:      s.ReleaseURL,
+		CheckedAt:       s.CheckedAt,
+		Error:           s.Error,
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/ssesweb/local-mcp/releases/latest", nil)
-	if err != nil {
-		st.Error = err.Error()
-		return st
-	}
-	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := client.Do(req)
-	if err != nil {
-		st.Error = err.Error()
-		return st
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		st.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		return st
-	}
-	var payload struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		st.Error = err.Error()
-		return st
-	}
-	latest := strings.TrimPrefix(strings.TrimSpace(payload.TagName), "v")
-	if latest != "" {
-		st.LatestVersion = latest
-		baseCurr := strings.Split(Version, "-")[0]
-		st.UpdateAvailable = latest != baseCurr
-	}
-	if payload.HTMLURL != "" {
-		st.ReleaseURL = payload.HTMLURL
-	}
-	return st
 }

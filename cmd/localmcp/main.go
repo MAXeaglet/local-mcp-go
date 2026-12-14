@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,6 +31,7 @@ Commands:
   start                       Start LocalMCP server (default)
   tray                        Start LocalMCP with lightweight system tray & open browser console
   status | url | ui | stop    Inspect status, print URL, show QR code, or stop running instance
+  update                      Check and apply online self-update from GitHub Releases
   mesh install | uninstall    Install/uninstall localmcp-mesh skill across 28 agent tools
   service install | uninstall Install/uninstall OS login autostart service
 
@@ -62,6 +64,7 @@ Options:
 }
 
 func main() {
+	core.CleanupOldBinary()
 	args := os.Args[1:]
 	cmd := "start"
 	var flagArgs []string
@@ -69,7 +72,7 @@ func main() {
 	// Parse leading subcommand(s)
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "start", "tray", "status", "url", "ui", "stop":
+		case "start", "tray", "status", "url", "ui", "stop", "update":
 			cmd = args[0]
 			flagArgs = args[1:]
 		case "mesh", "service":
@@ -212,6 +215,29 @@ func main() {
 		}
 		fmt.Println("LocalMCP stopped.")
 		return
+
+	case "update":
+		fmt.Printf("Checking for updates (current v%s)...\n", core.Version)
+		st := core.CheckSelfUpdate(context.Background())
+		if !st.OK {
+			fmt.Fprintln(os.Stderr, "Update check failed:", st.Error)
+			os.Exit(1)
+		}
+		if !st.HasUpdate {
+			fmt.Printf("Already up to date (v%s, latest v%s).\n", st.CurrentVersion, st.LatestVersion)
+			return
+		}
+		if !st.CanSelfUpdate || st.DownloadURL == "" {
+			fmt.Printf("New version v%s available, but no matching binary asset found. Download manually: %s\n", st.LatestVersion, st.ReleaseURL)
+			return
+		}
+		fmt.Printf("Downloading %s (v%s)...\n", st.AssetName, st.LatestVersion)
+		if err := core.DownloadAndSwapBinary(context.Background(), st.DownloadURL, st.ChecksumURL, st.AssetName, ""); err != nil {
+			fmt.Fprintln(os.Stderr, "Self-update failed:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Successfully updated to v%s! Please restart localmcp.\n", st.LatestVersion)
+		return
 	}
 
 	if *daemonFlag && *foregroundFlag {
@@ -313,6 +339,14 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	var restartRequested atomic.Bool
+	core.SetRestartHook(func() {
+		if restartRequested.CompareAndSwap(false, true) {
+			time.Sleep(350 * time.Millisecond)
+			cancel()
+		}
+	})
+
 	// Start tunnel if configured
 	defer srv.Tunnel.Stop()
 	st := cfg.State()
@@ -394,11 +428,37 @@ func main() {
 			},
 			OnQuit: cancel,
 		})
-		return
+	} else {
+		if err := srv.Start(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "[local-mcp-go] Server error:", err)
+			os.Exit(1)
+		}
 	}
 
-	if err := srv.Start(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "[local-mcp-go] Server error:", err)
-		os.Exit(1)
+	if restartRequested.Load() {
+		srv.Tunnel.Stop()
+		cli.ClearRuntimeState(workDir)
+		exe, err := os.Executable()
+		if err == nil && exe != "" {
+			childArgs := make([]string, 0, len(os.Args))
+			hasNoOpen := false
+			for _, a := range os.Args[1:] {
+				if a == "--no-open" || a == "-no-open" {
+					hasNoOpen = true
+				}
+				childArgs = append(childArgs, a)
+			}
+			if !hasNoOpen {
+				childArgs = append(childArgs, "--no-open")
+			}
+			c := exec.Command(exe, childArgs...)
+			c.Dir = workDir
+			c.Env = os.Environ()
+			if err := c.Start(); err != nil {
+				fmt.Fprintln(os.Stderr, "[local-mcp-go] Restart failed:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("[local-mcp-go] Restarted with new process (PID %d)\n", c.Process.Pid)
+		}
 	}
 }

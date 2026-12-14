@@ -915,7 +915,12 @@ tr:hover td{background:var(--surface-2)}
                 <button type="button" class="tab" data-st="error" id="mcpTabErr" onclick="setMcpFilter('error')">异常</button>
                 <button type="button" class="tab" data-st="disabled" id="mcpTabOff" onclick="setMcpFilter('disabled')">已停用</button>
               </div>
-              <button type="button" class="btn sm" id="mcpDisableErrBtn" style="display:none" onclick="disableAllErrorMcp()">停用全部异常项</button>
+              <div class="btn-group" style="margin-left:auto">
+                <button type="button" class="btn sm" onclick="batchToggleMcp(true)">启用当前列表</button>
+                <button type="button" class="btn sm" onclick="batchToggleMcp(false)">停用当前列表</button>
+                <button type="button" class="btn sm" id="mcpDisableErrBtn" style="display:none" onclick="disableAllErrorMcp()">停用异常项</button>
+                <button type="button" class="btn sm danger" id="mcpDisableAllBtn" style="display:none" onclick="disableAllMcp()">全部停用</button>
+              </div>
             </div>
             <div id="mcpServerList">
               <div class="empty">加载中...</div>
@@ -968,6 +973,11 @@ tr:hover td{background:var(--surface-2)}
                 <button type="button" class="tab" data-st="enabled" id="skillTabEnabled" onclick="setSkillStatusFilter('enabled')">已启用</button>
                 <button type="button" class="tab" data-st="pinned" id="skillTabPinned" onclick="setSkillStatusFilter('pinned')">已置顶</button>
                 <button type="button" class="tab" data-st="disabled" id="skillTabDisabled" onclick="setSkillStatusFilter('disabled')">已禁用</button>
+              </div>
+              <div class="btn-group" style="margin-left:auto">
+                <button type="button" class="btn sm" onclick="batchSetSkills(true)">启用当前列表</button>
+                <button type="button" class="btn sm" onclick="batchSetSkills(false)">禁用当前列表</button>
+                <button type="button" class="btn sm danger" id="skillDisableAllBtn" style="display:none" onclick="disableAllSkills()">全部禁用</button>
               </div>
             </div>
             <div class="chip-bar" id="skillSourceChips"></div>
@@ -1362,8 +1372,8 @@ tr:hover td{background:var(--surface-2)}
       <p style="margin-bottom:10px">自动检测 CC-Switch、CC-Switch Plus、Magpie（含已停用/隐藏项）以及 Claude Desktop、Claude Code、Cursor、Windsurf、Antigravity、Gemini CLI、Codex、VS Code 中的 MCP 配置（默认仅勾选本机可执行且尚未导入的项）。</p>
       <div id="mcpDiscoverList"><div class="empty" style="padding:20px">正在扫描...</div></div>
       <label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12.5px;color:var(--text-2);cursor:pointer">
-        <input type="checkbox" id="mcpDiscoverAutoEnable" checked />
-        <span>导入后立即启用并连接（取消勾选则导入为已停用，按需手动开启）</span>
+        <input type="checkbox" id="mcpDiscoverAutoEnable" />
+        <span>导入后立即启用并连接（默认导入为停用，避免一次拉起过多服务，按需再开启）</span>
       </label>
     </div>
     <div class="modal-f">
@@ -1916,7 +1926,7 @@ function renderSettings() {
   }
 }
 
-const skillState = { status: 'all', source: 'all', list: [], previewName: '', previewPath: '' };
+const skillState = { status: 'all', source: 'all', list: [], filteredNames: [], previewName: '', previewPath: '', saveTimer: null };
 
 function setSkillStatusFilter(st) {
   skillState.status = st || 'all';
@@ -1936,19 +1946,19 @@ function renderSkills() {
   const sources = Array.isArray(d.skillSources) ? d.skillSources : [];
   skillState.list = all;
 
-  const disabled = new Set((d.disabledSkills || []).map(x => String(x).toLowerCase()));
+  const enabled = new Set((d.enabledSkills || []).map(x => String(x).toLowerCase()));
   const pinned = new Set((d.pinnedSkills || []).map(x => String(x).toLowerCase()));
 
   let enabledCnt = 0, pinnedCnt = 0, disabledCnt = 0;
   all.forEach(s => {
     const key = String(s.name || '').toLowerCase();
-    if (disabled.has(key) || s.disabled) disabledCnt++;
-    else enabledCnt++;
-    if (pinned.has(key) || s.pinned) pinnedCnt++;
+    if (enabled.has(key)) enabledCnt++;
+    else disabledCnt++;
+    if (pinned.has(key)) pinnedCnt++;
   });
 
-  document.getElementById('navSkillCount').textContent = String(all.length);
-  document.getElementById('skillsCountLabel').textContent = all.length + ' 项技能';
+  document.getElementById('navSkillCount').textContent = enabledCnt > 0 ? (enabledCnt + '/' + all.length) : String(all.length);
+  document.getElementById('skillsCountLabel').textContent = '已启用 ' + enabledCnt + ' / 共 ' + all.length + ' 项（默认关闭，按需开启）';
   const mTot = document.getElementById('skillMetricTotal');
   const mEn = document.getElementById('skillMetricEnabled');
   const mPin = document.getElementById('skillMetricPinned');
@@ -1966,6 +1976,8 @@ function renderSkills() {
   if (tEn) tEn.textContent = '已启用 (' + enabledCnt + ')';
   if (tPin) tPin.textContent = '已置顶 (' + pinnedCnt + ')';
   if (tDis) tDis.textContent = '已禁用 (' + disabledCnt + ')';
+  const disAllBtn = document.getElementById('skillDisableAllBtn');
+  if (disAllBtn) disAllBtn.style.display = enabledCnt > 0 ? '' : 'none';
 
   document.getElementById('guidePathLabel').textContent = d.guidePath || 'GUIDE.md';
   const ge = document.getElementById('guideEditor');
@@ -1992,10 +2004,10 @@ function renderSkills() {
   const q = (document.getElementById('skillSearch')?.value || '').trim().toLowerCase();
   const rows = all.map((s, idx) => ({ s, idx })).filter(({ s }) => {
     const key = String(s.name || '').toLowerCase();
-    const isOff = disabled.has(key) || !!s.disabled;
-    const isPin = pinned.has(key) || !!s.pinned;
-    if (skillState.status === 'enabled' && isOff) return false;
-    if (skillState.status === 'disabled' && !isOff) return false;
+    const isOn = enabled.has(key);
+    const isPin = pinned.has(key);
+    if (skillState.status === 'enabled' && !isOn) return false;
+    if (skillState.status === 'disabled' && isOn) return false;
     if (skillState.status === 'pinned' && !isPin) return false;
     if (skillState.source !== 'all' && String(s.source || '') !== skillState.source) return false;
     if (q) {
@@ -2004,6 +2016,7 @@ function renderSkills() {
     }
     return true;
   });
+  skillState.filteredNames = rows.map(({ s }) => String(s.name || '')).filter(Boolean);
 
   if (!rows.length) {
     document.getElementById('skillsList').innerHTML = '<div class="empty" style="padding:24px">未发现匹配的技能，可点击右上角「重新扫描本机 Skills」刷新。</div>';
@@ -2012,15 +2025,15 @@ function renderSkills() {
   document.getElementById('skillsList').innerHTML = rows.map(({ s, idx }) => {
     const name = String(s.name || '');
     const key = name.toLowerCase();
-    const isOff = disabled.has(key) || !!s.disabled;
-    const isPin = pinned.has(key) || !!s.pinned;
-    return '<div class="row" style="' + (isOff ? 'opacity:0.72' : '') + '">' +
+    const isOn = enabled.has(key);
+    const isPin = pinned.has(key);
+    return '<div class="row" style="' + (!isOn ? 'opacity:0.75' : '') + '">' +
       '<div style="min-width:0;flex:1">' +
         '<div class="row-title">' +
           '<span class="mono">' + esc(name) + '</span>' +
           (s.source ? '<span class="tag">' + esc(s.source) + '</span>' : '') +
+          (isOn ? '<span class="tag ok">已启用</span>' : '<span class="tag">已禁用</span>') +
           (isPin ? '<span class="tag ok">已置顶</span>' : '') +
-          (isOff ? '<span class="tag">已禁用</span>' : '') +
         '</div>' +
         '<div class="row-desc">' + esc(s.description || s.path || '') + '</div>' +
         (s.path ? '<div class="mono" style="font-size:11.5px;color:var(--text-3);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(s.path) + '">' + esc(s.path) + '</div>' : '') +
@@ -2029,7 +2042,7 @@ function renderSkills() {
         '<button type="button" class="btn sm" onclick="openSkillPreview(' + idx + ')">预览</button>' +
         '<button type="button" class="btn sm" onclick="openSkillDirByIdx(' + idx + ')" title="在系统文件管理器中打开">目录</button>' +
         '<button type="button" class="btn sm' + (isPin ? ' primary' : '') + '" onclick="toggleSkillPinByIdx(' + idx + ')">' + (isPin ? '取消置顶' : '置顶') + '</button>' +
-        '<button type="button" class="switch" role="switch" aria-checked="' + (!isOff ? 'true' : 'false') + '" onclick="toggleSkillEnableByIdx(' + idx + ')"></button>' +
+        '<button type="button" class="switch" role="switch" aria-checked="' + (isOn ? 'true' : 'false') + '" onclick="toggleSkillEnableByIdx(' + idx + ')"></button>' +
       '</div>' +
     '</div>';
   }).join('');
@@ -2108,52 +2121,80 @@ async function openSkillDirByIdx(idx) {
   } catch (err) { toast(err.message || '打开目录失败', true); }
 }
 
-async function toggleSkillEnableByIdx(idx) {
-  const sk = skillState.list[idx];
-  if (!sk) return;
-  const name = sk.name;
-  const disabled = new Set(state.data?.disabledSkills || []);
-  let found = null;
-  disabled.forEach(x => { if (String(x).toLowerCase() === name.toLowerCase()) found = x; });
-  if (found !== null) disabled.delete(found); else disabled.add(name);
-  try {
-    const res = await api('/api/ui/admin/skills', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ disabledSkills: Array.from(disabled), pinnedSkills: state.data?.pinnedSkills || [] })
-    });
-    if (state.data) {
-      state.data.disabledSkills = Array.from(disabled);
-      if (res && res.skills) state.data.skills = res.skills;
-      if (res && res.sources) state.data.skillSources = res.sources;
-      renderSkills();
+function scheduleSkillSave(toastMsg) {
+  clearTimeout(skillState.saveTimer);
+  skillState.saveTimer = setTimeout(async () => {
+    try {
+      const res = await api('/api/ui/admin/skills', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabledSkills: state.data?.enabledSkills || [],
+          pinnedSkills: state.data?.pinnedSkills || []
+        })
+      });
+      if (res && state.data) {
+        if (Array.isArray(res.enabledSkills)) state.data.enabledSkills = res.enabledSkills;
+        if (Array.isArray(res.pinnedSkills)) state.data.pinnedSkills = res.pinnedSkills;
+        if (Array.isArray(res.skills)) state.data.skills = res.skills;
+        if (Array.isArray(res.sources)) state.data.skillSources = res.sources;
+      }
+      if (toastMsg) toast(toastMsg);
+    } catch (err) {
+      toast(err.message || '保存技能状态失败', true);
+      loadAll(false);
     }
-    toast(found !== null ? ('已启用技能 ' + name) : ('已禁用技能 ' + name));
-  } catch (err) { toast(err.message || '更新失败', true); }
+  }, 180);
 }
 
-async function toggleSkillPinByIdx(idx) {
+function toggleSkillEnableByIdx(idx) {
   const sk = skillState.list[idx];
-  if (!sk) return;
+  if (!sk || !state.data) return;
   const name = sk.name;
-  const pinned = new Set(state.data?.pinnedSkills || []);
+  const enabled = new Set(state.data.enabledSkills || []);
+  let found = null;
+  enabled.forEach(x => { if (String(x).toLowerCase() === name.toLowerCase()) found = x; });
+  if (found !== null) enabled.delete(found); else enabled.add(name);
+  state.data.enabledSkills = Array.from(enabled);
+  sk.disabled = found !== null;
+  renderSkills();
+  scheduleSkillSave();
+}
+
+function toggleSkillPinByIdx(idx) {
+  const sk = skillState.list[idx];
+  if (!sk || !state.data) return;
+  const name = sk.name;
+  const pinned = new Set(state.data.pinnedSkills || []);
   let found = null;
   pinned.forEach(x => { if (String(x).toLowerCase() === name.toLowerCase()) found = x; });
   if (found !== null) pinned.delete(found); else pinned.add(name);
-  try {
-    const res = await api('/api/ui/admin/skills', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ disabledSkills: state.data?.disabledSkills || [], pinnedSkills: Array.from(pinned) })
-    });
-    if (state.data) {
-      state.data.pinnedSkills = Array.from(pinned);
-      if (res && res.skills) state.data.skills = res.skills;
-      if (res && res.sources) state.data.skillSources = res.sources;
-      renderSkills();
-    }
-    toast(found !== null ? '已取消置顶' : ('已置顶 ' + name));
-  } catch (err) { toast(err.message || '更新失败', true); }
+  state.data.pinnedSkills = Array.from(pinned);
+  sk.pinned = found === null;
+  renderSkills();
+  scheduleSkillSave();
+}
+
+function batchSetSkills(enable) {
+  if (!state.data) return;
+  const names = skillState.filteredNames || [];
+  if (!names.length) { toast('当前列表没有可操作的技能'); return; }
+  const cur = new Map((state.data.enabledSkills || []).map(x => [String(x).toLowerCase(), x]));
+  names.forEach(n => {
+    const key = n.toLowerCase();
+    if (enable) cur.set(key, n);
+    else cur.delete(key);
+  });
+  state.data.enabledSkills = Array.from(cur.values());
+  renderSkills();
+  scheduleSkillSave(enable ? ('已启用当前列表 ' + names.length + ' 项技能') : ('已禁用当前列表 ' + names.length + ' 项技能'));
+}
+
+function disableAllSkills() {
+  if (!state.data) return;
+  state.data.enabledSkills = [];
+  renderSkills();
+  scheduleSkillSave('已禁用全部本机技能');
 }
 
 document.getElementById('guideEditor').addEventListener('input', () => {
@@ -3197,8 +3238,11 @@ function renderMcpServers() {
   if (tOff) tOff.textContent = '已停用 (' + offCnt + ')';
   const disErrBtn = document.getElementById('mcpDisableErrBtn');
   if (disErrBtn) disErrBtn.style.display = errCnt > 0 ? '' : 'none';
+  const disAllBtn = document.getElementById('mcpDisableAllBtn');
+  if (disAllBtn) disAllBtn.style.display = (list.length - offCnt) > 0 ? '' : 'none';
 
   if (!list.length) {
+    mcpState.filteredNames = [];
     el.innerHTML = '<div class="empty">尚未挂载外部 MCP 服务。可点击右上角「+ 添加 MCP」、「粘贴 JSON 导入」或「扫描本机客户端」一键接入。</div>';
     return;
   }
@@ -3213,6 +3257,7 @@ function renderMcpServers() {
     }
     return true;
   });
+  mcpState.filteredNames = rows.map(({ item }) => item.config?.name).filter(Boolean);
 
   if (!rows.length) {
     el.innerHTML = '<div class="empty" style="padding:20px">当前筛选条件下暂无 MCP 服务</div>';
@@ -3338,20 +3383,49 @@ async function setAllMcpTools(idx, enableAll) {
   }
 }
 
-async function disableAllErrorMcp() {
-  const errs = (mcpState.servers || []).filter(s => s.status === 'error' && s.config && s.config.enabled);
-  if (!errs.length) return;
-  for (const s of errs) {
-    try {
-      await api('/api/ui/admin/mcp/toggle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: s.config.name, enabled: false })
-      });
-    } catch (_) {}
+async function batchToggleMcpNames(names, enabled, msg) {
+  if (!names || !names.length) { toast('当前列表没有可操作的 MCP 服务'); return; }
+  const set = new Set(names);
+  (mcpState.servers || []).forEach(s => {
+    if (s.config && set.has(s.config.name)) {
+      s.config.enabled = enabled;
+      s.status = enabled ? 'connecting' : 'disabled';
+      if (!enabled) { s.lastError = ''; s.tools = []; s.toolCount = 0; s.enabledToolCount = 0; }
+    }
+  });
+  renderMcpServers();
+  try {
+    const res = await api('/api/ui/admin/mcp/batch-toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ names, enabled })
+    });
+    if (res && Array.isArray(res.servers)) {
+      mcpState.servers = res.servers;
+      updateMcpNavBadge(res.summary);
+      renderMcpServers();
+      scheduleMcpPoll();
+    }
+    if (msg) toast(msg);
+  } catch (err) {
+    toast(err.message || '批量操作失败', true);
+    loadMcpServers();
   }
-  await loadMcpServers();
-  toast('已停用 ' + errs.length + ' 个异常 MCP');
+}
+
+function batchToggleMcp(enabled) {
+  const names = mcpState.filteredNames || [];
+  batchToggleMcpNames(names, enabled, enabled ? ('正在启用 ' + names.length + ' 个 MCP') : ('已停用 ' + names.length + ' 个 MCP'));
+}
+
+function disableAllMcp() {
+  const names = (mcpState.servers || []).filter(s => s.config && s.config.enabled).map(s => s.config.name);
+  batchToggleMcpNames(names, false, '已停用全部 ' + names.length + ' 个 MCP');
+}
+
+function disableAllErrorMcp() {
+  const names = (mcpState.servers || []).filter(s => s.status === 'error' && s.config && s.config.enabled).map(s => s.config.name);
+  batchToggleMcpNames(names, false, '已停用 ' + names.length + ' 个异常 MCP');
 }
 
 function toggleMcpExpand(idx) {
@@ -3453,16 +3527,26 @@ async function toggleMcpServer(idx) {
   if (!item || !item.config) return;
   const name = item.config.name;
   const enabled = !item.config.enabled;
+  // Optimistic instant update
+  item.config.enabled = enabled;
+  item.status = enabled ? 'connecting' : 'disabled';
+  if (!enabled) { item.lastError = ''; item.tools = []; item.toolCount = 0; item.enabledToolCount = 0; }
+  renderMcpServers();
   try {
-    await api('/api/ui/admin/mcp/toggle', {
+    const res = await api('/api/ui/admin/mcp/toggle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, enabled })
     });
-    await loadMcpServers();
-    toast(enabled ? ('已启用 ' + name) : ('已停用 ' + name));
+    if (res && res.server) {
+      mcpState.servers[idx] = res.server;
+      updateMcpNavBadge(res.summary);
+      renderMcpServers();
+    }
+    if (enabled) scheduleMcpPoll();
   } catch (err) {
     toast(err.message || '切换失败', true);
+    loadMcpServers();
   }
 }
 
@@ -3475,16 +3559,21 @@ async function toggleMcpTool(serverIdx, toolIdx, enabled) {
   const cfg = item.config;
   const disabled = new Set(cfg.disabledTools || []);
   if (enabled) disabled.delete(toolName); else disabled.add(toolName);
+  // Optimistic instant update
+  cfg.disabledTools = Array.from(disabled);
+  tool.enabled = enabled;
+  item.enabledToolCount = (item.tools || []).filter(t => t.enabled).length;
+  renderMcpServers();
   try {
-    await api('/api/ui/admin/mcp/toggle', {
+    const res = await api('/api/ui/admin/mcp/toggle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: cfg.name, disabledTools: Array.from(disabled) })
+      body: JSON.stringify({ name: cfg.name, disabledTools: cfg.disabledTools })
     });
-    await loadMcpServers();
-    toast(enabled ? ('已启用工具 ' + toolName) : ('已禁用工具 ' + toolName));
+    if (res && res.summary) updateMcpNavBadge(res.summary);
   } catch (err) {
     toast(err.message || '更新工具状态失败', true);
+    loadMcpServers();
   }
 }
 

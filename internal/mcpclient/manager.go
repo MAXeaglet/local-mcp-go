@@ -272,17 +272,72 @@ func (m *Manager) SetServerEnabled(name string, enabled *bool, disabledTools *[]
 	m.mu.Unlock()
 
 	if toClose != nil {
-		toClose.Close()
+		go toClose.Close()
 	}
 	if err != nil {
 		return ServerSnapshot{}, err
 	}
 	if shouldConnect {
-		_ = m.connectOne(name)
+		go func(n string) { _ = m.connectOne(n) }(name)
 	} else {
 		m.notifyChanged()
 	}
 	return m.SnapshotOne(name), nil
+}
+
+// BatchSetEnabled enables or disables multiple MCP servers in one atomic config update.
+func (m *Manager) BatchSetEnabled(names []string, enabled bool) ([]ServerSnapshot, error) {
+	if len(names) == 0 {
+		return m.Snapshots(), nil
+	}
+	targetSet := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		if n = strings.TrimSpace(n); n != "" {
+			targetSet[n] = struct{}{}
+		}
+	}
+	var toClose []*Client
+	var toConnect []string
+
+	m.mu.Lock()
+	for name, ms := range m.servers {
+		if _, ok := targetSet[name]; !ok {
+			continue
+		}
+		if ms.cfg.Enabled == enabled {
+			continue
+		}
+		ms.cfg.Enabled = enabled
+		if enabled {
+			ms.status = "connecting"
+			ms.lastError = ""
+			toConnect = append(toConnect, name)
+		} else {
+			if ms.client != nil {
+				toClose = append(toClose, ms.client)
+				ms.client = nil
+			}
+			ms.tools = nil
+			ms.status = "disabled"
+			ms.lastError = ""
+		}
+	}
+	err := m.persistLocked()
+	m.mu.Unlock()
+
+	for _, c := range toClose {
+		go c.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range toConnect {
+		go func(name string) { _ = m.connectOne(name) }(n)
+	}
+	if len(toConnect) == 0 {
+		m.notifyChanged()
+	}
+	return m.Snapshots(), nil
 }
 
 // ImportServers merges a list of ServerConfig entries (overwriting by name if overwrite=true).

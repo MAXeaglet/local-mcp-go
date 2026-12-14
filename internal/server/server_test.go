@@ -553,10 +553,25 @@ func TestFileShareUploadAndLocalSkills(t *testing.T) {
 		t.Fatalf("expected 404 after revoke, got %d", rec.Code)
 	}
 
-	// 4. local_skills MCP tool (list & read) + admin skills endpoints
+	// 4. local_skills MCP tool: disabled by default, enabled only after opt-in
+	listSkillsDefault := callMCP("local_skills", map[string]any{"action": "list", "query": "demo-skill"})
+	listDefaultText := listSkillsDefault["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if strings.Contains(listDefaultText, `"name":"demo-skill"`) {
+		t.Fatalf("expected demo-skill to be disabled by default, got: %s", listDefaultText)
+	}
+	// Enable demo-skill via admin API
+	req = httptest.NewRequest(http.MethodPost, "/api/ui/admin/skills", strings.NewReader(`{"enabledSkills":["demo-skill"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable skill failed: %d %s", rec.Code, rec.Body.String())
+	}
 	listSkills := callMCP("local_skills", map[string]any{"action": "list", "query": "demo-skill"})
-	if isErr, _ := listSkills["result"].(map[string]any)["isError"].(bool); isErr {
-		t.Fatalf("local_skills list failed: %v", listSkills)
+	listEnabledText := listSkills["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(listEnabledText, `"name":"demo-skill"`) {
+		t.Fatalf("expected demo-skill after opt-in enable, got: %s", listEnabledText)
 	}
 	readSkill := callMCP("local_skills", map[string]any{"action": "read", "name": "demo-skill"})
 	readText := readSkill["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)

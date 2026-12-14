@@ -965,6 +965,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"autostart":      slow.autostart,
 			"skills":         slow.skills,
 			"skillSources":   slow.skillSources,
+			"enabledSkills":  s.EnabledSkills,
 			"disabledSkills": s.DisabledSkills,
 			"pinnedSkills":   s.PinnedSkills,
 			"fileShares":     u.shares.List(),
@@ -1236,6 +1237,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/skills":
 		var req struct {
+			EnabledSkills  []string `json:"enabledSkills"`
 			DisabledSkills []string `json:"disabledSkills"`
 			PinnedSkills   []string `json:"pinnedSkills"`
 		}
@@ -1244,6 +1246,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u.config.UpdateState(func(st *core.ConfigState) {
+			if req.EnabledSkills != nil {
+				st.EnabledSkills = req.EnabledSkills
+			}
 			if req.DisabledSkills != nil {
 				st.DisabledSkills = req.DisabledSkills
 			}
@@ -1257,7 +1262,13 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		u.slowCache.skills = skills
 		u.slowCache.skillSources = sources
 		u.slowMu.Unlock()
-		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "skills": skills, "sources": sources}, nil)
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"enabledSkills": u.config.State().EnabledSkills,
+			"pinnedSkills":  u.config.State().PinnedSkills,
+			"skills":        skills,
+			"sources":       sources,
+		}, nil)
 
 	case r.Method == http.MethodGet && p == "/api/ui/admin/skills/list":
 		primaryDir, skills, sources := core.DiscoverSkillsDetailed(s)
@@ -1632,6 +1643,27 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"server":  snap,
+			"summary": u.upstreams.Summary(),
+			"savedAt": time.Now().Format(time.RFC3339),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/batch-toggle":
+		var req struct {
+			Names   []string `json:"names"`
+			Enabled bool     `json:"enabled"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		snaps, err := u.upstreams.BatchSetEnabled(req.Names, req.Enabled)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"servers": snaps,
 			"summary": u.upstreams.Summary(),
 			"savedAt": time.Now().Format(time.RFC3339),
 		}, nil)

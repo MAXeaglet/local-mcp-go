@@ -64,6 +64,7 @@ type ConfigState struct {
 	Port                    int
 	ConnectionMode          string
 	PrimarySkillDir         string
+	EnabledSkills           []string
 	DisabledSkills          []string
 	PinnedSkills            []string
 	DisabledSessionEngines  []string
@@ -510,6 +511,7 @@ func NewRuntimeConfig(cwd string) *RuntimeConfig {
 			Port:                    parseIntEnv(merged["PORT"], 8787),
 			ConnectionMode:          connMode,
 			PrimarySkillDir:         ExpandHome(merged["PRIMARY_SKILL_DIR"]),
+			EnabledSkills:           parseCSV(merged["ENABLED_SKILLS"], false, 0),
 			DisabledSkills:          parseCSV(merged["DISABLED_SKILLS"], false, 0),
 			PinnedSkills:            parseCSV(merged["PINNED_SKILLS"], false, 10),
 			DisabledSessionEngines:  parseCSV(merged["DISABLED_SESSION_ENGINES"], true, 0),
@@ -569,6 +571,7 @@ func (rc *RuntimeConfig) State() ConfigState {
 	defer rc.mu.RUnlock()
 	cp := rc.state
 	cp.AllowedRoots = append([]string(nil), rc.state.AllowedRoots...)
+	cp.EnabledSkills = append([]string(nil), rc.state.EnabledSkills...)
 	cp.DisabledSkills = append([]string(nil), rc.state.DisabledSkills...)
 	cp.PinnedSkills = append([]string(nil), rc.state.PinnedSkills...)
 	cp.DisabledSessionEngines = append([]string(nil), rc.state.DisabledSessionEngines...)
@@ -683,6 +686,7 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	rc.state.PublicMcpURL = strings.TrimSpace(pickVal("PUBLIC_MCP_URL"))
 	rc.state.CustomIconPath = ExpandHome(strings.TrimSpace(pickVal("LOCAL_MCP_CUSTOM_ICON")))
 	rc.state.PrimarySkillDir = ExpandHome(pickVal("PRIMARY_SKILL_DIR"))
+	rc.state.EnabledSkills = parseCSV(pickVal("ENABLED_SKILLS"), false, 0)
 	rc.state.DisabledSkills = parseCSV(pickVal("DISABLED_SKILLS"), false, 0)
 	rc.state.PinnedSkills = parseCSV(pickVal("PINNED_SKILLS"), false, 10)
 	rc.state.DisabledSessionEngines = parseCSV(pickVal("DISABLED_SESSION_ENGINES"), true, 0)
@@ -977,6 +981,11 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 		existing["LOCAL_CONTROL_PIN"] = s.ControlPin
 	} else {
 		delete(existing, "LOCAL_CONTROL_PIN")
+	}
+	if len(s.EnabledSkills) > 0 {
+		existing["ENABLED_SKILLS"] = strings.Join(s.EnabledSkills, ",")
+	} else {
+		delete(existing, "ENABLED_SKILLS")
 	}
 	if len(s.DisabledSkills) > 0 {
 		existing["DISABLED_SKILLS"] = strings.Join(s.DisabledSkills, ",")

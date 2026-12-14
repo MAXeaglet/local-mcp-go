@@ -91,9 +91,9 @@ func DiscoverSkills(s ConfigState) (primaryDir string, skills []DiscoveredSkill)
 // DiscoverSkillsDetailed returns discovered skills along with per-source directory stats.
 func DiscoverSkillsDetailed(s ConfigState) (primaryDir string, skills []DiscoveredSkill, sources []SkillCandidateDir) {
 	home, _ := os.UserHomeDir()
-	disabledSet := make(map[string]struct{}, len(s.DisabledSkills))
-	for _, d := range s.DisabledSkills {
-		disabledSet[strings.ToLower(d)] = struct{}{}
+	enabledSet := make(map[string]struct{}, len(s.EnabledSkills))
+	for _, e := range s.EnabledSkills {
+		enabledSet[strings.ToLower(e)] = struct{}{}
 	}
 	pinnedSet := make(map[string]struct{}, len(s.PinnedSkills))
 	for _, p := range s.PinnedSkills {
@@ -157,7 +157,7 @@ func DiscoverSkillsDetailed(s ConfigState) (primaryDir string, skills []Discover
 			return true
 		}
 		seen[key] = struct{}{}
-		_, isDisabled := disabledSet[key]
+		_, isEnabled := enabledSet[key]
 		_, isPinned := pinnedSet[key]
 		skills = append(skills, DiscoveredSkill{
 			Name:        name,
@@ -165,7 +165,7 @@ func DiscoverSkillsDetailed(s ConfigState) (primaryDir string, skills []Discover
 			Path:        skillFile,
 			Dir:         skillDir,
 			Source:      srcID,
-			Disabled:    isDisabled,
+			Disabled:    !isEnabled,
 			Pinned:      isPinned,
 		})
 		return true
@@ -222,6 +222,9 @@ func DiscoverSkillsDetailed(s ConfigState) (primaryDir string, skills []Discover
 	sort.Slice(skills, func(i, j int) bool {
 		if skills[i].Pinned != skills[j].Pinned {
 			return skills[i].Pinned
+		}
+		if skills[i].Disabled != skills[j].Disabled {
+			return !skills[i].Disabled
 		}
 		return strings.ToLower(skills[i].Name) < strings.ToLower(skills[j].Name)
 	})

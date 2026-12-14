@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: go test -count=1 ./...
+
+      - name: Build 6-platform binaries and archives (.app.zip, .tar.gz)
+        run: bash scripts/build-all.sh
+
+      - name: Build Linux .deb packages (amd64 & arm64)
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          VER="${VER:-0.2.13-go}"
+          for arch in amd64 arm64; do
+            PKG_DIR="$(mktemp -d)"
+            mkdir -p "${PKG_DIR}/DEBIAN" "${PKG_DIR}/usr/bin" "${PKG_DIR}/usr/share/applications" "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps"
+            install -m 0755 "dist/localmcp-linux-${arch}" "${PKG_DIR}/usr/bin/localmcp"
+            install -m 0644 internal/ui/public/favicon.png "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps/localmcp.png"
+            cat > "${PKG_DIR}/usr/share/applications/localmcp.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=LocalMCP
+          Comment=Local MCP Server & Multi-Engine Orchestrator
+          Exec=/usr/bin/localmcp start
+          Icon=localmcp
+          Terminal=false
+          Categories=Development;Utility;
+          EOF
+            cat > "${PKG_DIR}/DEBIAN/control" <<EOF
+          Package: localmcp
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: ${arch}
+          Maintainer: LocalMCP <noreply@localmcp.net>
+          Description: LocalMCP Go - Guarded stateless MCP server & Multi-Engine Orchestrator
+          EOF
+            dpkg-deb --build "${PKG_DIR}" "dist/localmcp_${VER}_${arch}.deb"
+            rm -rf "${PKG_DIR}"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-core
+          path: dist/*
+
+  build-dmg:
+    needs: build-core
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-core
+          path: dist
+
+      - name: Build macOS .dmg installers
+        run: bash scripts/build-dmg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-dmg
+          path: dist/*.dmg
+
+  publish:
+    needs: [build-core, build-dmg]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-core
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-dmg
+          path: dist
+
+      - name: Regenerate SHA-256 checksums
+        run: |
+          cd dist
+          rm -f checksums.txt
+          sha256sum * | grep -v '\.md$' > checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

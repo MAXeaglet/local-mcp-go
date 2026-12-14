@@ -16,4 +16,12 @@ build linux   arm64 dist/localmcp-linux-arm64
 build darwin  amd64 dist/localmcp-darwin-amd64
 build darwin  arm64 dist/localmcp-darwin-arm64
 
+echo "Packaging macOS (.app.zip), Linux (.tar.gz), and checksums.txt..."
+go run ./scripts/package-dist.go
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  echo "Building macOS .dmg installers..."
+  bash ./scripts/build-dmg.sh
+fi
+
 ls -lh dist/

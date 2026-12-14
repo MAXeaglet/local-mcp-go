@@ -18,5 +18,11 @@ foreach ($t in $targets) {
   go build -ldflags="-s -w" -o $t.out ./cmd/localmcp
 }
 Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
-Copy-Item -Force dist\localmcp-windows-amd64.exe localmcp.exe
+Write-Host "Packaging macOS (.app.zip), Linux (.tar.gz), and checksums.txt..."
+go run ./scripts/package-dist.go
+try {
+  Copy-Item -Force dist\localmcp-windows-amd64.exe localmcp.exe
+} catch {
+  Write-Warning "Skipped updating root localmcp.exe (file may be in use): $_"
+}
 Get-ChildItem dist\ | Format-Table Name, Length, LastWriteTime -AutoSize

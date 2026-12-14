@@ -2,6 +2,7 @@ package mcpclient
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,10 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/ssesweb/local-mcp-go/internal/core"
 	_ "modernc.org/sqlite"
 )
 
@@ -60,7 +64,9 @@ type DiscoveredSource struct {
 	Servers []DiscoveredServer `json:"servers"`
 }
 
-// ResolveCommandPath finds a stdio executable on PATH or common user shim directories (npm, .local/bin, cargo, scoop).
+var resolvedCmdCache sync.Map // command -> resolved full path
+
+// ResolveCommandPath finds a stdio executable on PATH, common user shim dirs, or via Everything/Spotlight index.
 func ResolveCommandPath(command string) (string, error) {
 	cmd := strings.TrimSpace(command)
 	if cmd == "" {
@@ -69,9 +75,16 @@ func ResolveCommandPath(command string) (string, error) {
 	if p, err := exec.LookPath(cmd); err == nil {
 		return p, nil
 	}
-	// If it already looks like a path, don't scan user bin dirs.
+	// If it already looks like a path, don't scan user bin dirs or index.
 	if strings.ContainsAny(cmd, `/\`) {
 		return "", fmt.Errorf("executable not found: %s", cmd)
+	}
+	if cached, ok := resolvedCmdCache.Load(strings.ToLower(cmd)); ok {
+		if p, _ := cached.(string); p != "" {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p, nil
+			}
+		}
 	}
 	home, _ := os.UserHomeDir()
 	var dirs []string
@@ -91,9 +104,15 @@ func ResolveCommandPath(command string) (string, error) {
 			for _, ext := range exts {
 				cand := filepath.Join(d, cmd+ext)
 				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					resolvedCmdCache.Store(strings.ToLower(cmd), cand)
 					return cand, nil
 				}
 			}
+		}
+		// Fallback: fast Everything IPC search for executables in venvs or non-PATH directories.
+		if p := findExecutableViaIndex(cmd); p != "" {
+			resolvedCmdCache.Store(strings.ToLower(cmd), p)
+			return p, nil
 		}
 	} else if home != "" {
 		dirs = append(dirs,
@@ -105,11 +124,64 @@ func ResolveCommandPath(command string) (string, error) {
 		for _, d := range dirs {
 			cand := filepath.Join(d, cmd)
 			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				resolvedCmdCache.Store(strings.ToLower(cmd), cand)
 				return cand, nil
 			}
 		}
 	}
 	return "", fmt.Errorf("executable %q not found in PATH", cmd)
+}
+
+func findExecutableViaIndex(cmd string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+
+	wants := map[string]int{
+		strings.ToLower(cmd + ".exe"): 3,
+		strings.ToLower(cmd + ".cmd"): 2,
+		strings.ToLower(cmd + ".bat"): 1,
+	}
+	if strings.Contains(cmd, ".") {
+		wants[strings.ToLower(cmd)] = 4
+	}
+
+	var bestPath string
+	bestScore := -1
+	for _, q := range []string{cmd + ".exe", cmd + ".cmd"} {
+		paths, ok := core.QueryEverything(ctx, "", q, 40)
+		if !ok {
+			break
+		}
+		for _, p := range paths {
+			base := strings.ToLower(filepath.Base(p))
+			extScore, match := wants[base]
+			if !match {
+				continue
+			}
+			low := strings.ToLower(p)
+			if strings.Contains(low, `$recycle.bin`) || strings.Contains(low, `\temp\`) || strings.Contains(low, `\cache\`) {
+				continue
+			}
+			st, err := os.Stat(p)
+			if err != nil || st.IsDir() {
+				continue
+			}
+			score := extScore * 10
+			if strings.Contains(low, `\.venv\scripts\`) || strings.Contains(low, `\venv\scripts\`) {
+				score += 5
+			} else if strings.Contains(low, `\scripts\`) || strings.Contains(low, `\bin\`) || strings.Contains(low, `\npm\`) {
+				score += 4
+			}
+			if score > bestScore {
+				bestScore = score
+				bestPath = p
+			}
+		}
+		if bestPath != "" {
+			return bestPath
+		}
+	}
+	return ""
 }
 
 func preflightDiscovered(sc ServerConfig) DiscoveredServer {

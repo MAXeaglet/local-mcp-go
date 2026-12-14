@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,6 +234,14 @@ func (c *Client) startStdio() error {
 	prepareProcTree(cmd)
 
 	env := core.ChildEnvironment()
+	if dir := filepath.Dir(resolvedCmd); dir != "" && dir != "." {
+		for i, kv := range env {
+			if len(kv) > 5 && strings.EqualFold(kv[:5], "PATH=") {
+				env[i] = kv[:5] + dir + string(os.PathListSeparator) + kv[5:]
+				break
+			}
+		}
+	}
 	for k, v := range c.cfg.Env {
 		env = append(env, k+"="+v)
 	}

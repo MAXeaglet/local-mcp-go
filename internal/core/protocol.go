@@ -1,11 +1,15 @@
 package core
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 const (
@@ -240,6 +244,86 @@ func HandleMCPRPC(w http.ResponseWriter, r *http.Request, handler MCPHandler, au
 		return
 	}
 	SendJSON(w, http.StatusOK, responses[0], headers)
+}
+
+// ServeStdio runs a standard MCP JSON-RPC 2.0 server over line-delimited stdin/stdout.
+func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, handler MCPHandler, auth *AuthService, authCtx AuthContext, notifyCh <-chan string) error {
+	var writeMu sync.Mutex
+	writeLine := func(b []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if _, err := w.Write(b); err != nil {
+			return err
+		}
+		_, err := w.Write([]byte("\n"))
+		return err
+	}
+
+	if notifyCh != nil {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case payload, ok := <-notifyCh:
+					if !ok {
+						return
+					}
+					_ = writeLine([]byte(payload))
+				}
+			}
+		}()
+	}
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), MaxRPCBodyBytes)
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return nil
+		}
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		isBatch := line[0] == '['
+		var reqs []RPCRequest
+		if isBatch {
+			if err := json.Unmarshal(line, &reqs); err != nil {
+				b, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", Error: &RPCError{Code: -32700, Message: "Invalid JSON batch"}})
+				_ = writeLine(b)
+				continue
+			}
+		} else {
+			var single RPCRequest
+			if err := json.Unmarshal(line, &single); err != nil {
+				b, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", Error: &RPCError{Code: -32700, Message: "Invalid JSON-RPC payload"}})
+				_ = writeLine(b)
+				continue
+			}
+			reqs = []RPCRequest{single}
+		}
+
+		responses := make([]RPCResponse, 0, len(reqs))
+		for _, req := range reqs {
+			resp, isNotification, _ := dispatchSingleRPC(req, handler, auth, authCtx)
+			if !isNotification {
+				responses = append(responses, resp)
+			}
+		}
+		if len(responses) == 0 {
+			continue
+		}
+		var out []byte
+		if isBatch {
+			out, _ = json.Marshal(responses)
+		} else {
+			out, _ = json.Marshal(responses[0])
+		}
+		if err := writeLine(out); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
 }
 
 func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, authCtx AuthContext) (RPCResponse, bool, string) {

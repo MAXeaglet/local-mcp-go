@@ -45,6 +45,7 @@ type Client struct {
 	mu      sync.Mutex
 	pending map[int64]chan rpcReply
 	closed  bool
+	onClose func()
 
 	// stdio fields
 	cmd      *exec.Cmd
@@ -188,6 +189,51 @@ func (c *Client) StderrTail() string {
 	return strings.TrimSpace(c.stderr.String())
 }
 
+// TestResult describes the outcome of a one-shot upstream MCP connectivity probe.
+type TestResult struct {
+	OK         bool           `json:"ok"`
+	LatencyMs  int64          `json:"latencyMs"`
+	ToolCount  int            `json:"toolCount"`
+	Tools      []UpstreamTool `json:"tools,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	StderrTail string         `json:"stderrTail,omitempty"`
+}
+
+// TestConnection performs a one-shot initialize + tools/list probe against cfg without persisting it.
+func TestConnection(ctx context.Context, cfg ServerConfig) TestResult {
+	start := time.Now()
+	if err := cfg.Normalize(); err != nil {
+		return TestResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Error: err.Error()}
+	}
+	client, tools, err := Connect(ctx, cfg, nil)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return TestResult{OK: false, LatencyMs: latency, Error: err.Error()}
+	}
+	stderr := client.StderrTail()
+	client.Close()
+	return TestResult{
+		OK:         true,
+		LatencyMs:  latency,
+		ToolCount:  len(tools),
+		Tools:      tools,
+		StderrTail: stderr,
+	}
+}
+
+// SetOnClose registers a callback invoked once when the client closes unexpectedly.
+func (c *Client) SetOnClose(fn func()) {
+	c.mu.Lock()
+	alreadyClosed := c.closed
+	if !alreadyClosed {
+		c.onClose = fn
+	}
+	c.mu.Unlock()
+	if alreadyClosed && fn != nil {
+		go fn()
+	}
+}
+
 // Close terminates the upstream process or SSE stream and fails all pending RPCs.
 func (c *Client) Close() {
 	c.mu.Lock()
@@ -202,6 +248,8 @@ func (c *Client) Close() {
 	pt := c.pt
 	cmd := c.cmd
 	sseCancel := c.sseCancel
+	onClose := c.onClose
+	c.onClose = nil
 	c.mu.Unlock()
 
 	for _, ch := range pending {
@@ -221,6 +269,9 @@ func (c *Client) Close() {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
+	}
+	if onClose != nil {
+		go onClose()
 	}
 }
 

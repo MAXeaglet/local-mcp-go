@@ -199,6 +199,7 @@ func (m *Manager) UpsertServer(sc ServerConfig, previousName string) (ServerSnap
 	if sc.Enabled {
 		st = "connecting"
 	}
+	sc.Prefix = m.ensureUniquePrefixLocked(sc.Prefix, sc.Name)
 	m.servers[sc.Name] = &managedServer{
 		cfg:    sc,
 		status: st,
@@ -367,6 +368,7 @@ func (m *Manager) ImportServers(list []ServerConfig, overwrite bool) ([]string, 
 			st = "connecting"
 			toConnect = append(toConnect, sc.Name)
 		}
+		sc.Prefix = m.ensureUniquePrefixLocked(sc.Prefix, sc.Name)
 		m.servers[sc.Name] = &managedServer{cfg: sc, status: st}
 		imported = append(imported, sc.Name)
 	}
@@ -467,8 +469,46 @@ func (m *Manager) connectOne(name string) error {
 	cur.connectedAt = time.Now()
 	m.mu.Unlock()
 
+	client.SetOnClose(func() {
+		m.mu.Lock()
+		c2, exists := m.servers[name]
+		if !exists || c2.client != client || !c2.cfg.Enabled {
+			m.mu.Unlock()
+			return
+		}
+		c2.status = "error"
+		c2.stderrTail = client.StderrTail()
+		if c2.lastError == "" {
+			c2.lastError = "upstream MCP connection closed"
+		}
+		m.mu.Unlock()
+		m.notifyChanged()
+	})
+
 	m.notifyChanged()
 	return nil
+}
+
+// ensureUniquePrefixLocked returns prefix or a disambiguated variant (prefix_2, prefix_3, ...)
+// if another server already claims the same prefix.
+func (m *Manager) ensureUniquePrefixLocked(prefix, selfName string) string {
+	used := make(map[string]struct{}, len(m.servers))
+	for name, ms := range m.servers {
+		if name == selfName {
+			continue
+		}
+		used[ms.cfg.Prefix] = struct{}{}
+	}
+	if _, clash := used[prefix]; !clash {
+		return prefix
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s_%d", prefix, i)
+		if _, clash := used[cand]; !clash {
+			return cand
+		}
+	}
+	return prefix
 }
 
 func (m *Manager) refreshTools(name string) {

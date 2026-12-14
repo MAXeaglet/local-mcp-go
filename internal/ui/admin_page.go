@@ -609,6 +609,7 @@ tr:hover td{background:var(--surface-2)}
               <h3>客户端配置片段</h3>
               <div class="tabs" id="snippetTabs">
                 <button class="tab active" data-snip="claude">Claude / Cursor</button>
+                <button class="tab" data-snip="stdio">本地 stdio</button>
                 <button class="tab" data-snip="generic">通用 MCP</button>
                 <button class="tab" data-snip="curl">curl 测试</button>
               </div>
@@ -1287,6 +1288,7 @@ tr:hover td{background:var(--surface-2)}
       </label>
     </div>
     <div class="modal-f">
+      <button type="button" class="btn" id="mcpTestBtn" onclick="testMcpForm()">测试连接</button>
       <button type="button" class="btn" onclick="closeMcpModal()">取消</button>
       <button type="button" class="btn primary" id="mcpSaveBtn" onclick="saveMcpForm()">保存并连接</button>
     </div>
@@ -1499,6 +1501,14 @@ function buildSnippet(type) {
   const slug = (d.serverName || 'localmcp').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'localmcp';
   if (type === 'claude') {
     return JSON.stringify({ mcpServers: { [slug]: { url } } }, null, 2);
+  }
+  if (type === 'stdio') {
+    const exe = d.executablePath || 'localmcp';
+    const args = ['stdio', '--full-control'];
+    if (Array.isArray(d.allowedRoots) && d.allowedRoots.length) {
+      args.push('--root', d.allowedRoots[0]);
+    }
+    return JSON.stringify({ mcpServers: { [slug]: { command: exe, args } } }, null, 2);
   }
   if (type === 'generic') {
     return JSON.stringify({ name: d.serverName, transport: 'streamable-http', url }, null, 2);
@@ -3434,12 +3444,9 @@ function closeMcpModal() {
   document.getElementById('mcpEditModal')?.classList.remove('open');
 }
 
-async function saveMcpForm() {
-  const prevName = document.getElementById('mcpPrevName').value.trim();
+function collectMcpFormServer() {
   const name = document.getElementById('mcpNameInput').value.trim();
   const transport = document.getElementById('mcpTransportInput').value;
-  if (!name) { toast('请填写服务名称', true); return; }
-
   const env = {};
   document.getElementById('mcpEnvInput').value.split(/\r?\n/).forEach(line => {
     const t = line.trim();
@@ -3453,8 +3460,7 @@ async function saveMcpForm() {
     if (col > 0) headers[t.slice(0, col).trim()] = t.slice(col + 1).trim();
   });
   const args = document.getElementById('mcpArgsInput').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-
-  const server = {
+  return {
     name,
     transport,
     prefix: document.getElementById('mcpPrefixInput').value.trim(),
@@ -3467,6 +3473,36 @@ async function saveMcpForm() {
     headers: Object.keys(headers).length ? headers : undefined,
     enabled: !!document.getElementById('mcpEnabledInput').checked
   };
+}
+
+async function testMcpForm() {
+  const server = collectMcpFormServer();
+  if (!server.name) { toast('请填写服务名称', true); return; }
+  const btn = document.getElementById('mcpTestBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '测试中...'; }
+  try {
+    const res = await api('/api/ui/admin/mcp/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ server })
+    });
+    if (res.ok) {
+      toast('连接成功：发现 ' + (res.toolCount || 0) + ' 个工具（' + (res.latencyMs || 0) + ' ms）');
+    } else {
+      toast('连接失败：' + (res.error || '未知错误'), true);
+    }
+  } catch (err) {
+    toast(err.message || '测试失败', true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '测试连接'; }
+  }
+}
+
+async function saveMcpForm() {
+  const prevName = document.getElementById('mcpPrevName').value.trim();
+  const server = collectMcpFormServer();
+  const name = server.name;
+  if (!name) { toast('请填写服务名称', true); return; }
 
   const btn = document.getElementById('mcpSaveBtn');
   if (btn) btn.disabled = true;

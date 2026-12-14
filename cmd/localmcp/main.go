@@ -27,7 +27,8 @@ func printHelp() {
 Usage: localmcp [command] [options]
 
 Commands:
-  start                       Start LocalMCP server (default)
+  start                       Start LocalMCP HTTP server (default)
+  stdio                       Run LocalMCP as a local stdio MCP server (stdin/stdout JSON-RPC)
   tray                        Start LocalMCP with lightweight system tray & open browser console
   status | url | stop         Inspect status, print MCP URL, or stop running instance
   update                      Check and apply online self-update from GitHub Releases
@@ -71,7 +72,7 @@ func main() {
 	// Parse leading subcommand(s)
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "start", "tray", "status", "url", "stop", "update":
+		case "start", "stdio", "tray", "status", "url", "stop", "update":
 			cmd = args[0]
 			flagArgs = args[1:]
 		case "mesh", "service":
@@ -315,6 +316,20 @@ func main() {
 	}
 
 	cfg := core.NewRuntimeConfig(workDir)
+
+	// Local stdio MCP server mode (stdin/stdout JSON-RPC 2.0, zero HTTP ports, zero stdout logs)
+	if cmd == "stdio" {
+		srv := server.New(cfg)
+		defer srv.Close()
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := srv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "[local-mcp-go] stdio error:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// Ensure initial .env exists (or save CLI-provided overrides) so config persists across restarts
 	if _, err := os.Stat(cfg.State().EnvFilePath); os.IsNotExist(err) || *secretKeyFlag != "" || *root != "" || *port > 0 {
 		_ = cfg.PersistToEnv()

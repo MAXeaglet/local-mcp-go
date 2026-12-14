@@ -662,3 +662,35 @@ func TestSelfUpdateCheckAndAtomicSwap(t *testing.T) {
 		t.Fatalf("expected swapped binary content %x, got %x (err=%v)", magic, got, err)
 	}
 }
+
+func TestServeStdioEndToEnd(t *testing.T) {
+	srv, tmp, _ := setupTestServer(t)
+	if err := os.WriteFile(filepath.Join(tmp, "hello.txt"), []byte("stdio-ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":` + fmt.Sprintf("%q", filepath.Join(tmp, "hello.txt")) + `}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeStdio failed: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 JSON-RPC responses (notification skipped), got %d: %s", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], `"protocolVersion":"2025-03-26"`) {
+		t.Fatalf("unexpected initialize response: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"read_file"`) {
+		t.Fatalf("expected read_file in tools/list response: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], `stdio-ok`) {
+		t.Fatalf("expected file content in tools/call response: %s", lines[2])
+	}
+}

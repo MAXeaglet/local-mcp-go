@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -89,6 +90,22 @@ func (s *Server) BroadcastToolsListChanged() int {
 		}
 	}
 	return sent
+}
+
+// ServeStdio runs LocalMCP as a standard local stdio MCP server over r/w until EOF or ctx cancellation.
+func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
+	client := &sseClient{sessionID: "stdio", ch: make(chan string, 16)}
+	s.sseMu.Lock()
+	s.sseClients[client] = struct{}{}
+	s.sseMu.Unlock()
+	defer func() {
+		s.sseMu.Lock()
+		delete(s.sseClients, client)
+		s.sseMu.Unlock()
+		close(client.ch)
+	}()
+	authCtx := core.AuthContext{Kind: "stdio"}
+	return core.ServeStdio(ctx, r, w, s.Registry, s.Auth, authCtx, client.ch)
 }
 
 // Handler returns the root http.Handler for testing or serving.

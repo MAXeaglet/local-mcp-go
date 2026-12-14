@@ -284,12 +284,14 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			st, err := os.Stat(root)
 			rootStatus[root] = err == nil && st.IsDir()
 		}
+		exePath, _ := os.Executable()
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"deviceId":       s.DeviceID,
 			"serverName":     s.ServerName,
 			"version":        s.Version,
 			"platform":       s.Platform,
+			"executablePath": exePath,
 			"port":           s.Port,
 			"host":           s.Host,
 			"mcpPath":        s.McpPath,
@@ -1036,11 +1038,22 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}, nil)
 
 	case r.Method == http.MethodGet && p == "/api/ui/admin/mcp/discover":
-		sources := mcpclient.DiscoverLocalMCPConfigs(s.Port)
+		sources := mcpclient.DiscoverLocalMCPConfigs(s.Port, s.AllowedRoots...)
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"sources": sources,
 		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/test":
+		var req struct {
+			Server mcpclient.ServerConfig `json:"server"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		res := mcpclient.TestConnection(r.Context(), req.Server)
+		core.SendJSON(w, http.StatusOK, res, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/mcp/import":
 		var req struct {

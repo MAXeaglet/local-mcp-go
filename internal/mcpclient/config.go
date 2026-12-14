@@ -491,8 +491,9 @@ func isSelfServer(sc ServerConfig, selfPort int) bool {
 	return false
 }
 
-// DiscoverLocalMCPConfigs scans well-known local AI client config files on this machine.
-func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
+// DiscoverLocalMCPConfigs scans well-known local AI client config files on this machine,
+// plus project-level .mcp.json files under extraRoots.
+func DiscoverLocalMCPConfigs(selfPort int, extraRoots ...string) []DiscoveredSource {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return nil
@@ -501,7 +502,7 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 	type candidate struct {
 		source string
 		path   string
-		kind   string // "" (json) | "toml" | "sqlite" | "magpie"
+		kind   string // "" (json) | "toml" | "sqlite" | "magpie" | "opencode" | "zed"
 	}
 
 	var candidates []candidate
@@ -511,17 +512,30 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 			candidates = append(candidates,
 				candidate{source: "Claude Desktop", path: filepath.Join(appData, "Claude", "claude_desktop_config.json")},
 				candidate{source: "VS Code", path: filepath.Join(appData, "Code", "User", "mcp.json")},
+				candidate{source: "Trae", path: filepath.Join(appData, "Trae", "User", "mcp.json")},
+				candidate{source: "Cline (VS Code)", path: filepath.Join(appData, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json")},
+				candidate{source: "Roo Code (VS Code)", path: filepath.Join(appData, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json")},
+				candidate{source: "Zed", path: filepath.Join(appData, "Zed", "settings.json"), kind: "zed"},
 			)
 		}
 	} else if runtime.GOOS == "darwin" {
+		appSup := filepath.Join(home, "Library", "Application Support")
 		candidates = append(candidates,
-			candidate{source: "Claude Desktop", path: filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json")},
-			candidate{source: "VS Code", path: filepath.Join(home, "Library", "Application Support", "Code", "User", "mcp.json")},
+			candidate{source: "Claude Desktop", path: filepath.Join(appSup, "Claude", "claude_desktop_config.json")},
+			candidate{source: "VS Code", path: filepath.Join(appSup, "Code", "User", "mcp.json")},
+			candidate{source: "Trae", path: filepath.Join(appSup, "Trae", "User", "mcp.json")},
+			candidate{source: "Cline (VS Code)", path: filepath.Join(appSup, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json")},
+			candidate{source: "Roo Code (VS Code)", path: filepath.Join(appSup, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json")},
+			candidate{source: "Zed", path: filepath.Join(home, ".config", "zed", "settings.json"), kind: "zed"},
 		)
 	} else {
 		candidates = append(candidates,
 			candidate{source: "Claude Desktop", path: filepath.Join(home, ".config", "Claude", "claude_desktop_config.json")},
 			candidate{source: "VS Code", path: filepath.Join(home, ".config", "Code", "User", "mcp.json")},
+			candidate{source: "Trae", path: filepath.Join(home, ".config", "Trae", "User", "mcp.json")},
+			candidate{source: "Cline (VS Code)", path: filepath.Join(home, ".config", "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json")},
+			candidate{source: "Roo Code (VS Code)", path: filepath.Join(home, ".config", "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json")},
+			candidate{source: "Zed", path: filepath.Join(home, ".config", "zed", "settings.json"), kind: "zed"},
 		)
 	}
 
@@ -529,13 +543,33 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 		candidate{source: "CC-Switch", path: filepath.Join(home, ".cc-switch", "cc-switch.db"), kind: "sqlite"},
 		candidate{source: "CC-Switch Plus", path: filepath.Join(home, ".cc-switch-plus", "cc-switch-plus.db"), kind: "sqlite"},
 		candidate{source: "Magpie", path: filepath.Join(home, ".config", "magpie", "library.json"), kind: "magpie"},
+		candidate{source: "OpenCode", path: filepath.Join(home, ".config", "opencode", "opencode.json"), kind: "opencode"},
 		candidate{source: "Claude Code", path: filepath.Join(home, ".claude.json")},
 		candidate{source: "Cursor", path: filepath.Join(home, ".cursor", "mcp.json")},
 		candidate{source: "Windsurf", path: filepath.Join(home, ".codeium", "windsurf", "mcp_config.json")},
+		candidate{source: "Kiro", path: filepath.Join(home, ".kiro", "settings", "mcp.json")},
 		candidate{source: "Antigravity", path: filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")},
 		candidate{source: "Gemini CLI", path: filepath.Join(home, ".gemini", "settings.json")},
 		candidate{source: "Codex", path: filepath.Join(home, ".codex", "config.toml"), kind: "toml"},
 	)
+
+	seenPaths := map[string]struct{}{}
+	for _, root := range extraRoots {
+		r := strings.TrimSpace(root)
+		if r == "" {
+			continue
+		}
+		p := filepath.Join(r, ".mcp.json")
+		key := strings.ToLower(filepath.Clean(p))
+		if _, dup := seenPaths[key]; dup {
+			continue
+		}
+		seenPaths[key] = struct{}{}
+		candidates = append(candidates, candidate{
+			source: "Project (" + filepath.Base(r) + ")",
+			path:   p,
+		})
+	}
 
 	var results []DiscoveredSource
 	for _, c := range candidates {
@@ -552,6 +586,18 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 				continue
 			}
 			parsed = ParseMagpieLibraryJSON(raw)
+		case "opencode":
+			raw, err := os.ReadFile(c.path)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			parsed = ParseOpenCodeJSON(raw)
+		case "zed":
+			raw, err := os.ReadFile(c.path)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			parsed = ParseZedSettingsJSON(raw)
 		case "toml":
 			raw, err := os.ReadFile(c.path)
 			if err != nil || len(raw) == 0 {
@@ -690,6 +736,100 @@ func ParseMagpieLibraryJSON(raw []byte) []ServerConfig {
 			URL:       targetURL,
 			Headers:   item.Headers,
 			Enabled:   true,
+		}
+		if err := sc.Normalize(); err == nil {
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
+// ParseOpenCodeJSON reads MCP servers from ~/.config/opencode/opencode.json ("mcp": {...}).
+func ParseOpenCodeJSON(raw []byte) []ServerConfig {
+	var doc struct {
+		MCP map[string]struct {
+			Type        string            `json:"type"` // "local" | "remote"
+			Command     []string          `json:"command"`
+			Environment map[string]string `json:"environment"`
+			URL         string            `json:"url"`
+			Headers     map[string]string `json:"headers"`
+			Enabled     *bool             `json:"enabled"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.MCP) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(doc.MCP))
+	for k := range doc.MCP {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	var out []ServerConfig
+	for _, name := range names {
+		item := doc.MCP[name]
+		sc := ServerConfig{
+			Name:    name,
+			Env:     item.Environment,
+			Headers: item.Headers,
+			Enabled: item.Enabled == nil || *item.Enabled,
+		}
+		if strings.EqualFold(item.Type, "remote") || item.URL != "" {
+			sc.Transport = "http"
+			sc.URL = item.URL
+		} else if len(item.Command) > 0 {
+			sc.Transport = "stdio"
+			sc.Command = item.Command[0]
+			if len(item.Command) > 1 {
+				sc.Args = item.Command[1:]
+			}
+		} else {
+			continue
+		}
+		if err := sc.Normalize(); err == nil {
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
+// ParseZedSettingsJSON reads MCP servers from Zed settings.json ("context_servers": {...}).
+func ParseZedSettingsJSON(raw []byte) []ServerConfig {
+	var doc struct {
+		ContextServers map[string]struct {
+			Command struct {
+				Path string            `json:"path"`
+				Args []string          `json:"args"`
+				Env  map[string]string `json:"env"`
+			} `json:"command"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+			Enabled *bool             `json:"enabled"`
+		} `json:"context_servers"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.ContextServers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(doc.ContextServers))
+	for k := range doc.ContextServers {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	var out []ServerConfig
+	for _, name := range names {
+		item := doc.ContextServers[name]
+		sc := ServerConfig{
+			Name:    name,
+			Command: item.Command.Path,
+			Args:    item.Command.Args,
+			Env:     item.Command.Env,
+			URL:     item.URL,
+			Headers: item.Headers,
+			Enabled: item.Enabled == nil || *item.Enabled,
+		}
+		if sc.Command == "" && sc.URL == "" {
+			continue
 		}
 		if err := sc.Normalize(); err == nil {
 			out = append(out, sc)

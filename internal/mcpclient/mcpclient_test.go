@@ -2,6 +2,7 @@ package mcpclient_test
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -275,5 +276,51 @@ func TestParseMagpieAndCCSwitch(t *testing.T) {
 	ccList := mcpclient.ParseCCSwitchSQLite(dbPath)
 	if len(ccList) != 1 || ccList[0].Name != "jadx" || ccList[0].Command != "uv" || len(ccList[0].Args) != 2 {
 		t.Fatalf("unexpected cc-switch parse result: %+v", ccList)
+	}
+}
+
+func TestParseOpenCodeAndZed(t *testing.T) {
+	ocJSON := `{"mcp":{"local_fs":{"type":"local","command":["npx","-y","@modelcontextprotocol/server-filesystem","/tmp"],"environment":{"DEBUG":"1"}},"remote_api":{"type":"remote","url":"https://example.com/mcp"}}}`
+	ocList := mcpclient.ParseOpenCodeJSON([]byte(ocJSON))
+	if len(ocList) != 2 || ocList[0].Name != "local_fs" || ocList[0].Command != "npx" || ocList[1].Transport != "http" {
+		t.Fatalf("unexpected opencode parse result: %+v", ocList)
+	}
+
+	zedJSON := `{"context_servers":{"postgres":{"command":{"path":"uvx","args":["mcp-server-postgres"],"env":{"PGHOST":"localhost"}}}}}`
+	zedList := mcpclient.ParseZedSettingsJSON([]byte(zedJSON))
+	if len(zedList) != 1 || zedList[0].Name != "postgres" || zedList[0].Command != "uvx" || zedList[0].Env["PGHOST"] != "localhost" {
+		t.Fatalf("unexpected zed parse result: %+v", zedList)
+	}
+}
+
+func TestPrefixDisambiguationAndTestConnection(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := core.NewRuntimeConfig(tmp)
+	mgr := mcpclient.NewManager(cfg, nil)
+	defer mgr.Close()
+
+	s1, err := mgr.UpsertServer(mcpclient.ServerConfig{Name: "alpha", Transport: "stdio", Command: "echo", Prefix: "shared", Enabled: false}, "")
+	if err != nil {
+		t.Fatalf("upsert alpha: %v", err)
+	}
+	s2, err := mgr.UpsertServer(mcpclient.ServerConfig{Name: "beta", Transport: "stdio", Command: "echo", Prefix: "shared", Enabled: false}, "")
+	if err != nil {
+		t.Fatalf("upsert beta: %v", err)
+	}
+	if s1.Config.Prefix != "shared" || s2.Config.Prefix != "shared_2" {
+		t.Fatalf("expected disambiguated prefixes shared / shared_2, got %q / %q", s1.Config.Prefix, s2.Config.Prefix)
+	}
+
+	// TestConnection against helper stdio subprocess
+	res := mcpclient.TestConnection(context.Background(), mcpclient.ServerConfig{
+		Name:      "probe",
+		Transport: "stdio",
+		Command:   os.Args[0],
+		Args:      []string{"-test.run=TestHelperStdioMCPServer"},
+		Env:       map[string]string{"GO_WANT_HELPER_STDIO_MCP": "1"},
+		TimeoutMs: 10000,
+	})
+	if !res.OK || res.ToolCount != 1 {
+		t.Fatalf("expected TestConnection OK with 1 tool, got %+v", res)
 	}
 }

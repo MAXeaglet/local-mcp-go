@@ -5,7 +5,7 @@
 ## 核心特性
 
 - **零依赖单二进制（Pure Go / 无 CGo）**：纯 Go SQLite（`modernc.org/sqlite`）与 Win32 托盘/键鼠控制，无 WebRTC/前端重型依赖。
-- **完整 MCP Streamable HTTP 协议**：支持 `/mcp`（POST JSON-RPC 2.0 单请求/批处理、GET SSE `notifications/tools/list_changed`、DELETE）、OAuth 2.1（`/oauth/register`、`/oauth/authorize`、`/oauth/token` + PKCE S256）、`secret-key` 与 30 天 HttpOnly HMAC 滑动会话 Cookie。
+- **完整 MCP Streamable HTTP & 本地 stdio 协议**：支持 `/mcp`（POST JSON-RPC 2.0 单请求/批处理、GET SSE `notifications/tools/list_changed`、DELETE）、标准本地 `stdio` 模式（`localmcp stdio`）、OAuth 2.1（`/oauth/register`、`/oauth/authorize`、`/oauth/token` + PKCE S256）、`secret-key` 与 30 天 HttpOnly HMAC 滑动会话 Cookie。
 - **全部 30 个内置 MCP 工具（按 OS 自动裁剪）**：
   - 文件与搜索：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows Everything IPC / macOS Spotlight / 并发过滤遍历）
   - 系统与诊断：`computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell`、`run_applescript`、`take_screenshot`、`open_target`、`expose_port`（`/p/` & `/r/` 端口穿透）
@@ -24,6 +24,9 @@ go build -o localmcp.exe ./cmd/localmcp
 
 # 启动（全权限 + 本地模式）
 .\localmcp.exe start --local-only --full-control --root E:\work
+
+# 以标准本地 stdio MCP 服务运行（供 Claude Desktop / Cursor / Codex 直接拉起）
+.\localmcp.exe stdio --full-control --root E:\work
 
 # 启动轻量系统托盘并自动打开浏览器管理控制台 (/admin)
 .\localmcp.exe tray --full-control --root E:\work

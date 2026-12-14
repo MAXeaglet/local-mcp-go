@@ -502,7 +502,7 @@ func TestFileShareUploadAndLocalSkills(t *testing.T) {
 		t.Fatalf("admin download failed: %d %q", rec.Code, rec.Body.String())
 	}
 
-	// 3. share_file MCP tool create_link -> /f/<token>/<filename> -> revoke -> 404
+	// 3. MCP must not expose share_file download-link generation; transfer_file handles direct transfer
 	callMCP := func(tool string, args map[string]any) map[string]any {
 		payload, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
@@ -520,37 +520,46 @@ func TestFileShareUploadAndLocalSkills(t *testing.T) {
 	}
 
 	shareResp := callMCP("share_file", map[string]any{"action": "create_link", "path": uploadedPath, "ttlMinutes": 10})
-	resultObj := shareResp["result"].(map[string]any)
-	if isErr, _ := resultObj["isError"].(bool); isErr {
-		t.Fatalf("share_file create_link failed: %v", resultObj)
-	}
-	contentArr := resultObj["content"].([]any)
-	var sharePayload struct {
-		OK    bool           `json:"ok"`
-		Share core.FileShare `json:"share"`
-	}
-	if err := json.Unmarshal([]byte(contentArr[0].(map[string]any)["text"].(string)), &sharePayload); err != nil {
-		t.Fatalf("parse share_file result: %v", err)
-	}
-	if sharePayload.Share.Token == "" {
-		t.Fatalf("expected non-empty share token")
+	shareResultObj := shareResp["result"].(map[string]any)
+	if isErr, _ := shareResultObj["isError"].(bool); !isErr {
+		t.Fatalf("expected share_file MCP tool to be removed, got: %v", shareResultObj)
 	}
 
-	// Unauthenticated GET /f/<token>/uploaded.txt should succeed
-	req = httptest.NewRequest(http.MethodGet, "/f/"+sharePayload.Share.Token+"/uploaded.txt", nil)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "uploaded payload 123" {
-		t.Fatalf("shared download failed: %d %q", rec.Code, rec.Body.String())
+	readResp := callMCP("transfer_file", map[string]any{"action": "read_chunk", "path": uploadedPath, "offset": 0, "length": 1024})
+	readResultObj := readResp["result"].(map[string]any)
+	if isErr, _ := readResultObj["isError"].(bool); isErr {
+		t.Fatalf("transfer_file read_chunk failed: %v", readResultObj)
+	}
+	readContentArr := readResultObj["content"].([]any)
+	var chunkPayload struct {
+		BytesRead  int    `json:"bytesRead"`
+		EOF        bool   `json:"eof"`
+		SHA256     string `json:"sha256"`
+		DataBase64 string `json:"dataBase64"`
+	}
+	if err := json.Unmarshal([]byte(readContentArr[0].(map[string]any)["text"].(string)), &chunkPayload); err != nil {
+		t.Fatalf("parse transfer_file read_chunk result: %v", err)
+	}
+	if !chunkPayload.EOF || chunkPayload.BytesRead != len("uploaded payload 123") {
+		t.Fatalf("unexpected chunk payload: %+v", chunkPayload)
 	}
 
-	// Revoke & confirm 404
-	callMCP("share_file", map[string]any{"action": "revoke", "token": sharePayload.Share.Token})
-	req = httptest.NewRequest(http.MethodGet, "/f/"+sharePayload.Share.Token+"/uploaded.txt", nil)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 after revoke, got %d", rec.Code)
+	transferredPath := filepath.Join(tmp, "transferred.txt")
+	writeResp := callMCP("transfer_file", map[string]any{
+		"action":             "write_chunk",
+		"path":               transferredPath,
+		"offset":             0,
+		"truncate":           true,
+		"dataBase64":         chunkPayload.DataBase64,
+		"expectedFileSha256": chunkPayload.SHA256,
+	})
+	writeResultObj := writeResp["result"].(map[string]any)
+	if isErr, _ := writeResultObj["isError"].(bool); isErr {
+		t.Fatalf("transfer_file write_chunk failed: %v", writeResultObj)
+	}
+	gotTransferred, err := os.ReadFile(transferredPath)
+	if err != nil || string(gotTransferred) != "uploaded payload 123" {
+		t.Fatalf("transferred file mismatch: %q err=%v", string(gotTransferred), err)
 	}
 
 	// 4. local_skills MCP tool: disabled by default, enabled only after opt-in

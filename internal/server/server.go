@@ -58,7 +58,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 	s.Upstreams = mcpclient.NewManager(cfg, func() {
 		s.BroadcastToolsListChanged()
 	})
-	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, s.Shares, s.Upstreams, func() {
+	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, s.Upstreams, func() {
 		s.BroadcastToolsListChanged()
 	})
 	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, s.Shares, s.Upstreams, func() {

@@ -44,7 +44,6 @@ var (
 		"edit_file",
 		"apply_patch",
 		"transfer_file",
-		"share_file",
 		"search_files",
 		"local_skills",
 		"run_shell",
@@ -86,13 +85,12 @@ func NewRegistry(
 	audit *core.AuditLogger,
 	hub *agents.Hub,
 	proxy *core.PortProxy,
-	shares *core.FileShareManager,
 	upstreams *mcpclient.Manager,
 	onToolsChanged func(),
 ) *Registry {
 	all := make([]ToolDef, 0, 34)
 	all = append(all, buildSystemTools(cfg, auth, audit, hub, proxy, onToolsChanged)...)
-	all = append(all, buildFilesystemTools(cfg, auth, shares)...)
+	all = append(all, buildFilesystemTools(cfg, auth)...)
 	all = append(all, buildWindowsGuiTools(cfg, auth)...)
 	all = append(all, buildDesktopCuaTools(cfg, auth)...)
 	all = append(all, buildAgentTools(cfg, hub)...)

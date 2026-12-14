@@ -3088,7 +3088,7 @@ function renderFileShares() {
   if (lbl) lbl.textContent = list.length + ' 个有效链接';
   if (!el) return;
   if (!list.length) {
-    el.innerHTML = '<div class="empty" style="padding:20px">暂无有效临时下载链接。在上方文件列表中点击「生成链接」或通过 MCP 工具 share_file 创建。</div>';
+    el.innerHTML = '<div class="empty" style="padding:20px">暂无有效临时下载链接。在上方文件列表中点击「生成链接」创建。</div>';
     return;
   }
   el.innerHTML = list.map((s, idx) =>

@@ -66,7 +66,7 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService, shares *core.FileShareManager) []ToolDef {
+func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []ToolDef {
 	return []ToolDef{
 		{
 			Name:        "list_directory",
@@ -512,7 +512,7 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService, share
 		},
 		{
 			Name:        "transfer_file",
-			Description: "Stat, byte-chunk I/O, copy/move, permanent delete, or HTTP URL download/upload.",
+			Description: "Direct file transfer over MCP (stat, base64 byte-chunk read_chunk/write_chunk, copy, move, delete, or direct HTTP URL download_url/upload_url) without generating download links.",
 			Destructive: true,
 			InputSchema: map[string]any{
 				"type":     "object",
@@ -601,54 +601,6 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService, share
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				return core.JSONResult(core.SearchFiles(ctx, opts))
-			},
-		},
-		{
-			Name:        "share_file",
-			Description: "Create, list, or revoke temporary HTTP download links (/f/<token>/<filename>) for authorized local files.",
-			ReadOnly:    false,
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"action":       map[string]any{"type": "string", "enum": []string{"create_link", "list", "revoke"}},
-					"path":         map[string]any{"type": "string"},
-					"ttlMinutes":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1440},
-					"maxDownloads": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000},
-					"token":        map[string]any{"type": "string"},
-				},
-			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
-				if shares == nil {
-					return core.ErrorResult(fmt.Errorf("file share manager is not initialized"))
-				}
-				action := strArg(args, "action")
-				if action == "" {
-					if strArg(args, "path") != "" {
-						action = "create_link"
-					} else {
-						action = "list"
-					}
-				}
-				switch action {
-				case "create_link":
-					rawPath := strings.TrimSpace(strArg(args, "path"))
-					if rawPath == "" {
-						return core.ErrorResult(fmt.Errorf("path is required for action=create_link"))
-					}
-					share, err := shares.CreateDownloadLink(rawPath, intArg(args, "ttlMinutes", 30), intArg(args, "maxDownloads", 0))
-					if err != nil {
-						return core.ErrorResult(err)
-					}
-					return core.JSONResult(map[string]any{"ok": true, "share": share})
-				case "revoke":
-					tok := strings.TrimSpace(strArg(args, "token"))
-					if tok == "" {
-						return core.ErrorResult(fmt.Errorf("token is required for action=revoke"))
-					}
-					return core.JSONResult(map[string]any{"ok": true, "revoked": shares.Revoke(tok), "token": tok})
-				default:
-					return core.JSONResult(map[string]any{"ok": true, "shares": shares.List()})
-				}
 			},
 		},
 	}
@@ -745,6 +697,15 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 		_ = f.Close()
 		if werr != nil {
 			return core.ErrorResult(werr)
+		}
+		if expFile := strArg(args, "expectedFileSha256"); expFile != "" {
+			fullBytes, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return core.ErrorResult(rerr)
+			}
+			if !strings.EqualFold(expFile, sha256Hex(fullBytes)) {
+				return core.ErrorResult(fmt.Errorf("file sha256 mismatch"))
+			}
 		}
 		return core.JSONResult(map[string]any{"ok": true, "path": p, "offset": off, "bytesWritten": n})
 

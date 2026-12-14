@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -45,11 +46,100 @@ type ConfigFile struct {
 	Servers []ServerConfig `json:"servers"`
 }
 
+// DiscoveredServer wraps a discovered ServerConfig with local preflight status.
+type DiscoveredServer struct {
+	ServerConfig
+	Available bool   `json:"available"`
+	Issue     string `json:"issue,omitempty"`
+}
+
 // DiscoveredSource represents MCP servers found in a local AI client config file.
 type DiscoveredSource struct {
-	Source  string         `json:"source"`
-	Path    string         `json:"path"`
-	Servers []ServerConfig `json:"servers"`
+	Source  string             `json:"source"`
+	Path    string             `json:"path"`
+	Servers []DiscoveredServer `json:"servers"`
+}
+
+// ResolveCommandPath finds a stdio executable on PATH or common user shim directories (npm, .local/bin, cargo, scoop).
+func ResolveCommandPath(command string) (string, error) {
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return "", fmt.Errorf("empty command")
+	}
+	if p, err := exec.LookPath(cmd); err == nil {
+		return p, nil
+	}
+	// If it already looks like a path, don't scan user bin dirs.
+	if strings.ContainsAny(cmd, `/\`) {
+		return "", fmt.Errorf("executable not found: %s", cmd)
+	}
+	home, _ := os.UserHomeDir()
+	var dirs []string
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			dirs = append(dirs, filepath.Join(appData, "npm"))
+		}
+		if home != "" {
+			dirs = append(dirs,
+				filepath.Join(home, ".local", "bin"),
+				filepath.Join(home, ".cargo", "bin"),
+				filepath.Join(home, "scoop", "shims"),
+			)
+		}
+		exts := []string{"", ".exe", ".cmd", ".bat"}
+		for _, d := range dirs {
+			for _, ext := range exts {
+				cand := filepath.Join(d, cmd+ext)
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					return cand, nil
+				}
+			}
+		}
+	} else if home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			"/usr/local/bin",
+			"/opt/homebrew/bin",
+		)
+		for _, d := range dirs {
+			cand := filepath.Join(d, cmd)
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("executable %q not found in PATH", cmd)
+}
+
+func preflightDiscovered(sc ServerConfig) DiscoveredServer {
+	ds := DiscoveredServer{ServerConfig: sc, Available: true}
+	if sc.Transport == "stdio" {
+		if _, err := ResolveCommandPath(sc.Command); err != nil {
+			ds.Available = false
+			ds.Issue = "命令未找到: " + sc.Command
+			return ds
+		}
+		// Check --directory / cwd if specified
+		if sc.Cwd != "" {
+			if st, err := os.Stat(sc.Cwd); err != nil || !st.IsDir() {
+				ds.Available = false
+				ds.Issue = "工作目录不存在: " + sc.Cwd
+				return ds
+			}
+		}
+		for i := 0; i+1 < len(sc.Args); i++ {
+			if sc.Args[i] == "--directory" {
+				dir := sc.Args[i+1]
+				if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+					ds.Available = false
+					ds.Issue = "参数目录不存在: " + dir
+					return ds
+				}
+			}
+		}
+	}
+	return ds
 }
 
 // Normalize validates and normalizes a ServerConfig in place.
@@ -403,12 +493,12 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 			}
 			parsed, _ = ParseImportJSON(raw)
 		}
-		filtered := make([]ServerConfig, 0, len(parsed))
+		filtered := make([]DiscoveredServer, 0, len(parsed))
 		for _, sc := range parsed {
 			if isSelfServer(sc, selfPort) {
 				continue
 			}
-			filtered = append(filtered, sc)
+			filtered = append(filtered, preflightDiscovered(sc))
 		}
 		if len(filtered) > 0 {
 			results = append(results, DiscoveredSource{

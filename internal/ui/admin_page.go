@@ -780,8 +780,20 @@ tr:hover td{background:var(--surface-2)}
             <h3>已挂载的 MCP 服务</h3>
             <span class="sub mono" id="mcpConfigPathLabel">mcp_servers.json</span>
           </div>
-          <div class="card-b" id="mcpServerList">
-            <div class="empty">加载中...</div>
+          <div class="card-b">
+            <div class="toolbar" id="mcpToolbar" style="display:none;margin-bottom:12px">
+              <input id="mcpSearch" class="input" type="text" placeholder="按名称、命令或 URL 筛选..." oninput="renderMcpServers()" />
+              <div class="tabs" id="mcpStatusTabs">
+                <button type="button" class="tab active" data-st="all" id="mcpTabAll" onclick="setMcpFilter('all')">全部</button>
+                <button type="button" class="tab" data-st="connected" id="mcpTabConn" onclick="setMcpFilter('connected')">已连接</button>
+                <button type="button" class="tab" data-st="error" id="mcpTabErr" onclick="setMcpFilter('error')">异常</button>
+                <button type="button" class="tab" data-st="disabled" id="mcpTabOff" onclick="setMcpFilter('disabled')">已停用</button>
+              </div>
+              <button type="button" class="btn sm" id="mcpDisableErrBtn" style="display:none" onclick="disableAllErrorMcp()">停用全部异常项</button>
+            </div>
+            <div id="mcpServerList">
+              <div class="empty">加载中...</div>
+            </div>
           </div>
         </div>
       </section>
@@ -1165,9 +1177,20 @@ tr:hover td{background:var(--surface-2)}
 <div class="modal-backdrop" id="mcpDiscoverModal" role="dialog" aria-modal="true">
   <div class="modal wide">
     <div class="modal-b" style="max-height:72vh;overflow-y:auto">
-      <h3>扫描本机已配置的 MCP 服务</h3>
-      <p style="margin-bottom:10px">自动检测 CC-Switch、CC-Switch Plus、Magpie（含已停用/隐藏项）以及 Claude Desktop、Claude Code、Cursor、Windsurf、Antigravity、Gemini CLI、Codex、VS Code 中的 MCP 配置（自动跳过指向本服务自身以防循环）。</p>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <h3 style="margin:0">扫描本机已配置的 MCP 服务</h3>
+        <div class="btn-group">
+          <button type="button" class="btn sm" onclick="selectMcpDiscover('available')">仅选可用</button>
+          <button type="button" class="btn sm" onclick="selectMcpDiscover('all')">全选</button>
+          <button type="button" class="btn sm" onclick="selectMcpDiscover('none')">清空</button>
+        </div>
+      </div>
+      <p style="margin-bottom:10px">自动检测 CC-Switch、CC-Switch Plus、Magpie（含已停用/隐藏项）以及 Claude Desktop、Claude Code、Cursor、Windsurf、Antigravity、Gemini CLI、Codex、VS Code 中的 MCP 配置（默认仅勾选本机可执行且尚未导入的项）。</p>
       <div id="mcpDiscoverList"><div class="empty" style="padding:20px">正在扫描...</div></div>
+      <label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12.5px;color:var(--text-2);cursor:pointer">
+        <input type="checkbox" id="mcpDiscoverAutoEnable" checked />
+        <span>导入后立即启用并连接（取消勾选则导入为已停用，按需手动开启）</span>
+      </label>
     </div>
     <div class="modal-f">
       <button type="button" class="btn" onclick="closeMcpDiscoverModal()">取消</button>
@@ -2556,7 +2579,7 @@ function closeModal() {
 }
 
 /* ===== External Local MCP Management ===== */
-const mcpState = { servers: [], expanded: {}, discovered: [] };
+const mcpState = { servers: [], expanded: {}, errExpanded: {}, discovered: [], filter: 'all', pollTimer: null };
 
 function updateMcpNavBadge(summary) {
   const el = document.getElementById('navMcpCount');
@@ -2564,6 +2587,14 @@ function updateMcpNavBadge(summary) {
   const total = Number(summary.total || 0);
   const conn = Number(summary.connected || 0);
   el.textContent = total > 0 ? (conn + '/' + total) : '0';
+}
+
+function scheduleMcpPoll() {
+  if (mcpState.pollTimer) { clearTimeout(mcpState.pollTimer); mcpState.pollTimer = null; }
+  const hasConnecting = (mcpState.servers || []).some(s => s.status === 'connecting');
+  if (hasConnecting) {
+    mcpState.pollTimer = setTimeout(loadMcpServers, 1200);
+  }
 }
 
 async function loadMcpServers() {
@@ -2575,28 +2606,70 @@ async function loadMcpServers() {
     if (pathEl && res.configPath) pathEl.textContent = res.configPath;
     updateMcpNavBadge(res.summary);
     renderMcpServers();
+    scheduleMcpPoll();
   } catch (_) {}
+}
+
+function setMcpFilter(st) {
+  mcpState.filter = st || 'all';
+  document.querySelectorAll('#mcpStatusTabs .tab').forEach(t => t.classList.toggle('active', t.dataset.st === mcpState.filter));
+  renderMcpServers();
 }
 
 function renderMcpServers() {
   const el = document.getElementById('mcpServerList');
   if (!el) return;
   const list = mcpState.servers || [];
+  const toolbar = document.getElementById('mcpToolbar');
+  if (toolbar) toolbar.style.display = list.length ? '' : 'none';
+
+  const connCnt = list.filter(s => s.status === 'connected').length;
+  const errCnt = list.filter(s => s.status === 'error').length;
+  const offCnt = list.filter(s => s.status === 'disabled').length;
+  const tAll = document.getElementById('mcpTabAll');
+  const tConn = document.getElementById('mcpTabConn');
+  const tErr = document.getElementById('mcpTabErr');
+  const tOff = document.getElementById('mcpTabOff');
+  if (tAll) tAll.textContent = '全部 (' + list.length + ')';
+  if (tConn) tConn.textContent = '已连接 (' + connCnt + ')';
+  if (tErr) tErr.textContent = '异常 (' + errCnt + ')';
+  if (tOff) tOff.textContent = '已停用 (' + offCnt + ')';
+  const disErrBtn = document.getElementById('mcpDisableErrBtn');
+  if (disErrBtn) disErrBtn.style.display = errCnt > 0 ? '' : 'none';
+
   if (!list.length) {
     el.innerHTML = '<div class="empty">尚未挂载外部 MCP 服务。可点击右上角「+ 添加 MCP」、「粘贴 JSON 导入」或「扫描本机客户端」一键接入。</div>';
     return;
   }
-  el.innerHTML = list.map((item, idx) => {
+
+  const q = (document.getElementById('mcpSearch')?.value || '').trim().toLowerCase();
+  const rows = list.map((item, idx) => ({ item, idx })).filter(({ item }) => {
+    if (mcpState.filter !== 'all' && item.status !== mcpState.filter) return false;
+    if (q) {
+      const cfg = item.config || {};
+      const hay = ((cfg.name || '') + ' ' + (cfg.command || '') + ' ' + (cfg.url || '') + ' ' + (cfg.args || []).join(' ')).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!rows.length) {
+    el.innerHTML = '<div class="empty" style="padding:20px">当前筛选条件下暂无 MCP 服务</div>';
+    return;
+  }
+
+  el.innerHTML = rows.map(({ item, idx }) => {
     const cfg = item.config || {};
     const name = cfg.name || '';
     const st = item.status || 'disabled';
-    const stLabel = st === 'connected' ? '已连接' : st === 'connecting' ? '连接中' : st === 'error' ? '异常' : '已停用';
+    const stLabel = st === 'connected' ? '已连接' : st === 'connecting' ? '连接中...' : st === 'error' ? '异常' : '已停用';
     const stClass = st === 'connected' ? 'ok' : st === 'error' ? 'err' : st === 'connecting' ? 'warn' : '';
     const target = cfg.transport === 'stdio'
       ? (cfg.command + (cfg.args && cfg.args.length ? ' ' + cfg.args.join(' ') : ''))
       : (cfg.url || '');
     const tools = Array.isArray(item.tools) ? item.tools : [];
     const isExp = !!mcpState.expanded[name];
+    const isErrExp = !!mcpState.errExpanded[name];
 
     let toolsHtml = '';
     if (isExp && tools.length > 0) {
@@ -2614,23 +2687,29 @@ function renderMcpServers() {
       '</div>';
     }
 
-    const errHtml = (item.lastError || item.stderrTail)
-      ? '<div style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:12px;font-family:var(--mono);white-space:pre-wrap;word-break:break-all">' +
-          esc(item.lastError || '') + (item.stderrTail && !String(item.lastError || '').includes(item.stderrTail) ? ('\n' + esc(item.stderrTail)) : '') +
-        '</div>'
-      : '';
+    const fullErr = (item.lastError || '') + (item.stderrTail && !String(item.lastError || '').includes(item.stderrTail) ? ('\n' + item.stderrTail) : '');
+    let errHtml = '';
+    if (st === 'error' && fullErr.trim()) {
+      const firstLine = fullErr.trim().split(/\r?\n/)[0];
+      errHtml = '<div style="margin-top:8px;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:12px">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+          '<span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">' + esc(firstLine) + '</span>' +
+          '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="toggleMcpErr(' + idx + ')">' + (isErrExp ? '收起' : '详情') + '</button>' +
+        '</div>' +
+        (isErrExp ? '<pre class="mono" style="margin:6px 0 0;white-space:pre-wrap;word-break:break-all;max-height:160px;overflow:auto">' + esc(fullErr.trim()) + '</pre>' : '') +
+      '</div>';
+    }
 
-    return '<div style="padding:12px 0;border-bottom:1px solid var(--border)">' +
+    return '<div style="padding:12px 14px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:10px;background:var(--surface)">' +
       '<div class="row" style="padding:0;border:0">' +
         '<div style="min-width:0;flex:1">' +
           '<div class="row-title">' +
             '<span>' + esc(name) + '</span>' +
             '<span class="tag mono">' + esc(cfg.transport || 'stdio') + '</span>' +
             '<span class="tag ' + stClass + '">' + stLabel + '</span>' +
-            '<span class="tag mono">' + esc(cfg.prefix || name) + '__*</span>' +
             (st === 'connected' ? '<span class="tag tnum">' + (item.enabledToolCount || 0) + '/' + (item.toolCount || 0) + ' 工具</span>' : '') +
           '</div>' +
-          '<div class="row-desc mono" style="word-break:break-all">' + esc(target) + '</div>' +
+          '<div class="row-desc mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(target) + '">' + esc(target) + '</div>' +
         '</div>' +
         '<div class="btn-group" style="flex:none">' +
           (tools.length > 0 ? '<button type="button" class="btn sm" onclick="toggleMcpExpand(' + idx + ')">' + (isExp ? '收起工具' : '工具 (' + tools.length + ')') + '</button>' : '') +
@@ -2644,6 +2723,30 @@ function renderMcpServers() {
       toolsHtml +
     '</div>';
   }).join('');
+}
+
+function toggleMcpErr(idx) {
+  const item = mcpState.servers[idx];
+  if (!item || !item.config) return;
+  const name = item.config.name;
+  mcpState.errExpanded[name] = !mcpState.errExpanded[name];
+  renderMcpServers();
+}
+
+async function disableAllErrorMcp() {
+  const errs = (mcpState.servers || []).filter(s => s.status === 'error' && s.config && s.config.enabled);
+  if (!errs.length) return;
+  for (const s of errs) {
+    try {
+      await api('/api/ui/admin/mcp/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: s.config.name, enabled: false })
+      });
+    } catch (_) {}
+  }
+  await loadMcpServers();
+  toast('已停用 ' + errs.length + ' 个异常 MCP');
 }
 
 function toggleMcpExpand(idx) {
@@ -2858,6 +2961,7 @@ async function openMcpDiscoverModal() {
   try {
     const res = await api('/api/ui/admin/mcp/discover');
     const sources = Array.isArray(res.sources) ? res.sources : [];
+    const existing = new Set((mcpState.servers || []).map(x => String(x.config?.name || '').toLowerCase()));
     mcpState.discovered = [];
     if (!sources.length) {
       listEl.innerHTML = '<div class="empty" style="padding:20px">未在本机常见客户端中发现可导入的外部 MCP 配置。</div>';
@@ -2869,12 +2973,20 @@ async function openMcpDiscoverModal() {
         '<div style="font-size:12.5px;font-weight:600;margin-bottom:4px">' + esc(src.source) + ' <span class="mono" style="font-weight:400;color:var(--text-3)">' + esc(src.path) + '</span></div>';
       (src.servers || []).forEach(s => {
         const i = mcpState.discovered.length;
-        mcpState.discovered.push(s);
+        const isExisting = existing.has(String(s.name || '').toLowerCase());
+        const isAvail = s.available !== false;
+        mcpState.discovered.push({ ...s, _available: isAvail, _existing: isExisting });
         const target = s.transport === 'stdio' ? (s.command + ' ' + (s.args || []).join(' ')) : (s.url || '');
-        html += '<label style="display:flex;align-items:flex-start;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:6px;cursor:pointer;background:var(--bg)">' +
-          '<input type="checkbox" class="mcp-disc-chk" data-idx="' + i + '" checked style="margin-top:3px" />' +
-          '<div style="min-width:0">' +
-            '<div><span class="mono" style="font-weight:600">' + esc(s.name) + '</span> <span class="tag mono">' + esc(s.transport || 'stdio') + '</span></div>' +
+        const checked = isAvail && !isExisting;
+        html += '<label style="display:flex;align-items:flex-start;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:6px;cursor:pointer;background:var(--bg);opacity:' + (isAvail ? '1' : '0.72') + '">' +
+          '<input type="checkbox" class="mcp-disc-chk" data-idx="' + i + '" ' + (checked ? 'checked' : '') + ' style="margin-top:3px" />' +
+          '<div style="min-width:0;flex:1">' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+              '<span class="mono" style="font-weight:600">' + esc(s.name) + '</span>' +
+              '<span class="tag mono">' + esc(s.transport || 'stdio') + '</span>' +
+              (isAvail ? '<span class="tag ok">可执行</span>' : '<span class="tag warn">' + esc(s.issue || '路径缺失') + '</span>') +
+              (isExisting ? '<span class="tag">已导入</span>' : '') +
+            '</div>' +
             '<div class="mono" style="font-size:12px;color:var(--text-3);word-break:break-all">' + esc(target) + '</div>' +
           '</div>' +
         '</label>';
@@ -2887,15 +2999,35 @@ async function openMcpDiscoverModal() {
   }
 }
 
+function selectMcpDiscover(mode) {
+  document.querySelectorAll('.mcp-disc-chk').forEach(chk => {
+    const idx = Number(chk.dataset.idx);
+    const item = mcpState.discovered[idx];
+    if (!item) return;
+    if (mode === 'all') chk.checked = true;
+    else if (mode === 'none') chk.checked = false;
+    else chk.checked = !!item._available && !item._existing;
+  });
+}
+
 function closeMcpDiscoverModal() {
   document.getElementById('mcpDiscoverModal')?.classList.remove('open');
 }
 
 async function submitMcpDiscover() {
+  const autoEnable = !!document.getElementById('mcpDiscoverAutoEnable')?.checked;
   const selected = [];
   document.querySelectorAll('.mcp-disc-chk:checked').forEach(chk => {
     const idx = Number(chk.dataset.idx);
-    if (mcpState.discovered[idx]) selected.push(mcpState.discovered[idx]);
+    const item = mcpState.discovered[idx];
+    if (item) {
+      const copy = { ...item, enabled: autoEnable };
+      delete copy._available;
+      delete copy._existing;
+      delete copy.available;
+      delete copy.issue;
+      selected.push(copy);
+    }
   });
   if (!selected.length) { toast('请至少勾选一个 MCP 服务', true); return; }
   try {
@@ -2906,7 +3038,6 @@ async function submitMcpDiscover() {
     });
     closeMcpDiscoverModal();
     await loadMcpServers();
-    setTimeout(loadMcpServers, 1800);
     toast('已导入 ' + (res.imported || []).length + ' 个本机 MCP 服务');
   } catch (err) {
     toast(err.message || '导入失败', true);

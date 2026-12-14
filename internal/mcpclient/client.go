@@ -223,7 +223,11 @@ func (c *Client) Close() {
 }
 
 func (c *Client) startStdio() error {
-	cmd := exec.Command(c.cfg.Command, c.cfg.Args...)
+	resolvedCmd := c.cfg.Command
+	if p, err := ResolveCommandPath(c.cfg.Command); err == nil {
+		resolvedCmd = p
+	}
+	cmd := exec.Command(resolvedCmd, c.cfg.Args...)
 	core.HideWindow(cmd)
 	prepareProcTree(cmd)
 

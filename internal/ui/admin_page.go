@@ -172,6 +172,7 @@ body{
 
 /* Cards & Grids */
 .grid-2{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(240px,.85fr);gap:16px;margin-bottom:16px}
+.grid-2>*{min-width:0}
 .card{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
   box-shadow:var(--shadow-sm);overflow:hidden;margin-bottom:16px;
@@ -374,18 +375,29 @@ tr:hover td{background:var(--surface-2)}
 
 /* Mobile */
 .mobile-nav{display:none}
+.mobile-only{display:none}
 @media(max-width:860px){
   .app{grid-template-columns:1fr}
   .sidebar{display:none}
-  .topbar{padding:0 16px}
-  .content{padding:16px 16px 48px}
+  .mobile-only{display:inline-flex}
+  .topbar{padding:0 14px;gap:8px}
+  .content{padding:16px 14px 48px}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid-2{grid-template-columns:1fr}
   .mobile-nav{
-    display:flex;gap:4px;overflow-x:auto;padding:8px 16px;
+    display:flex;gap:4px;overflow-x:auto;padding:8px 14px;
     background:var(--surface);border-bottom:1px solid var(--border);
+    -webkit-overflow-scrolling:touch;
   }
   .mobile-nav .nav-btn{width:auto;flex:none;height:32px;padding:0 12px;font-size:13px}
+}
+@media(max-width:560px){
+  .status-pill,.hide-sm{display:none!important}
+  .input-row{flex-wrap:wrap}
+  .input-row .input{min-width:0;flex:1 1 180px}
+  .endpoint-box{flex-wrap:wrap}
+  .endpoint-text{flex:1 1 100%}
+  .row{flex-wrap:wrap;gap:10px}
 }
 </style>
 </head>
@@ -459,11 +471,12 @@ tr:hover td{background:var(--surface-2)}
         <span class="status-pill"><span class="status-dot"></span><span>运行中</span></span>
       </div>
       <div class="topbar-right">
-        <span class="tag" id="saveStatusTag" style="display:none">已保存</span>
-        <button class="btn sm" id="saveAllBtn" onclick="saveAllConfig()" title="将当前全部配置写入 .env 文件">
+        <span class="tag hide-sm" id="saveStatusTag" style="display:none">已保存</span>
+        <button class="btn icon sm mobile-only" id="mobileThemeBtn" onclick="cycleTheme()" title="切换浅色 / 深色主题">◐</button>
+        <button class="btn sm" id="saveAllBtn" onclick="saveAllConfig()" title="将当前全部配置写入 .env 文件 (Ctrl+S)">
           <span>保存配置</span>
         </button>
-        <button class="btn sm" onclick="reloadCfg()" title="从 .env 重新加载配置">
+        <button class="btn sm hide-sm" onclick="reloadCfg()" title="从 .env 重新加载配置">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           <span>热重载</span>
         </button>
@@ -474,10 +487,10 @@ tr:hover td{background:var(--surface-2)}
     <div class="mobile-nav" id="mobileNav">
       <button class="nav-btn active" data-sec="overview">概览</button>
       <button class="nav-btn" data-sec="tunnel">公网隧道</button>
-      <button class="nav-btn" data-sec="permissions">权限</button>
       <button class="nav-btn" data-sec="roots">目录</button>
-      <button class="nav-btn" data-sec="skills">技能</button>
+      <button class="nav-btn" data-sec="permissions">权限</button>
       <button class="nav-btn" data-sec="settings">安全</button>
+      <button class="nav-btn" data-sec="skills">技能</button>
       <button class="nav-btn" data-sec="logs">日志</button>
     </div>
 
@@ -653,6 +666,17 @@ tr:hover td{background:var(--surface-2)}
               <div>
                 <label class="field-label" for="frpDomainInput">绑定公网域名</label>
                 <input id="frpDomainInput" class="input mono" type="text" placeholder="例如 mcp.example.com" />
+              </div>
+            </div>
+
+            <div id="tunnelParamsTS" class="form-grid" style="display:none">
+              <div>
+                <label class="field-label" for="tsAuthKeyInput">Tailscale Auth Key（可选）</label>
+                <input id="tsAuthKeyInput" class="input mono" type="password" placeholder="tskey-auth-...（本机已登录可留空）" autocomplete="off" />
+              </div>
+              <div>
+                <label class="field-label" for="tsHostInput">Tailscale 设备名（可选）</label>
+                <input id="tsHostInput" class="input mono" type="text" placeholder="例如 my-workstation" />
               </div>
             </div>
 
@@ -847,6 +871,13 @@ tr:hover td{background:var(--surface-2)}
                 <button class="btn primary sm" type="submit">保存</button>
               </form>
             </div>
+            <div class="row">
+              <div>
+                <div class="row-title">配置文件路径 (.env)</div>
+                <div class="row-desc mono" id="envPathText">从磁盘读取并持久化环境变量配置</div>
+              </div>
+              <button class="btn sm" onclick="reloadCfg()">重新加载</button>
+            </div>
           </div>
         </div>
 
@@ -904,26 +935,6 @@ tr:hover td{background:var(--surface-2)}
                 <div class="row-desc" id="updateCheckText">当前版本 v__VERSION__</div>
               </div>
               <button class="btn sm" onclick="checkUpdates()">检查更新</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card danger">
-          <div class="card-h"><h3>凭据与配置维护</h3><span class="sub">敏感操作</span></div>
-          <div class="card-b">
-            <div class="row">
-              <div>
-                <div class="row-title">热重载 .env 配置文件</div>
-                <div class="row-desc mono" id="envPathText">从磁盘重新读取环境变量配置</div>
-              </div>
-              <button class="btn" onclick="reloadCfg()">立即重载</button>
-            </div>
-            <div class="row">
-              <div>
-                <div class="row-title">修改 / 重置 Secret Key</div>
-                <div class="row-desc">手动指定自定义连接鉴权密钥，或随机生成新的 48 位密钥；旧的连接地址与外部客户端会话将立即失效。</div>
-              </div>
-              <button class="btn danger" onclick="openSecretModal()">修改 / 重置密钥</button>
             </div>
           </div>
         </div>
@@ -1177,6 +1188,7 @@ function renderOverview() {
   document.getElementById('sideName').textContent = d.serverName || 'LocalMCP';
   document.title = (d.serverName || 'LocalMCP') + ' · 控制台';
   document.getElementById('deviceIdTag').textContent = d.deviceId || '-';
+  document.getElementById('mUptime').textContent = formatUptime(state.uptimeBase);
   document.getElementById('mPlatform').textContent = (d.platform || 'go') + ' · v' + (d.version || '');
   document.getElementById('mPort').textContent = ':' + (d.port || 8787);
   document.getElementById('mMode').textContent = (d.tunnel?.status === 'connected' ? ('公网 · ' + (d.tunnel.resolvedProvider || d.tunnel.mode)) : (d.connectionMode === 'local' ? '仅本地回环' : ('隧道 · ' + (d.tunnelMode || 'auto'))));
@@ -1273,6 +1285,8 @@ function renderTunnel() {
   if (document.activeElement !== frpPort && t.frpPort) frpPort.value = t.frpPort;
   const frpDom = document.getElementById('frpDomainInput');
   if (document.activeElement !== frpDom && t.frpDomain) frpDom.value = t.frpDomain;
+  const tsHost = document.getElementById('tsHostInput');
+  if (tsHost && document.activeElement !== tsHost && t.tsHostname) tsHost.value = t.tsHostname;
 
   const providers = (Array.isArray(t.providers) && t.providers.length) ? t.providers : defaultTunnelProviders;
   document.getElementById('tunnelProviderGrid').innerHTML = providers.map(p => {
@@ -1293,6 +1307,7 @@ function renderTunnel() {
 
   document.getElementById('tunnelParamsCF').style.display = state.selectedTunnelMode === 'cloudflare_auth' ? '' : 'none';
   document.getElementById('tunnelParamsFRP').style.display = state.selectedTunnelMode === 'frp_custom' ? '' : 'none';
+  document.getElementById('tunnelParamsTS').style.display = state.selectedTunnelMode === 'tailscale_funnel' ? '' : 'none';
 
   const startBtn = document.getElementById('tunnelStartBtn');
   if (!state.tunnelBusy) {
@@ -1325,7 +1340,9 @@ async function startSelectedTunnel() {
       frpServer: document.getElementById('frpServerInput').value.trim(),
       frpPort: Number(document.getElementById('frpPortInput').value || 7000),
       frpToken: document.getElementById('frpTokenInput').value.trim(),
-      frpDomain: document.getElementById('frpDomainInput').value.trim()
+      frpDomain: document.getElementById('frpDomainInput').value.trim(),
+      tsAuthKey: document.getElementById('tsAuthKeyInput').value.trim(),
+      tsHostname: document.getElementById('tsHostInput').value.trim()
     };
     await api('/api/ui/admin/tunnel/start', {
       method: 'POST',
@@ -1355,7 +1372,9 @@ async function saveTunnelConfig() {
       frpServer: document.getElementById('frpServerInput').value.trim(),
       frpPort: Number(document.getElementById('frpPortInput').value || 7000),
       frpToken: document.getElementById('frpTokenInput').value.trim(),
-      frpDomain: document.getElementById('frpDomainInput').value.trim()
+      frpDomain: document.getElementById('frpDomainInput').value.trim(),
+      tsAuthKey: document.getElementById('tsAuthKeyInput').value.trim(),
+      tsHostname: document.getElementById('tsHostInput').value.trim()
     };
     await api('/api/ui/admin/tunnel/save', {
       method: 'POST',
@@ -2239,6 +2258,15 @@ async function submitSecretModal(randomMode) {
 document.getElementById('secretModal').addEventListener('click', (e) => {
   if (e.target.id === 'secretModal') closeSecretModal();
 });
+document.getElementById('dirPickerModal').addEventListener('click', (e) => {
+  if (e.target.id === 'dirPickerModal') closeDirPicker();
+});
+document.getElementById('modalSecretInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); submitSecretModal(false); }
+});
+document.getElementById('dirNewFolderInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); mkdirInPicker(); }
+});
 
 function closeModal() {
   document.getElementById('confirmModal').classList.remove('open');
@@ -2248,7 +2276,14 @@ function closeModal() {
 document.getElementById('confirmModal').addEventListener('click', (e) => {
   if (e.target.id === 'confirmModal') closeModal();
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeModal();
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    if (document.activeElement && document.activeElement.id === 'guideEditor') return;
+    e.preventDefault();
+    saveAllConfig();
+  }
+});
 
 function toggleAutoRefresh() {
   state.autoRefresh = !state.autoRefresh;
@@ -2302,6 +2337,12 @@ function setTheme(mode) {
   if (mode === 'auto') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', mode);
   document.querySelectorAll('#themeSeg button').forEach(b => b.classList.toggle('active', b.dataset.theme === mode));
+}
+function cycleTheme() {
+  const cur = localStorage.getItem('localmcp-admin-theme') || 'auto';
+  const next = cur === 'auto' ? 'dark' : (cur === 'dark' ? 'light' : 'auto');
+  setTheme(next);
+  toast('主题已切换：' + (next === 'dark' ? '深色' : next === 'light' ? '浅色' : '跟随系统'));
 }
 document.querySelectorAll('#themeSeg button').forEach(b => b.addEventListener('click', () => setTheme(b.dataset.theme)));
 setTheme(localStorage.getItem('localmcp-admin-theme') || 'auto');

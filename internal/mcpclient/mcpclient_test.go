@@ -2,17 +2,20 @@ package mcpclient_test
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
+	_ "modernc.org/sqlite"
 )
 
 // TestHelperStdioMCPServer acts as a real stdio MCP server subprocess when GO_WANT_HELPER_STDIO_MCP=1.
@@ -246,5 +249,31 @@ func TestStdioSubprocessAggregation(t *testing.T) {
 	res, handled := mgr.CallTool("local-echo__echo", map[string]any{"msg": "hello-local"})
 	if !handled || res.IsError || len(res.Content) == 0 || res.Content[0].Text != "stdio-echo:hello-local" {
 		t.Fatalf("unexpected stdio CallTool result: handled=%v res=%+v", handled, res)
+	}
+}
+
+func TestParseMagpieAndCCSwitch(t *testing.T) {
+	magpieJSON := `{"mcp":[{"name":"autocad","transport":"stdio","command":"autocad-mcp","env":{"A":"1"},"hidden":true,"paused":["claude"]}]}`
+	mList := mcpclient.ParseMagpieLibraryJSON([]byte(magpieJSON))
+	if len(mList) != 1 || mList[0].Name != "autocad" || mList[0].Command != "autocad-mcp" || !mList[0].Enabled {
+		t.Fatalf("unexpected magpie parse result: %+v", mList)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "cc-switch.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE mcp_servers (id TEXT PRIMARY KEY, name TEXT, server_config TEXT, enabled_claude INTEGER)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO mcp_servers (id, name, server_config, enabled_claude) VALUES ('s1', 'jadx', '{"command":"uv","args":["run","jadx.py"]}', 0)`); err != nil {
+		t.Fatalf("insert row: %v", err)
+	}
+	_ = db.Close()
+
+	ccList := mcpclient.ParseCCSwitchSQLite(dbPath)
+	if len(ccList) != 1 || ccList[0].Name != "jadx" || ccList[0].Command != "uv" || len(ccList[0].Args) != 2 {
+		t.Fatalf("unexpected cc-switch parse result: %+v", ccList)
 	}
 }

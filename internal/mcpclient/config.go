@@ -2,14 +2,18 @@ package mcpclient
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
 	"strings"
+
+	_ "modernc.org/sqlite"
 )
 
 const (
@@ -335,7 +339,7 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 	type candidate struct {
 		source string
 		path   string
-		toml   bool
+		kind   string // "" (json) | "toml" | "sqlite" | "magpie"
 	}
 
 	var candidates []candidate
@@ -360,24 +364,43 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 	}
 
 	candidates = append(candidates,
+		candidate{source: "CC-Switch", path: filepath.Join(home, ".cc-switch", "cc-switch.db"), kind: "sqlite"},
+		candidate{source: "CC-Switch Plus", path: filepath.Join(home, ".cc-switch-plus", "cc-switch-plus.db"), kind: "sqlite"},
+		candidate{source: "Magpie", path: filepath.Join(home, ".config", "magpie", "library.json"), kind: "magpie"},
 		candidate{source: "Claude Code", path: filepath.Join(home, ".claude.json")},
 		candidate{source: "Cursor", path: filepath.Join(home, ".cursor", "mcp.json")},
 		candidate{source: "Windsurf", path: filepath.Join(home, ".codeium", "windsurf", "mcp_config.json")},
 		candidate{source: "Antigravity", path: filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")},
 		candidate{source: "Gemini CLI", path: filepath.Join(home, ".gemini", "settings.json")},
-		candidate{source: "Codex", path: filepath.Join(home, ".codex", "config.toml"), toml: true},
+		candidate{source: "Codex", path: filepath.Join(home, ".codex", "config.toml"), kind: "toml"},
 	)
 
 	var results []DiscoveredSource
 	for _, c := range candidates {
-		raw, err := os.ReadFile(c.path)
-		if err != nil || len(raw) == 0 {
-			continue
-		}
 		var parsed []ServerConfig
-		if c.toml {
+		switch c.kind {
+		case "sqlite":
+			if _, err := os.Stat(c.path); err != nil {
+				continue
+			}
+			parsed = ParseCCSwitchSQLite(c.path)
+		case "magpie":
+			raw, err := os.ReadFile(c.path)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			parsed = ParseMagpieLibraryJSON(raw)
+		case "toml":
+			raw, err := os.ReadFile(c.path)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
 			parsed = parseCodexTOMLMCP(string(raw))
-		} else {
+		default:
+			raw, err := os.ReadFile(c.path)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
 			parsed, _ = ParseImportJSON(raw)
 		}
 		filtered := make([]ServerConfig, 0, len(parsed))
@@ -396,6 +419,121 @@ func DiscoverLocalMCPConfigs(selfPort int) []DiscoveredSource {
 		}
 	}
 	return results
+}
+
+// ParseCCSwitchSQLite reads all MCP servers (including currently disabled ones) from a CC-Switch SQLite DB.
+func ParseCCSwitchSQLite(dbPath string) []ServerConfig {
+	p := filepath.ToSlash(dbPath)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     p,
+		RawQuery: "mode=ro&_pragma=busy_timeout(2000)",
+	}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+
+	rows, err := db.Query(`SELECT id, name, server_config FROM mcp_servers ORDER BY name, id`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	type rawCfg struct {
+		Type      string            `json:"type"`
+		Transport string            `json:"transport"`
+		Command   string            `json:"command"`
+		Args      []string          `json:"args"`
+		Env       map[string]string `json:"env"`
+		Cwd       string            `json:"cwd"`
+		URL       string            `json:"url"`
+		ServerURL string            `json:"serverUrl"`
+		HTTPURL   string            `json:"httpUrl"`
+		Headers   map[string]string `json:"headers"`
+	}
+
+	var out []ServerConfig
+	for rows.Next() {
+		var id, name, cfgStr sql.NullString
+		if err := rows.Scan(&id, &name, &cfgStr); err != nil {
+			continue
+		}
+		if !cfgStr.Valid || strings.TrimSpace(cfgStr.String) == "" {
+			continue
+		}
+		var rc rawCfg
+		if json.Unmarshal([]byte(cfgStr.String), &rc) != nil {
+			continue
+		}
+		serverName := firstNonEmpty(name.String, id.String)
+		targetURL := firstNonEmpty(rc.URL, rc.ServerURL, rc.HTTPURL)
+		if rc.Command == "" && targetURL == "" {
+			continue
+		}
+		sc := ServerConfig{
+			Name:      serverName,
+			Transport: firstNonEmpty(rc.Transport, rc.Type),
+			Command:   rc.Command,
+			Args:      rc.Args,
+			Env:       rc.Env,
+			Cwd:       rc.Cwd,
+			URL:       targetURL,
+			Headers:   rc.Headers,
+			Enabled:   true,
+		}
+		if err := sc.Normalize(); err == nil {
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
+// ParseMagpieLibraryJSON reads all MCP servers (including hidden/paused ones) from ~/.config/magpie/library.json.
+func ParseMagpieLibraryJSON(raw []byte) []ServerConfig {
+	var doc struct {
+		MCP []struct {
+			Name      string            `json:"name"`
+			Transport string            `json:"transport"`
+			Type      string            `json:"type"`
+			Command   string            `json:"command"`
+			Args      []string          `json:"args"`
+			Env       map[string]string `json:"env"`
+			Cwd       string            `json:"cwd"`
+			URL       string            `json:"url"`
+			ServerURL string            `json:"serverUrl"`
+			Headers   map[string]string `json:"headers"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	var out []ServerConfig
+	for _, item := range doc.MCP {
+		targetURL := firstNonEmpty(item.URL, item.ServerURL)
+		if item.Command == "" && targetURL == "" {
+			continue
+		}
+		sc := ServerConfig{
+			Name:      item.Name,
+			Transport: firstNonEmpty(item.Transport, item.Type),
+			Command:   item.Command,
+			Args:      item.Args,
+			Env:       item.Env,
+			Cwd:       item.Cwd,
+			URL:       targetURL,
+			Headers:   item.Headers,
+			Enabled:   true,
+		}
+		if err := sc.Normalize(); err == nil {
+			out = append(out, sc)
+		}
+	}
+	return out
 }
 
 // parseCodexTOMLMCP extracts [mcp_servers.<name>] blocks from ~/.codex/config.toml.

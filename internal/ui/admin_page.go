@@ -1166,7 +1166,7 @@ tr:hover td{background:var(--surface-2)}
   <div class="modal wide">
     <div class="modal-b" style="max-height:72vh;overflow-y:auto">
       <h3>扫描本机已配置的 MCP 服务</h3>
-      <p style="margin-bottom:10px">自动检测 Claude Desktop、Claude Code、Cursor、Windsurf、Antigravity、Gemini CLI、Codex、VS Code 中的 MCP 配置（自动跳过指向本服务自身以防循环）。</p>
+      <p style="margin-bottom:10px">自动检测 CC-Switch、CC-Switch Plus、Magpie（含已停用/隐藏项）以及 Claude Desktop、Claude Code、Cursor、Windsurf、Antigravity、Gemini CLI、Codex、VS Code 中的 MCP 配置（自动跳过指向本服务自身以防循环）。</p>
       <div id="mcpDiscoverList"><div class="empty" style="padding:20px">正在扫描...</div></div>
     </div>
     <div class="modal-f">

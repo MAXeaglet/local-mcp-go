@@ -1,0 +1,238 @@
+package tools
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/ssesweb/local-mcp-go/internal/agents"
+	"github.com/ssesweb/local-mcp-go/internal/core"
+)
+
+func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
+	return []ToolDef{
+		{
+			Name:        "agent_list",
+			Description: "List engines, projects, sessions, tasks, and template.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"engine":           map[string]any{"type": "string"},
+					"project":          map[string]any{"type": "string"},
+					"from_agent":       map[string]any{"type": "string"},
+					"include_sessions": map[string]any{"type": "boolean"},
+					"limit":            map[string]any{"type": "integer", "minimum": 1, "maximum": 30},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				return core.JSONResult(hub.ListOverview(strArg(args, "engine"), strArg(args, "project"), intArg(args, "limit", 20)))
+			},
+		},
+		{
+			Name:        "agent_project",
+			Description: "List/create/register projects.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":     map[string]any{"type": "string", "enum": []string{"list", "create", "register"}},
+					"path":       map[string]any{"type": "string"},
+					"name":       map[string]any{"type": "string"},
+					"parent_dir": map[string]any{"type": "string"},
+					"git_init":   map[string]any{"type": "boolean"},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				action := strArg(args, "action")
+				if action == "" {
+					action = "list"
+				}
+				switch action {
+				case "create":
+					target := strArg(args, "path")
+					if target == "" && strArg(args, "name") != "" {
+						parent := strArg(args, "parent_dir")
+						if parent == "" {
+							parent = cfg.State().AllowedRoots[0]
+						}
+						target = filepath.Join(parent, strArg(args, "name"))
+					}
+					resolved, err := cfg.ResolveAllowedPath(target, false, "write")
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					proj, err := agents.CreateProjectDirectory(resolved, boolArg(args, "git_init", true))
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					hub.RegisterProject(resolved)
+					return core.JSONResult(map[string]any{"ok": true, "project": proj})
+				case "register":
+					resolved, err := cfg.ResolveAllowedPath(strArg(args, "path"), true, "read")
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					hub.RegisterProject(resolved)
+					return core.JSONResult(map[string]any{"ok": true, "registered": resolved})
+				default:
+					ov := hub.ListOverview("", "", 10)
+					return core.JSONResult(map[string]any{"ok": true, "projects": ov["projects"]})
+				}
+			},
+		},
+		{
+			Name:        "agent_register",
+			Description: "Register/renew an agent.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"agent_id"},
+				"properties": map[string]any{
+					"agent_id":      map[string]any{"type": "string"},
+					"aliases":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"engine":        map[string]any{"type": "string"},
+					"role":          map[string]any{"type": "string"},
+					"workspace":     map[string]any{"type": "string"},
+					"delivery_mode": map[string]any{"type": "string", "enum": []string{"push", "inbox"}},
+					"target_id":     map[string]any{"type": "string"},
+					"status":        map[string]any{"type": "string"},
+					"ttl_seconds":   map[string]any{"type": "integer", "minimum": 60, "maximum": 604800},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				id := strArg(args, "agent_id")
+				if id == "" {
+					return core.ErrorResult(fmt.Errorf("agent_id is required"))
+				}
+				ag := hub.RegisterAgent(
+					id,
+					strArg(args, "engine"),
+					strArg(args, "role"),
+					strArg(args, "workspace"),
+					strArg(args, "delivery_mode"),
+					strArg(args, "target_id"),
+					strArg(args, "status"),
+					strSliceArg(args, "aliases"),
+					intArg(args, "ttl_seconds", 86400),
+				)
+				return core.JSONResult(map[string]any{"ok": true, "agent": ag})
+			},
+		},
+		{
+			Name:        "agent_dispatch",
+			Description: "Dispatch a task to an agent or engine; returns sessionUrl for live Remote Workbench preview.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"prompt"},
+				"properties": map[string]any{
+					"prompt":       map[string]any{"type": "string"},
+					"engine":       map[string]any{"type": "string"},
+					"target":       map[string]any{"type": "string"},
+					"cwd":          map[string]any{"type": "string"},
+					"model":        map[string]any{"type": "string"},
+					"title":        map[string]any{"type": "string"},
+					"preset":       map[string]any{"type": "string", "enum": []string{"handoff", "advisor", "committee"}},
+					"from_agent":   map[string]any{"type": "string"},
+					"new_session":  map[string]any{"type": "boolean"},
+					"interrupt":    map[string]any{"type": "boolean"},
+					"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 20},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				cwdArg := strArg(args, "cwd")
+				var cwd string
+				if cwdArg != "" {
+					resolved, err := cfg.ResolveAllowedPath(cwdArg, true, "read")
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					cwd = resolved
+				}
+				task, err := hub.Dispatch(agents.DispatchOptions{
+					Prompt:      strArg(args, "prompt"),
+					Engine:      strArg(args, "engine"),
+					Target:      strArg(args, "target"),
+					Cwd:         cwd,
+					Model:       strArg(args, "model"),
+					Title:       strArg(args, "title"),
+					Preset:      strArg(args, "preset"),
+					FromAgent:   strArg(args, "from_agent"),
+					NewSession:  boolArg(args, "new_session", false),
+					Interrupt:   boolArg(args, "interrupt", false),
+					WaitSeconds: intArg(args, "wait_seconds", 0),
+				})
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				return core.JSONResult(map[string]any{"ok": true, "task": task, "sessionUrl": task.SessionURL})
+			},
+		},
+		{
+			Name:        "agent_result",
+			Description: "Query, cancel, or report task results.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id"},
+				"properties": map[string]any{
+					"task_id":       map[string]any{"type": "string"},
+					"action":        map[string]any{"type": "string", "enum": []string{"get", "cancel", "complete", "fail", "input_required"}},
+					"result_text":   map[string]any{"type": "string"},
+					"message":       map[string]any{"type": "string"},
+					"output_cursor": map[string]any{"type": "integer", "minimum": 0},
+					"max_chars":     map[string]any{"type": "integer", "minimum": 200, "maximum": 32000},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				action := strArg(args, "action")
+				if action == "" {
+					action = "get"
+				}
+				res, err := hub.GetOrUpdateTask(
+					strArg(args, "task_id"),
+					action,
+					strArg(args, "result_text"),
+					strArg(args, "message"),
+					intArg(args, "output_cursor", 0),
+					intArg(args, "max_chars", 16000),
+				)
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				return core.JSONResult(res)
+			},
+		},
+		{
+			Name:        "agent_notify",
+			Description: "Send notifications or read inbox.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":       map[string]any{"type": "string", "enum": []string{"send", "inbox"}},
+					"from_agent":   map[string]any{"type": "string"},
+					"to_agent":     map[string]any{"type": "string"},
+					"task_id":      map[string]any{"type": "string"},
+					"title":        map[string]any{"type": "string"},
+					"message":      map[string]any{"type": "string"},
+					"include_read": map[string]any{"type": "boolean"},
+					"mark_read":    map[string]any{"type": "boolean"},
+					"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				action := strArg(args, "action")
+				if action == "" {
+					action = "inbox"
+				}
+				if action == "send" {
+					msg := hub.NotifySend(strArg(args, "from_agent"), strArg(args, "to_agent"), strArg(args, "task_id"), strArg(args, "title"), strArg(args, "message"))
+					return core.JSONResult(map[string]any{"ok": true, "message": msg})
+				}
+				msgs := hub.NotifyInbox(strArg(args, "to_agent"), boolArg(args, "include_read", false), boolArg(args, "mark_read", true), intArg(args, "limit", 50))
+				return core.JSONResult(map[string]any{"ok": true, "messages": msgs, "count": len(msgs)})
+			},
+		},
+	}
+}

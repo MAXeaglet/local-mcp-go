@@ -1,0 +1,282 @@
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+)
+
+const (
+	MaxRPCBodyBytes        = 16 * 1024 * 1024
+	DefaultProtocolVersion = "2025-03-26"
+)
+
+// ContentItem represents an MCP content block (text or image).
+type ContentItem struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// ToolResult is the standard MCP tools/call result payload.
+type ToolResult struct {
+	Content           []ContentItem  `json:"content"`
+	StructuredContent map[string]any `json:"structuredContent,omitempty"`
+	IsError           bool           `json:"isError,omitempty"`
+}
+
+// TextResult returns a normal text MCP tool result.
+func TextResult(text string) ToolResult {
+	return ToolResult{
+		Content: []ContentItem{{Type: "text", Text: text}},
+	}
+}
+
+// JSONResult serializes v as compact JSON text inside an MCP ToolResult.
+func JSONResult(v any) ToolResult {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ErrorResult(err)
+	}
+	return ToolResult{
+		Content: []ContentItem{{Type: "text", Text: string(b)}},
+	}
+}
+
+// ImageResult returns a base64 image MCP tool result with optional caption text.
+func ImageResult(mimeType, base64Data, caption string) ToolResult {
+	items := []ContentItem{{Type: "image", Data: base64Data, MimeType: mimeType}}
+	if caption != "" {
+		items = append(items, ContentItem{Type: "text", Text: caption})
+	}
+	return ToolResult{Content: items}
+}
+
+// ErrorResult formats an error as an MCP ToolResult with isError: true.
+func ErrorResult(err error) ToolResult {
+	msg := "unknown error"
+	if err != nil {
+		msg = err.Error()
+	}
+	return ToolResult{
+		Content: []ContentItem{{Type: "text", Text: msg}},
+		IsError: true,
+	}
+}
+
+// CORSHeaders returns permissive CORS headers for MCP / OAuth endpoints.
+func CORSHeaders() map[string]string {
+	return map[string]string{
+		"Access-Control-Allow-Origin":   "*",
+		"Access-Control-Allow-Methods":  "GET, POST, DELETE, OPTIONS",
+		"Access-Control-Allow-Headers":  "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Local-MCP-Key, X-Secret-Key",
+		"Access-Control-Expose-Headers": "Mcp-Session-Id",
+	}
+}
+
+// SendJSON writes a JSON HTTP response with optional extra headers.
+func SendJSON(w http.ResponseWriter, status int, payload any, extraHeaders map[string]string) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		b = []byte(`{"error":"marshal_failed"}`)
+		status = http.StatusInternalServerError
+	}
+	for k, v := range extraHeaders {
+		w.Header().Set(k, v)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+// RPCRequest is a single JSON-RPC 2.0 request envelope.
+type RPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// RPCResponse is a single JSON-RPC 2.0 response envelope.
+type RPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+// RPCError is a JSON-RPC 2.0 error object.
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// MCPHandler defines the interface implemented by ToolRegistry for JSON-RPC dispatch.
+type MCPHandler interface {
+	ServerInfo() (name string, version string)
+	GetInstructions() string
+	DescriptorsFor(authCtx AuthContext) []map[string]any
+	CallTool(name string, args map[string]any, authCtx AuthContext) ToolResult
+}
+
+// HandleMCPRPC processes a JSON-RPC 2.0 single or batch POST request on /mcp.
+func HandleMCPRPC(w http.ResponseWriter, r *http.Request, handler MCPHandler, auth *AuthService, authCtx AuthContext) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRPCBodyBytes+1))
+	if err != nil {
+		SendJSON(w, http.StatusBadRequest, RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &RPCError{Code: -32700, Message: "Failed to read request body"},
+		}, CORSHeaders())
+		return
+	}
+	if len(body) > MaxRPCBodyBytes {
+		SendJSON(w, http.StatusRequestEntityTooLarge, RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &RPCError{Code: -32700, Message: "Request body too large"},
+		}, CORSHeaders())
+		return
+	}
+
+	// Trim leading whitespace to detect batch vs single request.
+	trimmed := body
+	for len(trimmed) > 0 && (trimmed[0] == ' ' || trimmed[0] == '\t' || trimmed[0] == '\r' || trimmed[0] == '\n') {
+		trimmed = trimmed[1:]
+	}
+	if len(trimmed) == 0 {
+		SendJSON(w, http.StatusBadRequest, RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &RPCError{Code: -32700, Message: "Empty request body"},
+		}, CORSHeaders())
+		return
+	}
+
+	headers := CORSHeaders()
+	isBatch := trimmed[0] == '['
+	var reqs []RPCRequest
+	if isBatch {
+		if err := json.Unmarshal(trimmed, &reqs); err != nil {
+			SendJSON(w, http.StatusBadRequest, RPCResponse{
+				JSONRPC: "2.0",
+				Error:   &RPCError{Code: -32700, Message: "Invalid JSON batch"},
+			}, headers)
+			return
+		}
+	} else {
+		var single RPCRequest
+		if err := json.Unmarshal(trimmed, &single); err != nil {
+			SendJSON(w, http.StatusBadRequest, RPCResponse{
+				JSONRPC: "2.0",
+				Error:   &RPCError{Code: -32700, Message: "Invalid JSON-RPC payload"},
+			}, headers)
+			return
+		}
+		reqs = []RPCRequest{single}
+	}
+
+	responses := make([]RPCResponse, 0, len(reqs))
+	for _, req := range reqs {
+		resp, isNotification, sessionID := dispatchSingleRPC(req, handler, auth, authCtx)
+		if sessionID != "" {
+			headers["Mcp-Session-Id"] = sessionID
+		}
+		if !isNotification {
+			responses = append(responses, resp)
+		}
+	}
+
+	if len(responses) == 0 {
+		for k, v := range headers {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if isBatch {
+		SendJSON(w, http.StatusOK, responses, headers)
+		return
+	}
+	SendJSON(w, http.StatusOK, responses[0], headers)
+}
+
+func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, authCtx AuthContext) (RPCResponse, bool, string) {
+	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
+	switch req.Method {
+	case "initialize":
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &params)
+		proto := params.ProtocolVersion
+		if proto == "" {
+			proto = DefaultProtocolVersion
+		}
+		name, version := handler.ServerInfo()
+		sess := auth.CreateMCPSession(authCtx.Kind)
+		res := map[string]any{
+			"protocolVersion": proto,
+			"capabilities": map[string]any{
+				"tools": map[string]any{"listChanged": true},
+			},
+			"serverInfo": map[string]any{
+				"name":    name,
+				"version": version,
+			},
+		}
+		if instr := handler.GetInstructions(); instr != "" {
+			res["instructions"] = instr
+		}
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, false, sess.ID
+
+	case "notifications/initialized", "notifications/cancelled":
+		return RPCResponse{}, true, ""
+
+	case "ping":
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, isNotification, ""
+
+	case "tools/list":
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"tools": handler.DescriptorsFor(authCtx),
+			},
+		}, isNotification, ""
+
+	case "tools/call":
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || params.Name == "" {
+			return RPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &RPCError{Code: -32602, Message: "Invalid tools/call params"},
+			}, isNotification, ""
+		}
+		if params.Arguments == nil {
+			params.Arguments = map[string]any{}
+		}
+		result := handler.CallTool(params.Name, params.Arguments, authCtx)
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, isNotification, ""
+
+	case "resources/list":
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"resources": []any{}}}, isNotification, ""
+
+	case "prompts/list":
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"prompts": []any{}}}, isNotification, ""
+
+	default:
+		if isNotification {
+			return RPCResponse{}, true, ""
+		}
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: -32601, Message: fmt.Sprintf("Method not found: %s", req.Method)},
+		}, false, ""
+	}
+}

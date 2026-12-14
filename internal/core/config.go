@@ -1,0 +1,861 @@
+package core
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Version is the Go LocalMCP version (synced with upstream local-mcp 0.2.10).
+const Version = "0.2.10-go"
+
+var (
+	privatePathSegmentRe = regexp.MustCompile(`^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs))$`)
+	stripEnvKeyRe        = regexp.MustCompile(`(?i)^(SECRET_KEY|LOCAL_CONTROL_PIN|MCP_GUIDE_FILE|DOTENV_CONFIG_PATH|ELECTRON_RUN_AS_NODE|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE)$`)
+	defaultModelEnvRe    = regexp.MustCompile(`^(?:(?:LOCALMCP_)?DEFAULT_AGENT_(?:MODELS|EFFORTS)|(?:LOCALMCP_)?[A-Z0-9_]+_DEFAULT_(?:MODEL|EFFORT))$`)
+)
+
+var defaultSafeExecutables = []string{
+	"pwd", "ls", "find", "cat", "head", "tail", "wc", "du", "df", "ps",
+	"whoami", "hostname", "git", "git.exe", "node", "node.exe",
+	"npm", "npm.cmd", "npx", "npx.cmd", "python", "python.exe",
+	"python3", "python3.exe", "go", "go.exe", "rg", "rg.exe",
+	"sed", "where", "where.exe", "ipconfig", "tasklist",
+}
+
+// Capabilities exposes enabled permission flags.
+type Capabilities struct {
+	Writes               bool `json:"writes"`
+	Shell                bool `json:"shell"`
+	UnsafeShell          bool `json:"unsafeShell"`
+	Screenshot           bool `json:"screenshot"`
+	Open                 bool `json:"open"`
+	AppleScript          bool `json:"appleScript"`
+	Gui                  bool `json:"gui"`
+	Agents               bool `json:"agents"`
+	PowerShell           bool `json:"powerShell"`
+	ReadToolsRequireAuth bool `json:"readToolsRequireAuth"`
+	OAuth                bool `json:"oauth"`
+	PinFallbackForControl bool `json:"pinFallbackForControl"`
+}
+
+// ConfigState holds the live runtime configuration.
+type ConfigState struct {
+	Cwd                     string
+	Platform                string
+	InstanceID              string
+	DeviceID                string
+	Version                 string
+	StartedAt               time.Time
+	EnvFilePath             string
+	ArtifactDir             string
+	AuditDir                string
+	GuideFilePath           string
+	Port                    int
+	ConnectionMode          string
+	PrimarySkillDir         string
+	DisabledSkills          []string
+	PinnedSkills            []string
+	DisabledSessionEngines  []string
+	Host                    string
+	McpPath                 string
+	SecretKey               string
+	PublicMcpURL            string
+	CustomIconPath          string
+	TunnelMode              string
+	FrpProxyType            string
+	QuickTunnel             bool
+	ServerName              string
+	UILanguage              string
+	DefaultShell            string
+	GuideSourceMode         string
+	GuideSourceFile         string
+	AllowedRoots            []string
+	AllowWrites             bool
+	AllowShell              bool
+	AllowUnsafeShell        bool
+	AllowScreenshot         bool
+	AllowOpen               bool
+	AllowAppleScript        bool
+	AllowGui                bool
+	AllowAgents             bool
+	ControlPin              string
+	RequireOAuthApprovalPin bool
+	OAuthTokenTTLSeconds    int
+	MaxCommandOutputChars   int
+	MaxReadBytes            int
+	MaxDirectoryEntries     int
+	CommandTimeoutMs        int
+	SafeExecutables         map[string]struct{}
+	DefaultModelEnv         map[string]string
+	ConfigGeneration        int
+	LastReloadError         string
+}
+
+// SecretRotationEvent is fired when SECRET_KEY or LOCAL_CONTROL_PIN changes on reload.
+type SecretRotationEvent struct {
+	PrevSecret string
+	NextSecret string
+	PrevPin    string
+	NextPin    string
+}
+
+// RuntimeConfig manages live configuration and path authorization.
+type RuntimeConfig struct {
+	mu                sync.RWMutex
+	baseEnv           map[string]string
+	state             ConfigState
+	lastEnvMtime      time.Time
+	lastEnvSize       int64
+	lastReloadCheckAt time.Time
+	secretListeners   []func(SecretRotationEvent)
+}
+
+// PlatformLabel returns a human-readable OS label.
+func PlatformLabel(goos string) string {
+	switch goos {
+	case "darwin":
+		return "macOS"
+	case "windows", "win32":
+		return "Windows"
+	case "linux":
+		return "Linux"
+	default:
+		return goos
+	}
+}
+
+// NodePlatform maps Go GOOS to Node.js process.platform naming for UI/API compatibility.
+func NodePlatform(goos string) string {
+	if goos == "windows" {
+		return "win32"
+	}
+	return goos
+}
+
+// ExpandHome expands leading ~ or ~/ / ~\ to the user's home directory.
+func ExpandHome(inputPath string) string {
+	if inputPath == "" {
+		return inputPath
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return inputPath
+	}
+	if inputPath == "~" {
+		return home
+	}
+	if strings.HasPrefix(inputPath, "~/") || strings.HasPrefix(inputPath, `~\`) {
+		return filepath.Join(home, inputPath[2:])
+	}
+	return inputPath
+}
+
+// ChildEnvironment returns a sanitized environment slice for child processes.
+func ChildEnvironment() []string {
+	raw := os.Environ()
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		idx := strings.IndexByte(entry, '=')
+		if idx <= 0 {
+			continue
+		}
+		key := entry[:idx]
+		if stripEnvKeyRe.MatchString(key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// IsQuickTunnelMode checks if tunnelMode is an ephemeral quick-tunnel provider.
+func IsQuickTunnelMode(rawMode string) bool {
+	switch strings.ToLower(strings.TrimSpace(rawMode)) {
+	case "cloudflare", "cloudflare_quick", "tunnl_gg", "localhost_run":
+		return true
+	default:
+		return false
+	}
+}
+
+// ParseDotEnv parses a .env file into a key-value map.
+func ParseDotEnv(path string) (map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	res := make(map[string]string)
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		val := strings.TrimSpace(line[eq+1:])
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			quote := val[0]
+			val = val[1 : len(val)-1]
+			if quote == '"' {
+				val = strings.ReplaceAll(val, `\n`, "\n")
+				val = strings.ReplaceAll(val, `\r`, "\r")
+				val = strings.ReplaceAll(val, `\"`, `"`)
+				val = strings.ReplaceAll(val, `\\`, `\`)
+			}
+		}
+		res[key] = val
+	}
+	return res, scanner.Err()
+}
+
+// WriteDotEnv atomically writes key-value pairs to a .env file.
+func WriteDotEnv(path string, values map[string]string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	var sb strings.Builder
+	for k, v := range values {
+		if strings.ContainsAny(v, " \t\r\n#\"'") {
+			escaped := strings.ReplaceAll(v, `\`, `\\`)
+			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+			escaped = strings.ReplaceAll(escaped, "\n", `\n`)
+			sb.WriteString(fmt.Sprintf("%s=\"%s\"\n", k, escaped))
+		} else {
+			sb.WriteString(fmt.Sprintf("%s=%s\n", k, v))
+		}
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func resolveServerName(rawValue, goos string) string {
+	custom := strings.TrimSpace(rawValue)
+	if custom != "" {
+		if len(custom) > 80 {
+			return custom[:80]
+		}
+		return custom
+	}
+	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
+		return fmt.Sprintf("LocalMCP (%s)", strings.TrimSpace(host))
+	}
+	return fmt.Sprintf("LocalMCP (%s)", PlatformLabel(goos))
+}
+
+func parseRoots(cwd, rawValue string) []string {
+	if strings.TrimSpace(rawValue) == "" {
+		rawValue = cwd
+	}
+	parts := strings.Split(rawValue, string(os.PathListSeparator))
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		expanded := ExpandHome(p)
+		if !filepath.IsAbs(expanded) {
+			expanded = filepath.Join(cwd, expanded)
+		}
+		abs, err := filepath.Abs(expanded)
+		if err != nil {
+			continue
+		}
+		key := abs
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(abs)
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, abs)
+	}
+	if len(out) == 0 {
+		out = append(out, cwd)
+	}
+	return out
+}
+
+func parseCSV(raw string, lower bool, maxItems int) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if lower {
+			p = strings.ToLower(p)
+		}
+		out = append(out, p)
+		if maxItems > 0 && len(out) >= maxItems {
+			break
+		}
+	}
+	return out
+}
+
+func parseSafeExecutables(raw string) map[string]struct{} {
+	list := defaultSafeExecutables
+	if strings.TrimSpace(raw) != "" {
+		list = parseCSV(raw, false, 0)
+	}
+	m := make(map[string]struct{}, len(list))
+	for _, item := range list {
+		m[item] = struct{}{}
+		if runtime.GOOS == "windows" {
+			m[strings.ToLower(item)] = struct{}{}
+		}
+	}
+	return m
+}
+
+func parseIntEnv(raw string, fallback int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v > 0 {
+		return v
+	}
+	return fallback
+}
+
+// NewRuntimeConfig initializes RuntimeConfig from cwd and environment/.env.
+func NewRuntimeConfig(cwd string) *RuntimeConfig {
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	baseEnv := make(map[string]string)
+	for _, kv := range os.Environ() {
+		if idx := strings.IndexByte(kv, '='); idx > 0 {
+			baseEnv[kv[:idx]] = kv[idx+1:]
+		}
+	}
+
+	envFilePath := filepath.Join(cwd, ".env")
+	if custom := strings.TrimSpace(baseEnv["DOTENV_CONFIG_PATH"]); custom != "" {
+		if filepath.IsAbs(custom) {
+			envFilePath = custom
+		} else {
+			envFilePath = filepath.Join(cwd, custom)
+		}
+	}
+
+	merged := make(map[string]string, len(baseEnv)+32)
+	if parsed, err := ParseDotEnv(envFilePath); err == nil {
+		for k, v := range parsed {
+			merged[k] = v
+		}
+	}
+	for k, v := range baseEnv {
+		merged[k] = v
+	}
+
+	runtimeDir := merged["LOCALMCP_RUNTIME_DIR"]
+	if runtimeDir == "" {
+		runtimeDir = cwd
+	}
+	artifactDir := filepath.Join(runtimeDir, ".mcp-artifacts")
+	auditDir := filepath.Join(runtimeDir, ".mcp-audit")
+	guideFilePath := strings.TrimSpace(merged["MCP_GUIDE_FILE"])
+	if guideFilePath == "" {
+		guideFilePath = filepath.Join(cwd, "GUIDE.md")
+	}
+
+	secretKey := strings.TrimSpace(merged["SECRET_KEY"])
+	if secretKey == "" {
+		keyFile := filepath.Join(artifactDir, "secret-key.txt")
+		if b, err := os.ReadFile(keyFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			secretKey = strings.TrimSpace(string(b))
+		} else {
+			buf := make([]byte, 24)
+			_, _ = rand.Read(buf)
+			secretKey = hex.EncodeToString(buf)
+			_ = os.MkdirAll(artifactDir, 0o700)
+			_ = os.WriteFile(keyFile, []byte(secretKey), 0o600)
+		}
+	}
+
+	instanceID := SanitizeProfileSlug(merged["LOCALMCP_INSTANCE_ID"])
+	ident := ResolveOrCreateDeviceID(artifactDir, runtime.GOOS, instanceID)
+	connMode := "tunnel"
+	if merged["CONNECTION_MODE"] == "local" {
+		connMode = "local"
+	}
+	host := strings.TrimSpace(merged["HOST"])
+	if host == "" || connMode == "local" {
+		host = "127.0.0.1"
+	}
+	mcpPath := strings.TrimSpace(merged["MCP_PATH"])
+	if mcpPath == "" {
+		mcpPath = "/mcp"
+	}
+	allowAppleDefault := "0"
+	if runtime.GOOS == "darwin" {
+		allowAppleDefault = "1"
+	}
+	allowApple := merged["ALLOW_APPLESCRIPT"]
+	if allowApple == "" {
+		allowApple = allowAppleDefault
+	}
+	allowAgents := merged["ALLOW_AGENTS"]
+	if allowAgents == "" {
+		allowAgents = "1"
+	}
+	tunnelMode := strings.ToLower(strings.TrimSpace(merged["TUNNEL_MODE"]))
+	frpProxyType := strings.ToLower(strings.TrimSpace(merged["FRP_PROXY_TYPE"]))
+	if frpProxyType == "" {
+		frpProxyType = "http"
+	}
+	uiLang := strings.ToLower(strings.TrimSpace(merged["UI_LANGUAGE"]))
+	if uiLang == "" {
+		uiLang = "auto"
+	}
+
+	defaultModelEnv := make(map[string]string)
+	for k, v := range merged {
+		if defaultModelEnvRe.MatchString(k) && strings.TrimSpace(v) != "" {
+			defaultModelEnv[k] = strings.TrimSpace(v)
+		}
+	}
+
+	rc := &RuntimeConfig{
+		baseEnv: baseEnv,
+		state: ConfigState{
+			Cwd:                     cwd,
+			Platform:                NodePlatform(runtime.GOOS),
+			InstanceID:              instanceID,
+			DeviceID:                ident.DeviceID,
+			Version:                 Version,
+			StartedAt:               time.Now().UTC(),
+			EnvFilePath:             envFilePath,
+			ArtifactDir:             artifactDir,
+			AuditDir:                auditDir,
+			GuideFilePath:           guideFilePath,
+			Port:                    parseIntEnv(merged["PORT"], 8787),
+			ConnectionMode:          connMode,
+			PrimarySkillDir:         ExpandHome(merged["PRIMARY_SKILL_DIR"]),
+			DisabledSkills:          parseCSV(merged["DISABLED_SKILLS"], false, 0),
+			PinnedSkills:            parseCSV(merged["PINNED_SKILLS"], false, 10),
+			DisabledSessionEngines:  parseCSV(merged["DISABLED_SESSION_ENGINES"], true, 0),
+			Host:                    host,
+			McpPath:                 mcpPath,
+			SecretKey:               secretKey,
+			PublicMcpURL:            strings.TrimSpace(merged["PUBLIC_MCP_URL"]),
+			CustomIconPath:          ExpandHome(strings.TrimSpace(merged["LOCAL_MCP_CUSTOM_ICON"])),
+			TunnelMode:              tunnelMode,
+			FrpProxyType:            frpProxyType,
+			QuickTunnel:             connMode != "local" && IsQuickTunnelMode(tunnelMode),
+			ServerName:              resolveServerName(merged["MCP_SERVER_NAME"], runtime.GOOS),
+			UILanguage:              uiLang,
+			DefaultShell:            NormalizeDefaultShell(merged["DEFAULT_SHELL"]),
+			GuideSourceMode:         strings.ToLower(strings.TrimSpace(merged["GUIDE_SOURCE_MODE"])),
+			GuideSourceFile:         ExpandHome(strings.TrimSpace(merged["GUIDE_SOURCE_FILE"])),
+			AllowedRoots:            parseRoots(cwd, merged["LOCAL_CONTROL_ROOTS"]),
+			AllowWrites:             merged["ALLOW_WRITES"] == "1",
+			AllowShell:              merged["ALLOW_SHELL"] == "1",
+			AllowUnsafeShell:        merged["ALLOW_UNSAFE_SHELL"] == "1",
+			AllowScreenshot:         merged["ALLOW_SCREENSHOT"] == "1",
+			AllowOpen:               merged["ALLOW_OPEN"] == "1",
+			AllowAppleScript:        allowApple == "1",
+			AllowGui:                merged["ALLOW_GUI"] == "1",
+			AllowAgents:             allowAgents == "1",
+			ControlPin:              merged["LOCAL_CONTROL_PIN"],
+			RequireOAuthApprovalPin: merged["OAUTH_REQUIRE_APPROVAL_PIN"] == "1",
+			OAuthTokenTTLSeconds:    parseIntEnv(merged["OAUTH_TOKEN_TTL_SECONDS"], 2592000),
+			MaxCommandOutputChars:   parseIntEnv(merged["MAX_COMMAND_OUTPUT_CHARS"], 20000),
+			MaxReadBytes:            parseIntEnv(merged["MAX_READ_BYTES"], 262144),
+			MaxDirectoryEntries:     parseIntEnv(merged["MAX_DIRECTORY_ENTRIES"], 500),
+			CommandTimeoutMs:        parseIntEnv(merged["COMMAND_TIMEOUT_MS"], 15000),
+			SafeExecutables:         parseSafeExecutables(merged["SAFE_EXECUTABLES"]),
+			DefaultModelEnv:         defaultModelEnv,
+			ConfigGeneration:        1,
+		},
+	}
+	if st, err := os.Stat(envFilePath); err == nil {
+		rc.lastEnvMtime = st.ModTime()
+		rc.lastEnvSize = st.Size()
+	}
+	return rc
+}
+
+// State returns a snapshot copy of the current ConfigState.
+func (rc *RuntimeConfig) State() ConfigState {
+	rc.mu.RLock()
+	defer rc.mu.RUnlock()
+	cp := rc.state
+	cp.AllowedRoots = append([]string(nil), rc.state.AllowedRoots...)
+	cp.DisabledSkills = append([]string(nil), rc.state.DisabledSkills...)
+	cp.PinnedSkills = append([]string(nil), rc.state.PinnedSkills...)
+	cp.DisabledSessionEngines = append([]string(nil), rc.state.DisabledSessionEngines...)
+	return cp
+}
+
+// UpdateState mutates runtime config fields safely (used by admin API / CLI).
+func (rc *RuntimeConfig) UpdateState(fn func(s *ConfigState)) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	fn(&rc.state)
+	rc.state.ConfigGeneration++
+}
+
+// OnSecretRotated registers a listener called whenever SECRET_KEY or LOCAL_CONTROL_PIN changes.
+func (rc *RuntimeConfig) OnSecretRotated(fn func(SecretRotationEvent)) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.secretListeners = append(rc.secretListeners, fn)
+}
+
+// Reload checks the .env file and hot-reloads mutable settings if modified.
+func (rc *RuntimeConfig) Reload(force bool) bool {
+	rc.mu.Lock()
+	now := time.Now()
+	if !force && now.Sub(rc.lastReloadCheckAt) < 50*time.Millisecond {
+		rc.mu.Unlock()
+		return false
+	}
+	rc.lastReloadCheckAt = now
+	envPath := rc.state.EnvFilePath
+	st, err := os.Stat(envPath)
+	if err != nil {
+		rc.mu.Unlock()
+		return false
+	}
+	if !force && st.ModTime().Equal(rc.lastEnvMtime) && st.Size() == rc.lastEnvSize {
+		rc.mu.Unlock()
+		return false
+	}
+	parsed, err := ParseDotEnv(envPath)
+	if err != nil {
+		rc.state.LastReloadError = err.Error()
+		rc.mu.Unlock()
+		return false
+	}
+	rc.lastEnvMtime = st.ModTime()
+	rc.lastEnvSize = st.Size()
+
+	pick := func(key string) (string, bool) {
+		if v, ok := parsed[key]; ok {
+			return v, true
+		}
+		v, ok := rc.baseEnv[key]
+		return v, ok
+	}
+	pickVal := func(key string) string {
+		v, _ := pick(key)
+		return v
+	}
+
+	prevSecret := rc.state.SecretKey
+	prevPin := rc.state.ControlPin
+
+	rc.state.AllowWrites = pickVal("ALLOW_WRITES") == "1"
+	rc.state.AllowShell = pickVal("ALLOW_SHELL") == "1"
+	rc.state.AllowUnsafeShell = pickVal("ALLOW_UNSAFE_SHELL") == "1"
+	rc.state.AllowScreenshot = pickVal("ALLOW_SCREENSHOT") == "1"
+	rc.state.AllowOpen = pickVal("ALLOW_OPEN") == "1"
+	if v, ok := pick("ALLOW_APPLESCRIPT"); ok {
+		rc.state.AllowAppleScript = v == "1"
+	} else {
+		rc.state.AllowAppleScript = runtime.GOOS == "darwin"
+	}
+	rc.state.AllowGui = pickVal("ALLOW_GUI") == "1"
+	if v, ok := pick("ALLOW_AGENTS"); ok {
+		rc.state.AllowAgents = v == "1"
+	} else {
+		rc.state.AllowAgents = true
+	}
+	rc.state.ControlPin = pickVal("LOCAL_CONTROL_PIN")
+	rc.state.RequireOAuthApprovalPin = pickVal("OAUTH_REQUIRE_APPROVAL_PIN") == "1"
+	rc.state.PublicMcpURL = strings.TrimSpace(pickVal("PUBLIC_MCP_URL"))
+	rc.state.CustomIconPath = ExpandHome(strings.TrimSpace(pickVal("LOCAL_MCP_CUSTOM_ICON")))
+	rc.state.PrimarySkillDir = ExpandHome(pickVal("PRIMARY_SKILL_DIR"))
+	rc.state.DisabledSkills = parseCSV(pickVal("DISABLED_SKILLS"), false, 0)
+	rc.state.PinnedSkills = parseCSV(pickVal("PINNED_SKILLS"), false, 10)
+	rc.state.DisabledSessionEngines = parseCSV(pickVal("DISABLED_SESSION_ENGINES"), true, 0)
+	if sk := strings.TrimSpace(pickVal("SECRET_KEY")); sk != "" {
+		rc.state.SecretKey = sk
+	}
+	if cm := strings.TrimSpace(pickVal("CONNECTION_MODE")); cm == "local" || cm == "tunnel" {
+		rc.state.ConnectionMode = cm
+	}
+	rc.state.TunnelMode = strings.ToLower(strings.TrimSpace(pickVal("TUNNEL_MODE")))
+	if fp := strings.ToLower(strings.TrimSpace(pickVal("FRP_PROXY_TYPE"))); fp != "" {
+		rc.state.FrpProxyType = fp
+	}
+	rc.state.QuickTunnel = rc.state.ConnectionMode != "local" && IsQuickTunnelMode(rc.state.TunnelMode)
+	rc.state.ServerName = resolveServerName(pickVal("MCP_SERVER_NAME"), runtime.GOOS)
+	if lang := strings.ToLower(strings.TrimSpace(pickVal("UI_LANGUAGE"))); lang != "" {
+		rc.state.UILanguage = lang
+	}
+	rc.state.DefaultShell = NormalizeDefaultShell(pickVal("DEFAULT_SHELL"))
+	rc.state.GuideSourceMode = strings.ToLower(strings.TrimSpace(pickVal("GUIDE_SOURCE_MODE")))
+	rc.state.GuideSourceFile = ExpandHome(strings.TrimSpace(pickVal("GUIDE_SOURCE_FILE")))
+	if roots, ok := pick("LOCAL_CONTROL_ROOTS"); ok {
+		rc.state.AllowedRoots = parseRoots(rc.state.Cwd, roots)
+	}
+	if safe := pickVal("SAFE_EXECUTABLES"); safe != "" {
+		rc.state.SafeExecutables = parseSafeExecutables(safe)
+	}
+	rc.state.ConfigGeneration++
+	rc.state.LastReloadError = ""
+
+	rotated := prevSecret != rc.state.SecretKey || prevPin != rc.state.ControlPin
+	ev := SecretRotationEvent{
+		PrevSecret: prevSecret,
+		NextSecret: rc.state.SecretKey,
+		PrevPin:    prevPin,
+		NextPin:    rc.state.ControlPin,
+	}
+	listeners := append([]func(SecretRotationEvent){}, rc.secretListeners...)
+	rc.mu.Unlock()
+
+	if rotated {
+		for _, fn := range listeners {
+			fn(ev)
+		}
+	}
+	return true
+}
+
+// HasConfiguredControlPin returns true if a non-default control PIN is set.
+func (rc *RuntimeConfig) HasConfiguredControlPin() bool {
+	s := rc.State()
+	return s.ControlPin != "" && s.ControlPin != "change-me-to-a-long-random-secret"
+}
+
+// Capabilities returns the current server capability flags.
+func (rc *RuntimeConfig) Capabilities() Capabilities {
+	s := rc.State()
+	return Capabilities{
+		Writes:                s.AllowWrites,
+		Shell:                 s.AllowShell,
+		UnsafeShell:           s.AllowUnsafeShell,
+		Screenshot:            s.AllowScreenshot,
+		Open:                  s.AllowOpen,
+		AppleScript:           s.AllowAppleScript,
+		Gui:                   s.AllowGui,
+		Agents:                s.AllowAgents,
+		PowerShell:            runtime.GOOS == "windows",
+		ReadToolsRequireAuth:  s.ConnectionMode != "local",
+		OAuth:                 s.ConnectionMode != "local" && !s.QuickTunnel,
+		PinFallbackForControl: rc.HasConfiguredControlPin(),
+	}
+}
+
+// IsPathInside reports whether target is equal to or inside root.
+func IsPathInside(root, target string) bool {
+	rClean := filepath.Clean(root)
+	tClean := filepath.Clean(target)
+	if runtime.GOOS == "windows" {
+		rClean = strings.ToLower(rClean)
+		tClean = strings.ToLower(tClean)
+	}
+	rel, err := filepath.Rel(rClean, tClean)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
+func (rc *RuntimeConfig) assertPublicPath(candidate string) error {
+	s := rc.State()
+	clean := filepath.Clean(candidate)
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		if privatePathSegmentRe.MatchString(part) {
+			return errors.New("private runtime path")
+		}
+	}
+	if s.EnvFilePath != "" {
+		rel, err := filepath.Rel(filepath.Clean(s.EnvFilePath), clean)
+		if err == nil && rel == "." {
+			return errors.New("private runtime path")
+		}
+	}
+	return nil
+}
+
+// ResolveAllowedPath validates and resolves a path against LOCAL_CONTROL_ROOTS (and skill/guide read roots).
+func (rc *RuntimeConfig) ResolveAllowedPath(inputPath string, mustExist bool, accessMode string) (string, error) {
+	s := rc.State()
+	if inputPath == "" {
+		if len(s.AllowedRoots) > 0 {
+			inputPath = s.AllowedRoots[0]
+		} else {
+			inputPath = s.Cwd
+		}
+	}
+	expanded := ExpandHome(inputPath)
+	if !filepath.IsAbs(expanded) {
+		expanded = filepath.Join(s.Cwd, expanded)
+	}
+	candidate, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", err
+	}
+	if err := rc.assertPublicPath(candidate); err != nil {
+		return "", err
+	}
+
+	var finalPath string
+	if mustExist {
+		if _, err := os.Stat(candidate); err != nil {
+			return "", err
+		}
+		real, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			real = candidate
+		}
+		finalPath = real
+	} else {
+		probe := candidate
+		for {
+			if _, err := os.Lstat(probe); err == nil {
+				break
+			}
+			parent := filepath.Dir(probe)
+			if parent == probe {
+				break
+			}
+			probe = parent
+		}
+		realBase, err := filepath.EvalSymlinks(probe)
+		if err != nil {
+			realBase = probe
+		}
+		rel, _ := filepath.Rel(probe, candidate)
+		finalPath = filepath.Join(realBase, rel)
+	}
+
+	if err := rc.assertPublicPath(finalPath); err != nil {
+		return "", err
+	}
+
+	// Allow reading/editing the configured guide file directly.
+	if s.GuideFilePath != "" {
+		guideReal, err := filepath.EvalSymlinks(s.GuideFilePath)
+		if err != nil {
+			guideReal = filepath.Clean(s.GuideFilePath)
+		}
+		if IsPathInside(guideReal, finalPath) && IsPathInside(finalPath, guideReal) {
+			return finalPath, nil
+		}
+	}
+
+	roots := append([]string(nil), s.AllowedRoots...)
+	if accessMode == "read" {
+		home, _ := os.UserHomeDir()
+		for _, entry := range ToolCatalog {
+			dir := ResolveCatalogSkillDir(entry, home)
+			if _, err := os.Stat(dir); err == nil {
+				roots = append(roots, dir)
+			}
+		}
+		if s.PrimarySkillDir != "" {
+			if _, err := os.Stat(s.PrimarySkillDir); err == nil {
+				roots = append(roots, s.PrimarySkillDir)
+			}
+		}
+	}
+
+	for _, root := range roots {
+		realRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			realRoot = root
+		}
+		if IsPathInside(realRoot, finalPath) {
+			return finalPath, nil
+		}
+	}
+	return "", fmt.Errorf("path %q is outside LOCAL_CONTROL_ROOTS", finalPath)
+}
+
+func boolEnvStr(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+// PersistToEnv writes current mutable runtime configuration back to EnvFilePath
+// while preserving any custom user-defined keys already present in the .env file.
+func (rc *RuntimeConfig) PersistToEnv() error {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	envPath := rc.state.EnvFilePath
+	if envPath == "" {
+		return nil
+	}
+	existing, err := ParseDotEnv(envPath)
+	if err != nil {
+		existing = make(map[string]string)
+	}
+	s := rc.state
+	existing["MCP_SERVER_NAME"] = s.ServerName
+	existing["LOCAL_CONTROL_ROOTS"] = strings.Join(s.AllowedRoots, string(os.PathListSeparator))
+	existing["ALLOW_WRITES"] = boolEnvStr(s.AllowWrites)
+	existing["ALLOW_SHELL"] = boolEnvStr(s.AllowShell)
+	existing["ALLOW_UNSAFE_SHELL"] = boolEnvStr(s.AllowUnsafeShell)
+	existing["ALLOW_SCREENSHOT"] = boolEnvStr(s.AllowScreenshot)
+	existing["ALLOW_OPEN"] = boolEnvStr(s.AllowOpen)
+	existing["ALLOW_GUI"] = boolEnvStr(s.AllowGui)
+	existing["ALLOW_AGENTS"] = boolEnvStr(s.AllowAgents)
+	existing["CONNECTION_MODE"] = s.ConnectionMode
+	if s.TunnelMode != "" {
+		existing["TUNNEL_MODE"] = s.TunnelMode
+	}
+	if s.SecretKey != "" {
+		existing["SECRET_KEY"] = s.SecretKey
+	}
+	if s.ControlPin != "" {
+		existing["LOCAL_CONTROL_PIN"] = s.ControlPin
+	} else {
+		delete(existing, "LOCAL_CONTROL_PIN")
+	}
+	if len(s.DisabledSkills) > 0 {
+		existing["DISABLED_SKILLS"] = strings.Join(s.DisabledSkills, ",")
+	} else {
+		delete(existing, "DISABLED_SKILLS")
+	}
+	if len(s.PinnedSkills) > 0 {
+		existing["PINNED_SKILLS"] = strings.Join(s.PinnedSkills, ",")
+	} else {
+		delete(existing, "PINNED_SKILLS")
+	}
+	if s.CustomIconPath != "" {
+		existing["LOCAL_MCP_CUSTOM_ICON"] = s.CustomIconPath
+	} else {
+		delete(existing, "LOCAL_MCP_CUSTOM_ICON")
+	}
+	if err := WriteDotEnv(envPath, existing); err != nil {
+		return err
+	}
+	if st, err := os.Stat(envPath); err == nil {
+		rc.lastEnvMtime = st.ModTime()
+		rc.lastEnvSize = st.Size()
+	}
+	return nil
+}

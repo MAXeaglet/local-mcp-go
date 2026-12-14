@@ -1,0 +1,230 @@
+//go:build windows
+
+package tray
+
+import (
+	"context"
+	"os/exec"
+	"runtime"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"github.com/ssesweb/local-mcp-go/internal/tools"
+)
+
+var (
+	user32               = syscall.NewLazyDLL("user32.dll")
+	shell32              = syscall.NewLazyDLL("shell32.dll")
+	kernel32             = syscall.NewLazyDLL("kernel32.dll")
+	procRegisterClassExW = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW  = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW   = user32.NewProc("DefWindowProcW")
+	procGetMessageW      = user32.NewProc("GetMessageW")
+	procTranslateMessage = user32.NewProc("TranslateMessage")
+	procDispatchMessageW = user32.NewProc("DispatchMessageW")
+	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
+	procPostMessageW     = user32.NewProc("PostMessageW")
+	procLoadIconW        = user32.NewProc("LoadIconW")
+	procCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW      = user32.NewProc("AppendMenuW")
+	procTrackPopupMenu   = user32.NewProc("TrackPopupMenu")
+	procDestroyMenu      = user32.NewProc("DestroyMenu")
+	procGetCursorPos     = user32.NewProc("GetCursorPos")
+	procSetForegroundWnd = user32.NewProc("SetForegroundWindow")
+	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
+	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+)
+
+const (
+	wmDestroy     = 0x0002
+	wmCommand     = 0x0111
+	wmUser        = 0x0400
+	wmTrayIcon    = wmUser + 1
+	wmLButtonDbl  = 0x0203
+	wmRButtonUp   = 0x0205
+	nimAdd        = 0x00000000
+	nimDelete     = 0x00000002
+	nifMessage    = 0x00000001
+	nifIcon       = 0x00000002
+	nifTip        = 0x00000004
+	mfString      = 0x00000000
+	mfSeparator   = 0x00000800
+	tpmBottomAlign = 0x0020
+	tpmRightButton = 0x0002
+	idiApplication = 32512
+
+	cmdOpenAdmin     = 1001
+	cmdOpenWorkbench = 1002
+	cmdCopyMcpURL    = 1003
+	cmdQuit          = 1004
+)
+
+type wndClassExW struct {
+	cbSize        uint32
+	style         uint32
+	lpfnWndProc   uintptr
+	cbClsExtra    int32
+	cbWndExtra    int32
+	hInstance     uintptr
+	hIcon         uintptr
+	hCursor       uintptr
+	hbrBackground uintptr
+	lpszMenuName  *uint16
+	lpszClassName *uint16
+	hIconSm       uintptr
+}
+
+type notifyIconDataW struct {
+	cbSize           uint32
+	hWnd             uintptr
+	uID              uint32
+	uFlags           uint32
+	uCallbackMessage uint32
+	hIcon            uintptr
+	szTip            [128]uint16
+}
+
+type point struct{ X, Y int32 }
+type msg struct {
+	HWnd    uintptr
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      point
+}
+
+// Config configures the lightweight Windows system tray.
+type Config struct {
+	Tooltip         string
+	AdminURL        func() string
+	WorkbenchURL    func() string
+	ConnectorMcpURL func() string
+	OnQuit          func()
+}
+
+// Run starts a lightweight Win32 system tray icon (zero CGo) and blocks until quit or ctx cancel.
+func Run(ctx context.Context, cfg Config) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	className, _ := syscall.UTF16PtrFromString("LocalMCPGoTrayClass")
+
+	var hwnd uintptr
+	wndProc := syscall.NewCallback(func(h uintptr, m uint32, wp, lp uintptr) uintptr {
+		switch m {
+		case wmTrayIcon:
+			switch uint32(lp) {
+			case wmLButtonDbl:
+				if cfg.AdminURL != nil {
+					_ = tools.OpenInOS(cfg.AdminURL())
+				}
+			case wmRButtonUp:
+				showMenu(h)
+			}
+			return 0
+		case wmCommand:
+			switch uint32(wp & 0xffff) {
+			case cmdOpenAdmin:
+				if cfg.AdminURL != nil {
+					_ = tools.OpenInOS(cfg.AdminURL())
+				}
+			case cmdOpenWorkbench:
+				if cfg.WorkbenchURL != nil {
+					_ = tools.OpenInOS(cfg.WorkbenchURL())
+				}
+			case cmdCopyMcpURL:
+				if cfg.ConnectorMcpURL != nil {
+					copyToClipboard(cfg.ConnectorMcpURL())
+				}
+			case cmdQuit:
+				if cfg.OnQuit != nil {
+					cfg.OnQuit()
+				}
+				procPostQuitMessage.Call(0)
+			}
+			return 0
+		case wmDestroy:
+			procPostQuitMessage.Call(0)
+			return 0
+		}
+		ret, _, _ := procDefWindowProcW.Call(h, uintptr(m), wp, lp)
+		return ret
+	})
+
+	wc := wndClassExW{
+		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		lpfnWndProc:   wndProc,
+		hInstance:     hInst,
+		lpszClassName: className,
+	}
+	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+	hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0, 0, hInst, 0)
+	if hwnd == 0 {
+		return
+	}
+
+	hIcon, _, _ := procLoadIconW.Call(0, idiApplication)
+	nid := notifyIconDataW{
+		cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
+		hWnd:             hwnd,
+		uID:              1,
+		uFlags:           nifMessage | nifIcon | nifTip,
+		uCallbackMessage: wmTrayIcon,
+		hIcon:            hIcon,
+	}
+	tip := cfg.Tooltip
+	if tip == "" {
+		tip = "LocalMCP Go"
+	}
+	tipUTF16, _ := syscall.UTF16FromString(tip)
+	copy(nid.szTip[:], tipUTF16)
+	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+	defer procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+
+	go func() {
+		<-ctx.Done()
+		procPostMessageW.Call(hwnd, wmDestroy, 0, 0)
+	}()
+
+	var m msg
+	for {
+		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(ret) <= 0 {
+			break
+		}
+		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+}
+
+func showMenu(hwnd uintptr) {
+	menu, _, _ := procCreatePopupMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer procDestroyMenu.Call(menu)
+
+	addItem := func(id uintptr, label string) {
+		u16, _ := syscall.UTF16PtrFromString(label)
+		procAppendMenuW.Call(menu, mfString, id, uintptr(unsafe.Pointer(u16)))
+	}
+	addItem(cmdOpenAdmin, "打开管理控制台 (/admin)")
+	addItem(cmdOpenWorkbench, "打开远程工作台 (/remote/chat)")
+	addItem(cmdCopyMcpURL, "复制 MCP 连接地址")
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	addItem(cmdQuit, "退出 LocalMCP")
+
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	procSetForegroundWnd.Call(hwnd)
+	procTrackPopupMenu.Call(menu, tpmBottomAlign|tpmRightButton, uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
+}
+
+func copyToClipboard(text string) {
+	escaped := strings.ReplaceAll(text, "'", "''")
+	_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value '"+escaped+"'").Run()
+}

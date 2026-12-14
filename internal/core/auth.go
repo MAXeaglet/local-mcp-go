@@ -1,0 +1,682 @@
+package core
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	uiCookieName         = "lmcp_ui_sess"
+	uiSessionTTL         = 30 * 24 * time.Hour
+	uiRefreshThreshold   = 7 * 24 * time.Hour
+	wsTicketTTL          = 2 * time.Minute
+	maxLoginFailures     = 10
+	loginLockoutDuration = 10 * time.Minute
+)
+
+// AuthContext represents an authenticated caller identity.
+type AuthContext struct {
+	Kind      string `json:"kind"` // "anonymous", "local", "secret-key", "oauth", "ui-cookie"
+	Token     string `json:"-"`
+	SessionID string `json:"sessionId,omitempty"`
+	CallerID  string `json:"callerId,omitempty"`
+}
+
+// MCPSession tracks an active MCP session ID for SSE notifications.
+type MCPSession struct {
+	ID        string
+	CreatedAt time.Time
+	AuthKind  string
+}
+
+type oauthClient struct {
+	ClientID     string   `json:"client_id"`
+	ClientName   string   `json:"client_name,omitempty"`
+	RedirectURIs []string `json:"redirect_uris"`
+	CreatedAt    time.Time
+}
+
+type oauthCode struct {
+	Code                string
+	ClientID            string
+	RedirectURI         string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	ExpiresAt           time.Time
+}
+
+type oauthToken struct {
+	AccessToken string
+	ClientID    string
+	ExpiresAt   time.Time
+}
+
+type wsTicket struct {
+	Token     string
+	ExpiresAt time.Time
+}
+
+type ipFailState struct {
+	Count       int
+	LockedUntil time.Time
+}
+
+// AuthService provides MCP/UI authentication, OAuth 2.1, HMAC cookies, and rate limiting.
+type AuthService struct {
+	config *RuntimeConfig
+
+	mu          sync.RWMutex
+	clients     map[string]oauthClient
+	codes       map[string]oauthCode
+	tokens      map[string]oauthToken
+	mcpSessions map[string]MCPSession
+	wsTickets   map[string]wsTicket
+	failByIP    map[string]*ipFailState
+}
+
+// NewAuthService creates a new AuthService bound to config.
+func NewAuthService(config *RuntimeConfig) *AuthService {
+	a := &AuthService{
+		config:      config,
+		clients:     make(map[string]oauthClient),
+		codes:       make(map[string]oauthCode),
+		tokens:      make(map[string]oauthToken),
+		mcpSessions: make(map[string]MCPSession),
+		wsTickets:   make(map[string]wsTicket),
+		failByIP:    make(map[string]*ipFailState),
+	}
+	config.OnSecretRotated(func(_ SecretRotationEvent) {
+		a.mu.Lock()
+		a.failByIP = make(map[string]*ipFailState)
+		a.tokens = make(map[string]oauthToken)
+		a.wsTickets = make(map[string]wsTicket)
+		a.mu.Unlock()
+	})
+	return a
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func randomBase64URL(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func constantTimeEquals(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// IsTrustedMobileOrigin allows Capacitor / Ionic / mobile app origins.
+func IsTrustedMobileOrigin(origin string) bool {
+	o := strings.ToLower(strings.TrimSpace(origin))
+	return o == "capacitor://localhost" || o == "ionic://localhost" || o == "http://localhost" || o == "https://localhost"
+}
+
+// IsDirectLoopback returns true if the TCP peer is loopback and no proxy forwarded headers exist.
+func (a *AuthService) IsDirectLoopback(r *http.Request) bool {
+	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("CF-Connecting-IP") != "" || r.Header.Get("X-Real-IP") != "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// IsLoopbackHostHeader checks that Host header points to localhost / 127.0.0.1 / ::1.
+func (a *AuthService) IsLoopbackHostHeader(r *http.Request) bool {
+	h := strings.ToLower(strings.TrimSpace(r.Host))
+	if h == "" {
+		return true
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	h = strings.Trim(h, "[]")
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+// HasCrossSiteWebOrigin checks if Sec-Fetch-Site or Origin indicates a cross-site browser request.
+func (a *AuthService) HasCrossSiteWebOrigin(r *http.Request) bool {
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if sfs == "cross-site" {
+		return true
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return true
+	}
+	h := strings.ToLower(u.Hostname())
+	return h != "127.0.0.1" && h != "localhost" && h != "::1"
+}
+
+// IsTrustedDirectLoopback returns true for trusted direct local requests.
+func (a *AuthService) IsTrustedDirectLoopback(r *http.Request) bool {
+	return a.IsDirectLoopback(r) && a.IsLoopbackHostHeader(r) && !a.HasCrossSiteWebOrigin(r)
+}
+
+// ClientIP returns the caller's IP address for rate limiting.
+func (a *AuthService) ClientIP(r *http.Request) string {
+	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+		return cf
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		if idx := strings.IndexByte(xff, ','); idx > 0 {
+			return strings.TrimSpace(xff[:idx])
+		}
+		return xff
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// PublicOrigin returns the external https/http origin for OAuth metadata & links.
+func (a *AuthService) PublicOrigin(r *http.Request) string {
+	s := a.config.State()
+	if s.PublicMcpURL != "" {
+		if u, err := url.Parse(s.PublicMcpURL); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host
+		}
+	}
+	scheme := "http"
+	if proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto == "https" {
+		scheme = "https"
+	} else if r.TLS != nil {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = fmt.Sprintf("127.0.0.1:%d", s.Port)
+	}
+	return scheme + "://" + host
+}
+
+// ExtractBearerToken extracts a Bearer token from Authorization header.
+func (a *AuthService) ExtractBearerToken(r *http.Request) string {
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		return strings.TrimSpace(authz[7:])
+	}
+	return ""
+}
+
+// ExtractSecretKey extracts secret-key from query params, headers, or Bearer token.
+func (a *AuthService) ExtractSecretKey(r *http.Request) string {
+	if k := strings.TrimSpace(r.URL.Query().Get("secret-key")); k != "" {
+		return k
+	}
+	if k := strings.TrimSpace(r.URL.Query().Get("key")); k != "" {
+		return k
+	}
+	if k := strings.TrimSpace(r.Header.Get("X-Local-MCP-Key")); k != "" {
+		return k
+	}
+	if k := strings.TrimSpace(r.Header.Get("X-Secret-Key")); k != "" {
+		return k
+	}
+	return a.ExtractBearerToken(r)
+}
+
+// HasValidSecretKey checks whether the request carries the active SECRET_KEY.
+func (a *AuthService) HasValidSecretKey(r *http.Request) bool {
+	s := a.config.State()
+	cand := a.ExtractSecretKey(r)
+	return constantTimeEquals(cand, s.SecretKey)
+}
+
+// ValidateSecretKeyString compares an arbitrary key string (or pasted URL) against SECRET_KEY.
+func (a *AuthService) ValidateSecretKeyString(raw string) bool {
+	s := a.config.State()
+	trimmed := strings.TrimSpace(raw)
+	if constantTimeEquals(trimmed, s.SecretKey) {
+		return true
+	}
+	// Support pasting full connector URL containing ?secret-key=... or #k=...
+	if strings.Contains(trimmed, "://") {
+		if u, err := url.Parse(trimmed); err == nil {
+			if constantTimeEquals(u.Query().Get("secret-key"), s.SecretKey) {
+				return true
+			}
+			if strings.HasPrefix(u.Fragment, "k=") {
+				if constantTimeEquals(strings.TrimPrefix(u.Fragment, "k="), s.SecretKey) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// VerifyControlPin verifies an optional control_pin for destructive operations under OAuth.
+func (a *AuthService) VerifyControlPin(authCtx AuthContext, pin string) error {
+	if authCtx.Kind == "secret-key" || authCtx.Kind == "local" || authCtx.Kind == "ui-cookie" {
+		return nil
+	}
+	s := a.config.State()
+	if !a.config.HasConfiguredControlPin() {
+		return nil
+	}
+	if !constantTimeEquals(strings.TrimSpace(pin), s.ControlPin) {
+		return fmt.Errorf("invalid or missing control_pin")
+	}
+	return nil
+}
+
+// AuthenticateRequest resolves the caller's AuthContext for MCP & API routes.
+func (a *AuthService) AuthenticateRequest(r *http.Request) AuthContext {
+	s := a.config.State()
+	if s.ConnectionMode == "local" && a.IsTrustedDirectLoopback(r) {
+		return AuthContext{Kind: "local", CallerID: "local"}
+	}
+	if a.HasValidSecretKey(r) {
+		return AuthContext{Kind: "secret-key", Token: s.SecretKey, CallerID: "secret-key"}
+	}
+	if bearer := a.ExtractBearerToken(r); bearer != "" {
+		a.mu.RLock()
+		tok, ok := a.tokens[bearer]
+		a.mu.RUnlock()
+		if ok && time.Now().Before(tok.ExpiresAt) {
+			return AuthContext{Kind: "oauth", Token: bearer, CallerID: tok.ClientID}
+		}
+	}
+	if ok, _ := a.VerifyUISessionCookie(r); ok {
+		return AuthContext{Kind: "ui-cookie", CallerID: "ui"}
+	}
+	return AuthContext{Kind: "anonymous"}
+}
+
+// --- 30-day HttpOnly HMAC Sliding Session Cookie ---
+
+func (a *AuthService) signUICookiePayload(expUnix int64) string {
+	s := a.config.State()
+	payload := fmt.Sprintf("v1.%d", expUnix)
+	mac := hmac.New(sha256.New, []byte("lmcp-ui:"+s.SecretKey))
+	mac.Write([]byte(payload))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return payload + "." + sig
+}
+
+// IssueUISessionCookie sets a 30-day HttpOnly HMAC cookie bound to the current SECRET_KEY.
+func (a *AuthService) IssueUISessionCookie(w http.ResponseWriter, r *http.Request) {
+	exp := time.Now().Add(uiSessionTTL)
+	val := a.signUICookiePayload(exp.Unix())
+	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	http.SetCookie(w, &http.Cookie{
+		Name:     uiCookieName,
+		Value:    val,
+		Path:     "/",
+		Expires:  exp,
+		MaxAge:   int(uiSessionTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// ClearUISessionCookie clears the UI session cookie.
+func (a *AuthService) ClearUISessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     uiCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// VerifyUISessionCookie validates the HMAC session cookie and indicates whether it should be refreshed.
+func (a *AuthService) VerifyUISessionCookie(r *http.Request) (valid bool, shouldRefresh bool) {
+	c, err := r.Cookie(uiCookieName)
+	if err != nil || c.Value == "" {
+		return false, false
+	}
+	parts := strings.Split(c.Value, ".")
+	if len(parts) != 3 || parts[0] != "v1" {
+		return false, false
+	}
+	expUnix, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return false, false
+	}
+	exp := time.Unix(expUnix, 0)
+	if time.Now().After(exp) {
+		return false, false
+	}
+	expected := a.signUICookiePayload(expUnix)
+	if !constantTimeEquals(c.Value, expected) {
+		return false, false
+	}
+	return true, time.Until(exp) < (uiSessionTTL - uiRefreshThreshold)
+}
+
+// --- IP Rate Limiting for Login ---
+
+// CheckLoginRateLimit returns (allowed, retryAfterSeconds).
+func (a *AuthService) CheckLoginRateLimit(ip string) (bool, int) {
+	a.mu.RLock()
+	st, ok := a.failByIP[ip]
+	a.mu.RUnlock()
+	if !ok || st.LockedUntil.IsZero() {
+		return true, 0
+	}
+	if time.Now().Before(st.LockedUntil) {
+		return false, int(time.Until(st.LockedUntil).Seconds()) + 1
+	}
+	return true, 0
+}
+
+// RecordLoginResult updates rate-limit counters for ip.
+func (a *AuthService) RecordLoginResult(ip string, success bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if success {
+		delete(a.failByIP, ip)
+		return
+	}
+	st, ok := a.failByIP[ip]
+	if !ok {
+		st = &ipFailState{}
+		a.failByIP[ip] = st
+	}
+	st.Count++
+	if st.Count >= maxLoginFailures {
+		st.LockedUntil = time.Now().Add(loginLockoutDuration)
+	}
+}
+
+// --- WebSocket Ticket ---
+
+// IssueWSTicket creates a short-lived one-time WebSocket/SSE ticket.
+func (a *AuthService) IssueWSTicket() string {
+	tok := randomBase64URL(24)
+	a.mu.Lock()
+	now := time.Now()
+	for k, v := range a.wsTickets {
+		if now.After(v.ExpiresAt) {
+			delete(a.wsTickets, k)
+		}
+	}
+	a.wsTickets[tok] = wsTicket{Token: tok, ExpiresAt: now.Add(wsTicketTTL)}
+	a.mu.Unlock()
+	return tok
+}
+
+// ConsumeWSTicket validates a WS ticket.
+func (a *AuthService) ConsumeWSTicket(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v, ok := a.wsTickets[tok]
+	if !ok || time.Now().After(v.ExpiresAt) {
+		delete(a.wsTickets, tok)
+		return false
+	}
+	return true
+}
+
+// --- MCP Sessions ---
+
+// CreateMCPSession creates and registers a new MCP session ID.
+func (a *AuthService) CreateMCPSession(authKind string) MCPSession {
+	sess := MCPSession{
+		ID:        "lmcp_sid_" + randomBase64URL(9),
+		CreatedAt: time.Now().UTC(),
+		AuthKind:  authKind,
+	}
+	a.mu.Lock()
+	a.mcpSessions[sess.ID] = sess
+	a.mu.Unlock()
+	return sess
+}
+
+// LookupMCPSession returns a registered MCP session by ID.
+func (a *AuthService) LookupMCPSession(id string) (MCPSession, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	s, ok := a.mcpSessions[id]
+	return s, ok
+}
+
+// --- OAuth 2.1 Endpoints ---
+
+// ProtectedResourceMetadata returns RFC 9728 OAuth protected resource metadata.
+func (a *AuthService) ProtectedResourceMetadata(r *http.Request) map[string]any {
+	origin := a.PublicOrigin(r)
+	s := a.config.State()
+	return map[string]any{
+		"resource":                 origin + s.McpPath,
+		"authorization_servers":    []string{origin},
+		"bearer_methods_supported": []string{"header"},
+	}
+}
+
+// OAuthMetadata returns RFC 8414 OAuth Authorization Server metadata.
+func (a *AuthService) OAuthMetadata(r *http.Request) map[string]any {
+	origin := a.PublicOrigin(r)
+	return map[string]any{
+		"issuer":                                origin,
+		"authorization_endpoint":                origin + "/oauth/authorize",
+		"token_endpoint":                        origin + "/oauth/token",
+		"registration_endpoint":                 origin + "/oauth/register",
+		"response_types_supported":              []string{"code"},
+		"grant_types_supported":                 []string{"authorization_code"},
+		"token_endpoint_auth_methods_supported": []string{"none"},
+		"code_challenge_methods_supported":      []string{"S256"},
+	}
+}
+
+// HandleRegister implements OAuth 2.0 Dynamic Client Registration (RFC 7591).
+func (a *AuthService) HandleRegister(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	if err != nil {
+		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"}, nil)
+		return
+	}
+	var payload struct {
+		ClientName   string   `json:"client_name"`
+		RedirectURIs []string `json:"redirect_uris"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || len(payload.RedirectURIs) == 0 {
+		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client_metadata"}, nil)
+		return
+	}
+	cid := "lmcp_cli_" + randomHex(12)
+	client := oauthClient{
+		ClientID:     cid,
+		ClientName:   payload.ClientName,
+		RedirectURIs: payload.RedirectURIs,
+		CreatedAt:    time.Now().UTC(),
+	}
+	a.mu.Lock()
+	a.clients[cid] = client
+	a.mu.Unlock()
+
+	SendJSON(w, http.StatusCreated, map[string]any{
+		"client_id":                cid,
+		"client_name":              client.ClientName,
+		"redirect_uris":            client.RedirectURIs,
+		"token_endpoint_auth_method": "none",
+		"grant_types":              []string{"authorization_code"},
+		"response_types":           []string{"code"},
+	}, CORSHeaders())
+}
+
+// HandleAuthorize implements GET/POST /oauth/authorize.
+func (a *AuthService) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	clientID := q.Get("client_id")
+	redirectURI := q.Get("redirect_uri")
+	state := q.Get("state")
+	codeChallenge := q.Get("code_challenge")
+	codeChallengeMethod := q.Get("code_challenge_method")
+
+	if r.Method == http.MethodPost {
+		_ = r.ParseForm()
+		if v := r.FormValue("client_id"); v != "" {
+			clientID = v
+		}
+		if v := r.FormValue("redirect_uri"); v != "" {
+			redirectURI = v
+		}
+		if v := r.FormValue("state"); v != "" {
+			state = v
+		}
+		if v := r.FormValue("code_challenge"); v != "" {
+			codeChallenge = v
+		}
+		if v := r.FormValue("code_challenge_method"); v != "" {
+			codeChallengeMethod = v
+		}
+		secret := r.FormValue("secret_key")
+		pin := r.FormValue("control_pin")
+		ip := a.ClientIP(r)
+		if ok, retry := a.CheckLoginRateLimit(ip); !ok {
+			SendJSON(w, http.StatusTooManyRequests, map[string]any{"error": fmt.Sprintf("Too many attempts, retry in %ds", retry)}, nil)
+			return
+		}
+		if !a.ValidateSecretKeyString(secret) {
+			a.RecordLoginResult(ip, false)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(RenderOAuthAuthorizePage(a.config.State().ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, "Invalid secret key")))
+			return
+		}
+		if a.config.State().RequireOAuthApprovalPin && a.config.HasConfiguredControlPin() && !constantTimeEquals(pin, a.config.State().ControlPin) {
+			a.RecordLoginResult(ip, false)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(RenderOAuthAuthorizePage(a.config.State().ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, "Invalid control PIN")))
+			return
+		}
+		a.RecordLoginResult(ip, true)
+
+		code := randomBase64URL(24)
+		a.mu.Lock()
+		a.codes[code] = oauthCode{
+			Code:                code,
+			ClientID:            clientID,
+			RedirectURI:         redirectURI,
+			CodeChallenge:       codeChallenge,
+			CodeChallengeMethod: codeChallengeMethod,
+			ExpiresAt:           time.Now().Add(5 * time.Minute),
+		}
+		a.mu.Unlock()
+
+		redir, err := url.Parse(redirectURI)
+		if err != nil {
+			SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_redirect_uri"}, nil)
+			return
+		}
+		rq := redir.Query()
+		rq.Set("code", code)
+		if state != "" {
+			rq.Set("state", state)
+		}
+		redir.RawQuery = rq.Encode()
+		http.Redirect(w, r, redir.String(), http.StatusFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(RenderOAuthAuthorizePage(a.config.State().ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, "")))
+}
+
+// HandleToken implements POST /oauth/token (authorization_code + PKCE S256).
+func (a *AuthService) HandleToken(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	grantType := r.FormValue("grant_type")
+	code := r.FormValue("code")
+	verifier := r.FormValue("code_verifier")
+	redirectURI := r.FormValue("redirect_uri")
+
+	if grantType == "" && strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		var j map[string]string
+		if json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&j) == nil {
+			grantType = j["grant_type"]
+			code = j["code"]
+			verifier = j["code_verifier"]
+			redirectURI = j["redirect_uri"]
+		}
+	}
+
+	if grantType != "authorization_code" || code == "" {
+		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"}, CORSHeaders())
+		return
+	}
+
+	a.mu.Lock()
+	entry, ok := a.codes[code]
+	delete(a.codes, code)
+	a.mu.Unlock()
+
+	if !ok || time.Now().After(entry.ExpiresAt) {
+		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"}, CORSHeaders())
+		return
+	}
+	if entry.RedirectURI != "" && redirectURI != "" && entry.RedirectURI != redirectURI {
+		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"}, CORSHeaders())
+		return
+	}
+	if entry.CodeChallenge != "" {
+		sum := sha256.Sum256([]byte(verifier))
+		computed := base64.RawURLEncoding.EncodeToString(sum[:])
+		if !constantTimeEquals(computed, entry.CodeChallenge) {
+			SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"}, CORSHeaders())
+			return
+		}
+	}
+
+	ttl := time.Duration(a.config.State().OAuthTokenTTLSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = 30 * 24 * time.Hour
+	}
+	accessToken := "lmcp_tok_" + randomBase64URL(32)
+	a.mu.Lock()
+	a.tokens[accessToken] = oauthToken{
+		AccessToken: accessToken,
+		ClientID:    entry.ClientID,
+		ExpiresAt:   time.Now().Add(ttl),
+	}
+	a.mu.Unlock()
+
+	SendJSON(w, http.StatusOK, map[string]any{
+		"access_token": accessToken,
+		"token_type":   "Bearer",
+		"expires_in":   int(ttl.Seconds()),
+	}, CORSHeaders())
+}

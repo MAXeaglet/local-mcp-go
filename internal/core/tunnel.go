@@ -1,0 +1,822 @@
+package core
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+// TunnelOptions holds configuration for launching or switching a tunnel.
+type TunnelOptions struct {
+	Mode       string `json:"mode"`
+	CFToken    string `json:"cfToken,omitempty"`
+	CFHostname string `json:"cfHostname,omitempty"`
+	FRPServer  string `json:"frpServer,omitempty"`
+	FRPPort    int    `json:"frpPort,omitempty"`
+	FRPToken   string `json:"frpToken,omitempty"`
+	FRPDomain  string `json:"frpDomain,omitempty"`
+	TSAuthKey  string `json:"tsAuthKey,omitempty"`
+	TSHostname string `json:"tsHostname,omitempty"`
+}
+
+// TunnelProviderInfo describes a supported tunnel provider and local binary availability.
+type TunnelProviderInfo struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Binary        string `json:"binary,omitempty"`
+	Available     bool   `json:"available"`
+	AutoDownload  bool   `json:"autoDownload"`
+	InstalledPath string `json:"installedPath,omitempty"`
+	NeedsInput    bool   `json:"needsInput"`
+}
+
+// TunnelSnapshot represents the live state of the tunnel manager for UI/CLI inspection.
+type TunnelSnapshot struct {
+	Status           string               `json:"status"` // "local", "connecting", "connected", "error"
+	Mode             string               `json:"mode"`
+	ResolvedProvider string               `json:"resolvedProvider,omitempty"`
+	PublicURL        string               `json:"publicUrl,omitempty"`
+	PublicMcpURL     string               `json:"publicMcpUrl,omitempty"`
+	LastError        string               `json:"lastError,omitempty"`
+	StartedAt        string               `json:"startedAt,omitempty"`
+	CFHostname       string               `json:"cfHostname,omitempty"`
+	FRPServer        string               `json:"frpServer,omitempty"`
+	FRPPort          int                  `json:"frpPort,omitempty"`
+	FRPDomain        string               `json:"frpDomain,omitempty"`
+	TSHostname       string               `json:"tsHostname,omitempty"`
+	HasCFToken       bool                 `json:"hasCfToken"`
+	HasFRPToken      bool                 `json:"hasFrpToken"`
+	HasTSAuthKey     bool                 `json:"hasTsAuthKey"`
+	Providers        []TunnelProviderInfo `json:"providers"`
+}
+
+// TunnelManager manages the lifecycle of a live public tunnel process and syncs RuntimeConfig.
+type TunnelManager struct {
+	config *RuntimeConfig
+
+	mu               sync.Mutex
+	cmd              *exec.Cmd
+	cancel           context.CancelFunc
+	status           string
+	mode             string
+	resolvedProvider string
+	publicURL        string
+	lastError        string
+	startedAt        time.Time
+	opts             TunnelOptions
+}
+
+var tunnelHTTPSURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+(?:\.[a-zA-Z]{2,})+(?:/[^\s"'<>]*)?`)
+
+// NewTunnelManager constructs a TunnelManager bound to cfg.
+func NewTunnelManager(cfg *RuntimeConfig) *TunnelManager {
+	st := cfg.State()
+	mode := st.TunnelMode
+	if mode == "" || st.ConnectionMode == "local" {
+		mode = "local"
+	}
+	status := "local"
+	pubBase := ""
+	if st.PublicMcpURL != "" {
+		status = "connected"
+		pubBase = strings.TrimSuffix(st.PublicMcpURL, st.McpPath)
+	}
+	return &TunnelManager{
+		config:    cfg,
+		status:    status,
+		mode:      mode,
+		publicURL: pubBase,
+		opts: TunnelOptions{
+			Mode:       mode,
+			CFToken:    os.Getenv("CF_TUNNEL_TOKEN"),
+			CFHostname: os.Getenv("CF_TUNNEL_HOSTNAME"),
+			FRPServer:  os.Getenv("FRP_SERVER_ADDR"),
+			FRPPort:    7000,
+			FRPToken:   os.Getenv("FRP_AUTH_TOKEN"),
+			FRPDomain:  os.Getenv("FRP_CUSTOM_DOMAIN"),
+			TSAuthKey:  os.Getenv("TS_AUTHKEY"),
+			TSHostname: os.Getenv("TS_HOSTNAME"),
+		},
+	}
+}
+
+func exeExt() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+func managedBinDirs(artifactDir string) []string {
+	dirs := make([]string, 0, 6)
+	if artifactDir != "" {
+		dirs = append(dirs, filepath.Join(artifactDir, "bin"))
+	}
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		dirs = append(dirs,
+			filepath.Join(appData, "local-mcp", ".mcp-artifacts", "bin"),
+			filepath.Join(appData, "local-mcp", "bin"),
+		)
+	}
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		dirs = append(dirs, filepath.Join(localApp, "local-mcp", "bin"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local-mcp", "bin"),
+			filepath.Join(home, ".local-mcp", ".mcp-artifacts", "bin"),
+		)
+	}
+	return dirs
+}
+
+// ResolveTunnelBinary locates a tunnel client binary across managed artifact/upstream dirs,
+// standard OS install paths, and PATH.
+func ResolveTunnelBinary(artifactDir, name string) string {
+	fileName := name + exeExt()
+	candidates := make([]string, 0, 12)
+	for _, d := range managedBinDirs(artifactDir) {
+		candidates = append(candidates, filepath.Join(d, fileName))
+	}
+	switch name {
+	case "ssh":
+		if runtime.GOOS == "windows" {
+			candidates = append(candidates, `C:\Windows\System32\OpenSSH\ssh.exe`)
+		} else {
+			candidates = append(candidates, "/usr/bin/ssh", "/usr/local/bin/ssh")
+		}
+	case "cloudflared":
+		if runtime.GOOS == "windows" {
+			candidates = append(candidates,
+				`C:\Program Files (x86)\cloudflared\cloudflared.exe`,
+				`C:\Program Files\cloudflared\cloudflared.exe`,
+			)
+		} else {
+			candidates = append(candidates, "/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared", "/usr/bin/cloudflared")
+		}
+	case "frpc":
+		if runtime.GOOS != "windows" {
+			candidates = append(candidates, "/opt/homebrew/bin/frpc", "/usr/local/bin/frpc", "/usr/bin/frpc")
+		}
+	case "tailscale":
+		if runtime.GOOS == "windows" {
+			candidates = append(candidates, `C:\Program Files\Tailscale\tailscale.exe`)
+		} else if runtime.GOOS == "darwin" {
+			candidates = append(candidates, "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale")
+		} else {
+			candidates = append(candidates, "/usr/bin/tailscale", "/usr/local/bin/tailscale")
+		}
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	return ""
+}
+
+func downloadToFile(ctx context.Context, rawURL, destPath string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
+	client := &http.Client{Timeout: 90 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d downloading %s", resp.StatusCode, rawURL)
+	}
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	tmp := destPath + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 128*1024*1024))
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return closeErr
+	}
+	if n < 1024 {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("downloaded file too small (%d bytes)", n)
+	}
+	return os.Rename(tmp, destPath)
+}
+
+func targetBinPath(artifactDir, name string) string {
+	base := artifactDir
+	if base == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			base = filepath.Join(home, ".local-mcp")
+		}
+	}
+	return filepath.Join(base, "bin", name+exeExt())
+}
+
+// EnsureCloudflared finds or automatically downloads cloudflared into artifactDir/bin.
+func EnsureCloudflared(ctx context.Context, artifactDir string) (string, error) {
+	if p := ResolveTunnelBinary(artifactDir, "cloudflared"); p != "" {
+		return p, nil
+	}
+	arch := runtime.GOARCH
+	if arch != "amd64" && arch != "arm64" {
+		return "", fmt.Errorf("不支持的架构: %s", arch)
+	}
+	dest := targetBinPath(artifactDir, "cloudflared")
+	switch runtime.GOOS {
+	case "windows":
+		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-%s.exe", arch)
+		if err := downloadToFile(ctx, u, dest); err != nil {
+			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
+		}
+		return dest, nil
+	case "linux":
+		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-%s", arch)
+		if err := downloadToFile(ctx, u, dest); err != nil {
+			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
+		}
+		return dest, nil
+	case "darwin":
+		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-%s.tgz", arch)
+		if err := downloadAndExtractTarGz(ctx, u, "cloudflared", dest); err != nil {
+			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
+		}
+		return dest, nil
+	default:
+		return "", fmt.Errorf("不支持自动下载 cloudflared 的系统: %s", runtime.GOOS)
+	}
+}
+
+// EnsureFrpc finds or automatically downloads frpc into artifactDir/bin.
+func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
+	if p := ResolveTunnelBinary(artifactDir, "frpc"); p != "" {
+		return p, nil
+	}
+	arch := runtime.GOARCH
+	if arch != "amd64" && arch != "arm64" {
+		return "", fmt.Errorf("不支持的架构: %s", arch)
+	}
+	const frpVer = "0.61.1"
+	dest := targetBinPath(artifactDir, "frpc")
+	if runtime.GOOS == "windows" {
+		u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_windows_%s.zip", frpVer, frpVer, arch)
+		if err := downloadAndExtractZip(ctx, u, "frpc.exe", dest); err != nil {
+			return "", fmt.Errorf("自动下载 frpc 失败: %w", err)
+		}
+		return dest, nil
+	}
+	u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_%s_%s.tar.gz", frpVer, frpVer, runtime.GOOS, arch)
+	if err := downloadAndExtractTarGz(ctx, u, "frpc", dest); err != nil {
+		return "", fmt.Errorf("自动下载 frpc 失败: %w", err)
+	}
+	return dest, nil
+}
+
+// EnsureTailscaleOrTsfunnel returns (binaryPath, isStandaloneTsfunnel, error).
+// Prefers system tailscale if installed; otherwise finds or downloads upstream's standalone localmcp-tsfunnel.
+func EnsureTailscaleOrTsfunnel(ctx context.Context, artifactDir string) (string, bool, error) {
+	if p := ResolveTunnelBinary(artifactDir, "tailscale"); p != "" {
+		return p, false, nil
+	}
+	if p := ResolveTunnelBinary(artifactDir, "localmcp-tsfunnel"); p != "" {
+		return p, true, nil
+	}
+	a := "x64"
+	if runtime.GOARCH == "arm64" {
+		a = "arm64"
+	}
+	var asset string
+	switch runtime.GOOS {
+	case "windows":
+		asset = fmt.Sprintf("localmcp-tsfunnel-win-%s.exe", a)
+	case "darwin":
+		asset = fmt.Sprintf("localmcp-tsfunnel-mac-%s", a)
+	default:
+		asset = fmt.Sprintf("localmcp-tsfunnel-linux-%s", a)
+	}
+	u := "https://github.com/ssesweb/local-mcp/releases/latest/download/" + asset
+	dest := targetBinPath(artifactDir, "localmcp-tsfunnel")
+	if err := downloadToFile(ctx, u, dest); err != nil {
+		return "", true, fmt.Errorf("未找到 tailscale 且自动下载 tsfunnel 失败: %w", err)
+	}
+	return dest, true, nil
+}
+
+func downloadAndExtractZip(ctx context.Context, rawURL, targetBase, destPath string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
+	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024*1024))
+	if err != nil {
+		return err
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return err
+	}
+	for _, f := range zr.File {
+		if strings.EqualFold(filepath.Base(f.Name), targetBase) {
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			defer rc.Close()
+			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+				return err
+			}
+			tmp := destPath + ".tmp"
+			out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, rc)
+			_ = out.Close()
+			if copyErr != nil {
+				_ = os.Remove(tmp)
+				return copyErr
+			}
+			return os.Rename(tmp, destPath)
+		}
+	}
+	return fmt.Errorf("archive missing %s", targetBase)
+}
+
+func downloadAndExtractTarGz(ctx context.Context, rawURL, targetBase, destPath string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
+	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	gz, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(filepath.Base(hdr.Name), targetBase) {
+			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+				return err
+			}
+			tmp := destPath + ".tmp"
+			out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, tr)
+			_ = out.Close()
+			if copyErr != nil {
+				_ = os.Remove(tmp)
+				return copyErr
+			}
+			return os.Rename(tmp, destPath)
+		}
+	}
+	return fmt.Errorf("archive missing %s", targetBase)
+}
+
+func cleanTunnelEnv() []string {
+	drop := map[string]bool{
+		"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true,
+		"http_proxy": true, "https_proxy": true, "all_proxy": true,
+	}
+	out := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if idx := strings.IndexByte(kv, '='); idx > 0 {
+			if drop[kv[:idx]] {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	out = append(out, "NO_PROXY=127.0.0.1,localhost,::1")
+	return out
+}
+
+// DetectTunnelProviders returns all 8 supported providers, checking managed dirs + PATH,
+// and marking auto-downloadable providers (cloudflared, frpc, tsfunnel) as ready to use.
+func DetectTunnelProviders(artifactDir ...string) []TunnelProviderInfo {
+	art := ""
+	if len(artifactDir) > 0 {
+		art = artifactDir[0]
+	}
+	cfPath := ResolveTunnelBinary(art, "cloudflared")
+	sshPath := ResolveTunnelBinary(art, "ssh")
+	frpPath := ResolveTunnelBinary(art, "frpc")
+	tsPath := ResolveTunnelBinary(art, "tailscale")
+	if tsPath == "" {
+		tsPath = ResolveTunnelBinary(art, "localmcp-tsfunnel")
+	}
+
+	return []TunnelProviderInfo{
+		{ID: "auto", Name: "自动选择", Binary: "cloudflared / ssh", Available: true, AutoDownload: cfPath == "" && sshPath == "", NeedsInput: false},
+		{ID: "cloudflare_quick", Name: "Cloudflare Quick", Binary: "cloudflared", Available: true, AutoDownload: cfPath == "", InstalledPath: cfPath, NeedsInput: false},
+		{ID: "cloudflare_auth", Name: "Cloudflare Tunnel", Binary: "cloudflared", Available: true, AutoDownload: cfPath == "", InstalledPath: cfPath, NeedsInput: true},
+		{ID: "tunnl_gg", Name: "Tunnl.gg (SSH)", Binary: "ssh", Available: sshPath != "", InstalledPath: sshPath, NeedsInput: false},
+		{ID: "localhost_run", Name: "localhost.run (SSH)", Binary: "ssh", Available: sshPath != "", InstalledPath: sshPath, NeedsInput: false},
+		{ID: "frp_custom", Name: "自定义 FRP", Binary: "frpc", Available: true, AutoDownload: frpPath == "", InstalledPath: frpPath, NeedsInput: true},
+		{ID: "tailscale_funnel", Name: "Tailscale Funnel", Binary: "tailscale / tsfunnel", Available: true, AutoDownload: tsPath == "", InstalledPath: tsPath, NeedsInput: false},
+		{ID: "local", Name: "仅本地回环", Binary: "", Available: true, NeedsInput: false},
+	}
+}
+
+// Snapshot returns the current live tunnel status and provider availability.
+func (m *TunnelManager) Snapshot() TunnelSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.config.State()
+	started := ""
+	if !m.startedAt.IsZero() && m.status == "connected" {
+		started = m.startedAt.UTC().Format(time.RFC3339)
+	}
+	return TunnelSnapshot{
+		Status:           m.status,
+		Mode:             m.mode,
+		ResolvedProvider: m.resolvedProvider,
+		PublicURL:        m.publicURL,
+		PublicMcpURL:     st.PublicMcpURL,
+		LastError:        m.lastError,
+		StartedAt:        started,
+		CFHostname:       m.opts.CFHostname,
+		FRPServer:        m.opts.FRPServer,
+		FRPPort:          m.opts.FRPPort,
+		FRPDomain:        m.opts.FRPDomain,
+		TSHostname:       m.opts.TSHostname,
+		HasCFToken:       m.opts.CFToken != "",
+		HasFRPToken:      m.opts.FRPToken != "",
+		HasTSAuthKey:     m.opts.TSAuthKey != "",
+		Providers:        DetectTunnelProviders(st.ArtifactDir),
+	}
+}
+
+// Stop terminates any running tunnel process and switches back to local mode.
+func (m *TunnelManager) Stop() {
+	m.mu.Lock()
+	m.stopLocked()
+	m.status = "local"
+	m.mode = "local"
+	m.resolvedProvider = ""
+	m.publicURL = ""
+	m.lastError = ""
+	m.startedAt = time.Time{}
+	m.mu.Unlock()
+
+	m.config.UpdateState(func(cs *ConfigState) {
+		cs.ConnectionMode = "local"
+		cs.TunnelMode = "local"
+		cs.QuickTunnel = false
+		cs.PublicMcpURL = ""
+	})
+}
+
+func (m *TunnelManager) stopLocked() {
+	if m.cancel != nil {
+		m.cancel()
+		m.cancel = nil
+	}
+	if m.cmd != nil && m.cmd.Process != nil {
+		_ = m.cmd.Process.Kill()
+		m.cmd = nil
+	}
+}
+
+// Start stops any existing tunnel and starts the requested provider (auto-downloading client binaries if needed).
+func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (TunnelSnapshot, error) {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" || mode == "local" {
+		m.Stop()
+		return m.Snapshot(), nil
+	}
+
+	m.mu.Lock()
+	merged := m.opts
+	merged.Mode = mode
+	if strings.TrimSpace(req.CFToken) != "" {
+		merged.CFToken = strings.TrimSpace(req.CFToken)
+	}
+	if strings.TrimSpace(req.CFHostname) != "" {
+		merged.CFHostname = strings.TrimSpace(req.CFHostname)
+	}
+	if strings.TrimSpace(req.FRPServer) != "" {
+		merged.FRPServer = strings.TrimSpace(req.FRPServer)
+	}
+	if req.FRPPort > 0 {
+		merged.FRPPort = req.FRPPort
+	}
+	if strings.TrimSpace(req.FRPToken) != "" {
+		merged.FRPToken = strings.TrimSpace(req.FRPToken)
+	}
+	if strings.TrimSpace(req.FRPDomain) != "" {
+		merged.FRPDomain = strings.TrimSpace(req.FRPDomain)
+	}
+	if strings.TrimSpace(req.TSAuthKey) != "" {
+		merged.TSAuthKey = strings.TrimSpace(req.TSAuthKey)
+	}
+	if strings.TrimSpace(req.TSHostname) != "" {
+		merged.TSHostname = strings.TrimSpace(req.TSHostname)
+	}
+	m.opts = merged
+	m.stopLocked()
+	m.status = "connecting"
+	m.mode = mode
+	m.lastError = ""
+	m.publicURL = ""
+	m.mu.Unlock()
+
+	st := m.config.State()
+	resolved := mode
+	if resolved == "auto" {
+		if ResolveTunnelBinary(st.ArtifactDir, "cloudflared") != "" {
+			resolved = "cloudflare_quick"
+		} else if ResolveTunnelBinary(st.ArtifactDir, "ssh") != "" {
+			resolved = "localhost_run"
+		} else {
+			resolved = "cloudflare_quick"
+		}
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	var cmd *exec.Cmd
+	var fixedURL string
+
+	knownHostsOpt := "UserKnownHostsFile=/dev/null"
+	if runtime.GOOS == "windows" {
+		knownHostsOpt = "UserKnownHostsFile=NUL"
+	}
+
+	switch resolved {
+	case "cloudflare_quick":
+		bin, err := EnsureCloudflared(ctx, st.ArtifactDir)
+		if err != nil {
+			cancel()
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		cmd = exec.CommandContext(ctx, bin, "tunnel", "--url", fmt.Sprintf("http://127.0.0.1:%d", st.Port), "--no-autoupdate")
+		cmd.Env = cleanTunnelEnv()
+
+	case "cloudflare_auth":
+		if merged.CFToken == "" || merged.CFHostname == "" {
+			cancel()
+			err := fmt.Errorf("Cloudflare Tunnel 需要提供 Tunnel Token 和自定义域名")
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		bin, err := EnsureCloudflared(ctx, st.ArtifactDir)
+		if err != nil {
+			cancel()
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		cmd = exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "run", "--token", merged.CFToken)
+		cmd.Env = cleanTunnelEnv()
+		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.CFHostname, "https://"), "http://")
+
+	case "frp_custom":
+		if merged.FRPServer == "" || merged.FRPDomain == "" {
+			cancel()
+			err := fmt.Errorf("自定义 FRP 需要提供服务器地址和绑定域名")
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		bin, err := EnsureFrpc(ctx, st.ArtifactDir)
+		if err != nil {
+			cancel()
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		frpPort := merged.FRPPort
+		if frpPort <= 0 {
+			frpPort = 7000
+		}
+		toml := fmt.Sprintf("serverAddr = %q\nserverPort = %d\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = \"localmcp-%d\"\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n",
+			merged.FRPServer, frpPort, merged.FRPToken, st.Port, st.Port, merged.FRPDomain)
+		tomlPath := filepath.Join(st.ArtifactDir, "frpc.toml")
+		_ = os.MkdirAll(filepath.Dir(tomlPath), 0o700)
+		if err := os.WriteFile(tomlPath, []byte(toml), 0o600); err != nil {
+			cancel()
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		cmd = exec.CommandContext(ctx, bin, "-c", tomlPath)
+		cmd.Env = cleanTunnelEnv()
+		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.FRPDomain, "https://"), "http://")
+
+	case "tunnl_gg":
+		bin := ResolveTunnelBinary(st.ArtifactDir, "ssh")
+		if bin == "" {
+			cancel()
+			err := fmt.Errorf("未找到 ssh 客户端")
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		cmd = exec.CommandContext(ctx, bin, "-o", "StrictHostKeyChecking=no", "-o", knownHostsOpt, "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-R", fmt.Sprintf("80:127.0.0.1:%d", st.Port), "proxy.tunnl.gg")
+		cmd.Env = cleanTunnelEnv()
+
+	case "localhost_run":
+		bin := ResolveTunnelBinary(st.ArtifactDir, "ssh")
+		if bin == "" {
+			cancel()
+			err := fmt.Errorf("未找到 ssh 客户端")
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		cmd = exec.CommandContext(ctx, bin, "-p", "2222", "-o", "StrictHostKeyChecking=no", "-o", knownHostsOpt, "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-R", fmt.Sprintf("80:127.0.0.1:%d", st.Port), "nokey@localhost.run")
+		cmd.Env = cleanTunnelEnv()
+
+	case "tailscale_funnel":
+		bin, isStandalone, err := EnsureTailscaleOrTsfunnel(ctx, st.ArtifactDir)
+		if err != nil {
+			cancel()
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+		if isStandalone {
+			host := merged.TSHostname
+			if host == "" {
+				host = "localmcp-" + strings.ReplaceAll(strings.ToLower(st.DeviceID), "_", "-")
+			}
+			stateDir := filepath.Join(st.ArtifactDir, "tsfunnel-state")
+			_ = os.MkdirAll(stateDir, 0o700)
+			cmd = exec.CommandContext(ctx, bin, "--hostname", host, "--state-dir", stateDir, "--target", fmt.Sprintf("http://127.0.0.1:%d", st.Port), "--retry-interval", "3s")
+			env := cleanTunnelEnv()
+			if merged.TSAuthKey != "" {
+				env = append(env, "TS_AUTHKEY="+merged.TSAuthKey)
+			}
+			cmd.Env = env
+		} else {
+			cmd = exec.CommandContext(ctx, bin, "funnel", fmt.Sprintf("%d", st.Port))
+			cmd.Env = cleanTunnelEnv()
+		}
+
+	default:
+		cancel()
+		err := fmt.Errorf("不支持的隧道模式: %s", resolved)
+		m.setError(mode, resolved, err)
+		return m.Snapshot(), err
+	}
+
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		cancel()
+		m.setError(mode, resolved, err)
+		return m.Snapshot(), err
+	}
+
+	m.mu.Lock()
+	m.cmd = cmd
+	m.cancel = cancel
+	m.resolvedProvider = resolved
+	m.mu.Unlock()
+
+	urlCh := make(chan string, 1)
+	scan := func(r io.Reader) {
+		if r == nil {
+			return
+		}
+		sc := bufio.NewScanner(r)
+		for sc.Scan() {
+			line := sc.Text()
+			if match := tunnelHTTPSURLRe.FindString(line); match != "" {
+				if strings.Contains(match, "trycloudflare.com") || strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
+					u := strings.TrimRight(match, "/")
+					select {
+					case urlCh <- u:
+					default:
+					}
+					m.applyConnectedURL(mode, resolved, u)
+				}
+			}
+		}
+	}
+	go scan(stdout)
+	go scan(stderr)
+
+	go func() {
+		err := cmd.Wait()
+		m.mu.Lock()
+		if m.cmd == cmd {
+			m.cmd = nil
+			m.cancel = nil
+			if m.status != "local" {
+				m.status = "error"
+				if err != nil {
+					m.lastError = "隧道进程已退出: " + err.Error()
+				} else {
+					m.lastError = "隧道进程已意外退出"
+				}
+				m.publicURL = ""
+				m.config.UpdateState(func(cs *ConfigState) {
+					cs.PublicMcpURL = ""
+				})
+			}
+		}
+		m.mu.Unlock()
+	}()
+
+	if fixedURL != "" {
+		m.applyConnectedURL(mode, resolved, strings.TrimRight(fixedURL, "/"))
+		return m.Snapshot(), nil
+	}
+
+	select {
+	case u := <-urlCh:
+		m.applyConnectedURL(mode, resolved, u)
+		return m.Snapshot(), nil
+	case <-time.After(25 * time.Second):
+		m.mu.Lock()
+		if m.publicURL == "" {
+			m.lastError = "等待公网地址超时（25s），隧道仍在后台尝试连接"
+		}
+		m.mu.Unlock()
+		return m.Snapshot(), nil
+	case <-parent.Done():
+		m.Stop()
+		return m.Snapshot(), parent.Err()
+	}
+}
+
+func (m *TunnelManager) applyConnectedURL(mode, resolved, baseURL string) {
+	m.mu.Lock()
+	m.status = "connected"
+	m.mode = mode
+	m.resolvedProvider = resolved
+	m.publicURL = baseURL
+	m.lastError = ""
+	if m.startedAt.IsZero() {
+		m.startedAt = time.Now().UTC()
+	}
+	m.mu.Unlock()
+
+	m.config.UpdateState(func(cs *ConfigState) {
+		cs.ConnectionMode = "tunnel"
+		cs.TunnelMode = resolved
+		cs.QuickTunnel = IsQuickTunnelMode(resolved)
+		cs.PublicMcpURL = baseURL + cs.McpPath
+	})
+}
+
+func (m *TunnelManager) setError(mode, resolved string, err error) {
+	m.mu.Lock()
+	m.status = "error"
+	m.mode = mode
+	m.resolvedProvider = resolved
+	m.publicURL = ""
+	m.lastError = err.Error()
+	m.mu.Unlock()
+}

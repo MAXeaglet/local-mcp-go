@@ -1,0 +1,423 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/agents"
+	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/sessions"
+	"github.com/ssesweb/local-mcp-go/internal/tools"
+	"github.com/ssesweb/local-mcp-go/internal/ui"
+)
+
+type sseClient struct {
+	sessionID string
+	ch        chan string
+}
+
+// Server is the unified LocalMCP Go HTTP/MCP/UI/Admin/Proxy server.
+type Server struct {
+	Config   *core.RuntimeConfig
+	Audit    *core.AuditLogger
+	Auth     *core.AuthService
+	Sessions *sessions.Index
+	Hub      *agents.Hub
+	Proxy    *core.PortProxy
+	Tunnel   *core.TunnelManager
+	Registry *tools.Registry
+	UIRouter *ui.Router
+
+	httpServer *http.Server
+	sseMu      sync.Mutex
+	sseClients map[*sseClient]struct{}
+}
+
+// New constructs a fully wired LocalMCP Server from cfg.
+func New(cfg *core.RuntimeConfig) *Server {
+	s := &Server{
+		Config:     cfg,
+		Audit:      core.NewAuditLogger(cfg.State().AuditDir),
+		Auth:       core.NewAuthService(cfg),
+		Sessions:   sessions.NewIndex(cfg.State().ArtifactDir),
+		Proxy:      core.NewPortProxy(cfg),
+		Tunnel:     core.NewTunnelManager(cfg),
+		sseClients: make(map[*sseClient]struct{}),
+	}
+	s.Hub = agents.NewHub(cfg, s.Sessions)
+	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, func() {
+		s.BroadcastToolsListChanged()
+	})
+	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, func() {
+		s.BroadcastToolsListChanged()
+	})
+	return s
+}
+
+// BroadcastToolsListChanged notifies all connected MCP SSE clients that tool definitions changed.
+func (s *Server) BroadcastToolsListChanged() int {
+	payload := `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	sent := 0
+	for c := range s.sseClients {
+		select {
+		case c.ch <- payload:
+			sent++
+		default:
+		}
+	}
+	return sent
+}
+
+// Handler returns the root http.Handler for testing or serving.
+func (s *Server) Handler() http.Handler {
+	return withGzip(http.HandlerFunc(s.route))
+}
+
+// Start listens and serves HTTP on host:port until ctx is canceled.
+func (s *Server) Start(ctx context.Context) error {
+	st := s.Config.State()
+	addr := fmt.Sprintf("%s:%d", st.Host, st.Port)
+	s.httpServer = &http.Server{
+		Addr:              addr,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.httpServer.Shutdown(shutCtx)
+	case err := <-errCh:
+		return err
+	}
+}
+
+func (s *Server) route(w http.ResponseWriter, r *http.Request) {
+	s.Config.Reload(false)
+	st := s.Config.State()
+	p := r.URL.Path
+
+	// Standard security headers
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+
+	// Strict loopback enforcement in local-only mode
+	if st.ConnectionMode == "local" {
+		if !s.Auth.IsDirectLoopback(r) || !s.Auth.IsLoopbackHostHeader(r) || s.Auth.HasCrossSiteWebOrigin(r) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if strings.HasPrefix(p, "/oauth/") || (strings.HasPrefix(p, "/.well-known/") && p != core.AssetLinksPath) {
+			core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not Found"}, nil)
+			return
+		}
+	}
+
+	// Local Admin endpoints (/__local_admin/*)
+	if strings.HasPrefix(p, "/__local_admin/") {
+		s.handleLocalAdmin(w, r)
+		return
+	}
+
+	// Exposed port proxy (/p/ and /r/)
+	if strings.HasPrefix(p, "/p/") || strings.HasPrefix(p, "/r/") {
+		if s.Proxy.HandleHTTP(w, r) {
+			return
+		}
+	}
+
+	// Android App Links
+	if core.HandleAssetLinks(w, r) {
+		return
+	}
+
+	// Remote Workbench UI, /admin console, /assets/*, /api/ui/*, and root browser portal
+	if s.UIRouter.Handle(w, r) {
+		return
+	}
+
+	// CORS preflight for MCP & OAuth
+	if r.Method == http.MethodOptions && (strings.HasPrefix(p, st.McpPath) || strings.HasPrefix(p, "/oauth/") || strings.HasPrefix(p, "/.well-known/")) {
+		for k, v := range core.CORSHeaders() {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	// Health check (unauthenticated)
+	if r.Method == http.MethodGet && p == "/health" {
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":                   true,
+			"name":                 st.ServerName,
+			"deviceId":             st.DeviceID,
+			"version":              st.Version,
+			"runtime":              "go",
+			"mcpPath":              st.McpPath,
+			"quickTunnelProtected": st.QuickTunnel,
+			"oauth":                st.ConnectionMode != "local" && !st.QuickTunnel,
+		}, nil)
+		return
+	}
+
+	// Quick tunnel guard
+	if st.QuickTunnel && !s.Auth.HasValidSecretKey(r) && !s.Auth.IsTrustedDirectLoopback(r) {
+		core.SendJSON(w, http.StatusUnauthorized, map[string]any{"error": "A valid secret key is required in quick tunnel mode."}, nil)
+		return
+	}
+
+	// Root JSON status
+	if r.Method == http.MethodGet && p == "/" {
+		if s.Auth.AuthenticateRequest(r).Kind == "anonymous" {
+			core.SendJSON(w, http.StatusUnauthorized, map[string]any{"error": "Authorization required"}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"name":         st.ServerName,
+			"deviceId":     st.DeviceID,
+			"version":      st.Version,
+			"ok":           true,
+			"mcp":          st.McpPath,
+			"allowedRoots": st.AllowedRoots,
+			"capabilities": s.Config.Capabilities(),
+		}, nil)
+		return
+	}
+
+	// OAuth 2.1 Discovery & Endpoints
+	if r.Method == http.MethodGet && (p == "/.well-known/oauth-protected-resource" || p == "/.well-known/oauth-protected-resource"+st.McpPath) {
+		core.SendJSON(w, http.StatusOK, s.Auth.ProtectedResourceMetadata(r), core.CORSHeaders())
+		return
+	}
+	if r.Method == http.MethodGet && (p == "/.well-known/oauth-authorization-server" || p == "/.well-known/openid-configuration") {
+		core.SendJSON(w, http.StatusOK, s.Auth.OAuthMetadata(r), core.CORSHeaders())
+		return
+	}
+	if r.Method == http.MethodPost && p == "/oauth/register" {
+		s.Auth.HandleRegister(w, r)
+		return
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && p == "/oauth/authorize" {
+		s.Auth.HandleAuthorize(w, r)
+		return
+	}
+	if r.Method == http.MethodPost && p == "/oauth/token" {
+		s.Auth.HandleToken(w, r)
+		return
+	}
+
+	// Streamable HTTP MCP endpoint (/mcp)
+	if p == st.McpPath && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodDelete) {
+		s.handleMCP(w, r)
+		return
+	}
+
+	if core.IsBrowserHTMLRequest(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(core.RenderNotFoundPage(st.ServerName, p)))
+		return
+	}
+	core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not Found"}, nil)
+}
+
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	st := s.Config.State()
+	authCtx := s.Auth.AuthenticateRequest(r)
+	if authCtx.Kind == "anonymous" {
+		extra := core.CORSHeaders()
+		if st.ConnectionMode != "local" && !st.QuickTunnel {
+			extra["WWW-Authenticate"] = fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource%s"`, s.Auth.PublicOrigin(r), st.McpPath)
+		}
+		core.SendJSON(w, http.StatusUnauthorized, map[string]any{"error": "Authorization required (valid secret-key or OAuth Bearer token)."}, extra)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodPost:
+		ct := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
+		if ct != "application/json" {
+			core.SendJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "Expected application/json"}, core.CORSHeaders())
+			return
+		}
+		core.HandleMCPRPC(w, r, s.Registry, s.Auth, authCtx)
+
+	case http.MethodGet:
+		sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+		accept := strings.ToLower(r.Header.Get("Accept"))
+		if _, ok := s.Auth.LookupMCPSession(sid); ok && strings.Contains(accept, "text/event-stream") {
+			flusher, ok := w.(http.Flusher)
+			if !ok {
+				http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
+				return
+			}
+			for k, v := range core.CORSHeaders() {
+				w.Header().Set(k, v)
+			}
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Connection", "keep-alive")
+			w.Header().Set("Mcp-Session-Id", sid)
+			_, _ = fmt.Fprint(w, ": connected\n\n")
+			flusher.Flush()
+
+			client := &sseClient{sessionID: sid, ch: make(chan string, 16)}
+			s.sseMu.Lock()
+			s.sseClients[client] = struct{}{}
+			s.sseMu.Unlock()
+			defer func() {
+				s.sseMu.Lock()
+				delete(s.sseClients, client)
+				s.sseMu.Unlock()
+			}()
+
+			ticker := time.NewTicker(25 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case msg := <-client.ch:
+					_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg)
+					flusher.Flush()
+				case <-ticker.C:
+					_, _ = fmt.Fprint(w, ": ping\n\n")
+					flusher.Flush()
+				}
+			}
+		}
+		extra := core.CORSHeaders()
+		extra["Allow"] = "POST, DELETE, OPTIONS"
+		core.SendJSON(w, http.StatusMethodNotAllowed, map[string]any{
+			"jsonrpc": "2.0",
+			"error": map[string]any{
+				"code":    -32000,
+				"message": "Method Not Allowed: provide a valid Mcp-Session-Id with Accept: text/event-stream for SSE notifications, or use stateless POST.",
+			},
+			"id": nil,
+		}, extra)
+
+	case http.MethodDelete:
+		sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+		if sid != "" {
+			s.sseMu.Lock()
+			for c := range s.sseClients {
+				if c.sessionID == sid {
+					delete(s.sseClients, c)
+				}
+			}
+			s.sseMu.Unlock()
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true}, core.CORSHeaders())
+	}
+}
+
+func (s *Server) handleLocalAdmin(w http.ResponseWriter, r *http.Request) {
+	if !s.Auth.IsDirectLoopback(r) {
+		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not Found"}, nil)
+		return
+	}
+	if !s.Auth.HasValidSecretKey(r) {
+		s.Config.Reload(true)
+	}
+	if !s.Auth.HasValidSecretKey(r) {
+		core.SendJSON(w, http.StatusUnauthorized, map[string]any{"error": "Local admin requires a valid secret key."}, nil)
+		return
+	}
+	p := r.URL.Path
+	st := s.Config.State()
+
+	switch {
+	case r.Method == http.MethodPost && p == "/__local_admin/reload":
+		prevHash := s.Registry.ComputeToolsHash(core.AuthContext{Kind: "secret-key"})
+		reloaded := s.Config.Reload(true)
+		nextHash := s.Registry.ComputeToolsHash(core.AuthContext{Kind: "secret-key"})
+		notified := 0
+		if nextHash != prevHash || r.URL.Query().Get("notify") == "1" {
+			notified = s.BroadcastToolsListChanged()
+		}
+		st = s.Config.State()
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":                   true,
+			"reloaded":             reloaded,
+			"notifiedToolsChanged": notified,
+			"name":                 st.ServerName,
+			"port":                 st.Port,
+			"allowedRoots":         st.AllowedRoots,
+			"publicMcpUrl":         st.PublicMcpURL,
+			"quickTunnel":          st.QuickTunnel,
+			"capabilities":         s.Config.Capabilities(),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/__local_admin/notify-tools-changed":
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "notifiedToolsChanged": s.BroadcastToolsListChanged()}, nil)
+
+	case r.Method == http.MethodGet && p == "/__local_admin/state":
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"pid":           os.Getpid(),
+			"name":          st.ServerName,
+			"deviceId":      st.DeviceID,
+			"version":       st.Version,
+			"port":          st.Port,
+			"host":          st.Host,
+			"mcpPath":       st.McpPath,
+			"startedAt":     st.StartedAt.Format(time.RFC3339),
+			"uptimeSeconds": int(time.Since(st.StartedAt).Seconds()),
+			"allowedRoots":  st.AllowedRoots,
+			"publicMcpUrl":  st.PublicMcpURL,
+			"quickTunnel":   st.QuickTunnel,
+			"capabilities":  s.Config.Capabilities(),
+			"recentEvents":  s.Audit.Recent(100),
+		}, nil)
+
+	case r.Method == http.MethodGet && p == "/__local_admin/quota":
+		ov := s.Hub.QuotaOverview()
+		ov["ok"] = true
+		core.SendJSON(w, http.StatusOK, ov, nil)
+
+	case r.Method == http.MethodGet && p == "/__local_admin/events":
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		initMsg, _ := json.Marshal(map[string]any{"type": "connected", "time": time.Now().UTC().Format(time.RFC3339)})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", initMsg)
+		flusher.Flush()
+		ch := s.Audit.Subscribe()
+		defer s.Audit.Unsubscribe(ch)
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case line := <-ch:
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", line)
+				flusher.Flush()
+			}
+		}
+
+	default:
+		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not Found"}, nil)
+	}
+}

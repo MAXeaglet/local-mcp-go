@@ -1,0 +1,509 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/agents"
+	"github.com/ssesweb/local-mcp-go/internal/core"
+)
+
+func truncateOutput(s string, maxChars int) map[string]any {
+	if maxChars <= 0 {
+		maxChars = 20000
+	}
+	origLen := len(s)
+	truncated := origLen > maxChars
+	if truncated {
+		s = s[:maxChars]
+	}
+	return map[string]any{
+		"text":           s,
+		"truncated":      truncated,
+		"originalLength": origLen,
+	}
+}
+
+func runExec(ctx context.Context, exe string, argv []string, cwd string) (stdout, stderr string, exitCode int, timedOut bool) {
+	cmd := exec.CommandContext(ctx, exe, argv...)
+	cmd.Dir = cwd
+	cmd.Env = core.ChildEnvironment()
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		timedOut = true
+		exitCode = 124
+	} else if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			exitCode = ee.ExitCode()
+		} else {
+			exitCode = 1
+			if errBuf.Len() == 0 {
+				errBuf.WriteString(err.Error())
+			}
+		}
+	}
+	return outBuf.String(), errBuf.String(), exitCode, timedOut
+}
+
+func buildSystemTools(
+	cfg *core.RuntimeConfig,
+	auth *core.AuthService,
+	audit *core.AuditLogger,
+	hub *agents.Hub,
+	proxy *core.PortProxy,
+	onToolsChanged func(),
+) []ToolDef {
+	return []ToolDef{
+		{
+			Name:        "computer_status",
+			Description: "Return host status, allowed roots, capabilities, GUIDE rules, and skills.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"includeSkillDetails": map[string]any{"type": "boolean"},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				s := cfg.State()
+				host, _ := os.Hostname()
+				guidePath, guideText := core.DiscoverGuideFile(s)
+				primaryDir, skills := core.DiscoverSkills(s)
+				var skillOut any
+				if boolArg(args, "includeSkillDetails", false) {
+					skillOut = skills
+				} else {
+					names := make([]string, 0, len(skills))
+					for _, sk := range skills {
+						if !sk.Disabled {
+							names = append(names, sk.Name)
+						}
+					}
+					skillOut = names
+				}
+				return core.JSONResult(map[string]any{
+					"ok":              true,
+					"serverName":      s.ServerName,
+					"hostname":        host,
+					"deviceId":        s.DeviceID,
+					"version":         s.Version,
+					"platform":        s.Platform,
+					"arch":            runtime.GOARCH,
+					"goVersion":       runtime.Version(),
+					"uptimeSeconds":   int(time.Since(s.StartedAt).Seconds()),
+					"allowedRoots":    s.AllowedRoots,
+					"capabilities":    cfg.Capabilities(),
+					"defaultShell":    core.ResolveShell("auto", s.DefaultShell),
+					"guideFilePath":   guidePath,
+					"guideRules":      guideText,
+					"primarySkillDir": primaryDir,
+					"skills":          skillOut,
+					"workbenchUrl":    hub.WorkbenchURL(),
+				})
+			},
+		},
+		{
+			Name:        "localmcp_info",
+			Description: "Inspect version, public domain/workbench URL, author info, call stats, issue report, or updates/reload.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{"type": "string", "enum": []string{"info", "status", "stats", "report_issue", "check", "apply", "reload", "configure"}},
+					"force":  map[string]any{"type": "boolean"},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				action := strArg(args, "action")
+				if action == "" {
+					action = "info"
+				}
+				s := cfg.State()
+				switch action {
+				case "stats":
+					return core.JSONResult(map[string]any{"ok": true, "stats": audit.Stats(), "recent": audit.Recent(30)})
+				case "check":
+					return core.JSONResult(core.CheckLatestRelease())
+				case "reload":
+					reloaded := cfg.Reload(true)
+					if onToolsChanged != nil {
+						onToolsChanged()
+					}
+					return core.JSONResult(map[string]any{"ok": true, "reloaded": reloaded, "version": s.Version})
+				case "report_issue":
+					return core.JSONResult(map[string]any{
+						"ok":        true,
+						"issuesUrl": "https://github.com/ssesweb/local-mcp/issues/new",
+						"version":   s.Version,
+						"platform":  s.Platform,
+					})
+				default:
+					return core.JSONResult(map[string]any{
+						"ok":           true,
+						"name":         s.ServerName,
+						"version":      s.Version,
+						"runtime":      "go",
+						"deviceId":     s.DeviceID,
+						"publicMcpUrl": s.PublicMcpURL,
+						"workbenchUrl": hub.WorkbenchURL(),
+						"homepage":     "https://localmcp.net",
+						"repository":   "https://github.com/ssesweb/local-mcp",
+						"author":       "Tong Li (QuietPhoenix)",
+						"stats":        audit.Stats(),
+					})
+				}
+			},
+		},
+		{
+			Name:        "code_diagnostics",
+			Description: "Run tsc, ESLint, ruff, and go vet diagnostics.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path":      map[string]any{"type": "string"},
+					"timeoutMs": map[string]any{"type": "integer", "minimum": 1000, "maximum": 120000},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				cwd, err := cfg.ResolveAllowedPath(strArg(args, "path"), true, "read")
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				timeout := time.Duration(intArg(args, "timeoutMs", 30000)) * time.Millisecond
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+
+				results := map[string]any{}
+				if _, err := os.Stat(filepath.Join(cwd, "go.mod")); err == nil {
+					if bin, err := exec.LookPath("go"); err == nil {
+						out, errOut, code, _ := runExec(ctx, bin, []string{"vet", "./..."}, cwd)
+						results["go_vet"] = map[string]any{"exitCode": code, "output": strings.TrimSpace(out + "\n" + errOut)}
+					}
+				}
+				if _, err := os.Stat(filepath.Join(cwd, "tsconfig.json")); err == nil {
+					if bin, err := exec.LookPath("npx"); err == nil {
+						out, errOut, code, _ := runExec(ctx, bin, []string{"--no-install", "tsc", "--noEmit"}, cwd)
+						results["tsc"] = map[string]any{"exitCode": code, "output": strings.TrimSpace(out + "\n" + errOut)}
+					}
+				}
+				if bin, err := exec.LookPath("ruff"); err == nil {
+					out, errOut, code, _ := runExec(ctx, bin, []string{"check", "."}, cwd)
+					results["ruff"] = map[string]any{"exitCode": code, "output": strings.TrimSpace(out + "\n" + errOut)}
+				}
+				return core.JSONResult(map[string]any{"ok": true, "cwd": cwd, "diagnostics": results})
+			},
+		},
+		{
+			Name:        "run_shell",
+			Description: "Run shell script.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"command"},
+				"properties": map[string]any{
+					"command":     map[string]any{"type": "string", "minLength": 1},
+					"cwd":         map[string]any{"type": "string"},
+					"workdir":     map[string]any{"type": "string"},
+					"shell":       map[string]any{"type": "string", "enum": []string{"auto", "pwsh", "powershell", "cmd", "gitbash", "bash", "zsh", "sh"}},
+					"timeoutMs":   map[string]any{"type": "integer", "minimum": 1000, "maximum": 120000},
+					"control_pin": map[string]any{"type": "string"},
+				},
+			},
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				s := cfg.State()
+				if !s.AllowShell {
+					return core.ErrorResult(fmt.Errorf("shell execution is disabled (ALLOW_SHELL=0)"))
+				}
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
+				cwdArg := strArg(args, "cwd")
+				if cwdArg == "" {
+					cwdArg = strArg(args, "workdir")
+				}
+				cwd, err := cfg.ResolveAllowedPath(cwdArg, true, "read")
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				choice := core.ResolveShell(strArg(args, "shell"), s.DefaultShell)
+				exe, argv := core.BuildShellCommand(choice, strArg(args, "command"))
+				timeout := time.Duration(intArg(args, "timeoutMs", s.CommandTimeoutMs)) * time.Millisecond
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				stdout, stderr, code, timedOut := runExec(ctx, exe, argv, cwd)
+				return core.JSONResult(map[string]any{
+					"shell":    choice.Name,
+					"cwd":      cwd,
+					"exitCode": code,
+					"timedOut": timedOut,
+					"stdout":   truncateOutput(stdout, s.MaxCommandOutputChars),
+					"stderr":   truncateOutput(stderr, s.MaxCommandOutputChars),
+				})
+			},
+		},
+		{
+			Name:        "run_command",
+			Description: "Run argv without shell.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"command"},
+				"properties": map[string]any{
+					"command":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
+					"cwd":         map[string]any{"type": "string"},
+					"timeoutMs":   map[string]any{"type": "integer", "minimum": 1000, "maximum": 120000},
+					"control_pin": map[string]any{"type": "string"},
+				},
+			},
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				s := cfg.State()
+				if !s.AllowShell {
+					return core.ErrorResult(fmt.Errorf("shell execution is disabled (ALLOW_SHELL=0)"))
+				}
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
+				cmdSlice := strSliceArg(args, "command")
+				if len(cmdSlice) == 0 {
+					return core.ErrorResult(fmt.Errorf("command array is required"))
+				}
+				base := filepath.Base(cmdSlice[0])
+				if runtime.GOOS == "windows" {
+					base = strings.ToLower(base)
+				}
+				if !s.AllowUnsafeShell {
+					if _, ok := s.SafeExecutables[base]; !ok {
+						return core.ErrorResult(fmt.Errorf("executable %q not in SAFE_EXECUTABLES (enable ALLOW_UNSAFE_SHELL=1 to override)", cmdSlice[0]))
+					}
+				}
+				cwd, err := cfg.ResolveAllowedPath(strArg(args, "cwd"), true, "read")
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				timeout := time.Duration(intArg(args, "timeoutMs", s.CommandTimeoutMs)) * time.Millisecond
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				stdout, stderr, code, timedOut := runExec(ctx, cmdSlice[0], cmdSlice[1:], cwd)
+				return core.JSONResult(map[string]any{
+					"cwd":      cwd,
+					"exitCode": code,
+					"timedOut": timedOut,
+					"stdout":   truncateOutput(stdout, s.MaxCommandOutputChars),
+					"stderr":   truncateOutput(stderr, s.MaxCommandOutputChars),
+				})
+			},
+		},
+		{
+			Name:        "run_powershell",
+			Description: "Run UTF-8 PowerShell script on Windows in allowed roots.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"script"},
+				"properties": map[string]any{
+					"script":      map[string]any{"type": "string", "minLength": 1},
+					"cwd":         map[string]any{"type": "string"},
+					"timeoutMs":   map[string]any{"type": "integer", "minimum": 1000, "maximum": 120000},
+					"control_pin": map[string]any{"type": "string"},
+				},
+			},
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				s := cfg.State()
+				if !s.AllowShell {
+					return core.ErrorResult(fmt.Errorf("shell execution is disabled (ALLOW_SHELL=0)"))
+				}
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
+				cwd, err := cfg.ResolveAllowedPath(strArg(args, "cwd"), true, "read")
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				choice := core.ResolveShell("pwsh", s.DefaultShell)
+				exe, argv := core.BuildShellCommand(choice, strArg(args, "script"))
+				timeout := time.Duration(intArg(args, "timeoutMs", s.CommandTimeoutMs)) * time.Millisecond
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				stdout, stderr, code, timedOut := runExec(ctx, exe, argv, cwd)
+				return core.JSONResult(map[string]any{
+					"shell":    choice.Name,
+					"cwd":      cwd,
+					"exitCode": code,
+					"timedOut": timedOut,
+					"stdout":   truncateOutput(stdout, s.MaxCommandOutputChars),
+					"stderr":   truncateOutput(stderr, s.MaxCommandOutputChars),
+				})
+			},
+		},
+		{
+			Name:        "run_applescript",
+			Description: "Run native macOS AppleScript via osascript.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"script"},
+				"properties": map[string]any{
+					"script":      map[string]any{"type": "string", "minLength": 1},
+					"timeoutMs":   map[string]any{"type": "integer", "minimum": 1000, "maximum": 120000},
+					"control_pin": map[string]any{"type": "string"},
+				},
+			},
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				if runtime.GOOS != "darwin" {
+					return core.ErrorResult(fmt.Errorf("run_applescript is only supported on macOS"))
+				}
+				if !cfg.State().AllowAppleScript {
+					return core.ErrorResult(fmt.Errorf("AppleScript is disabled (ALLOW_APPLESCRIPT=0)"))
+				}
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
+				timeout := time.Duration(intArg(args, "timeoutMs", 15000)) * time.Millisecond
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				stdout, stderr, code, timedOut := runExec(ctx, "osascript", []string{"-e", strArg(args, "script")}, cfg.State().Cwd)
+				return core.JSONResult(map[string]any{
+					"exitCode": code,
+					"timedOut": timedOut,
+					"stdout":   stdout,
+					"stderr":   stderr,
+				})
+			},
+		},
+		{
+			Name:        "take_screenshot",
+			Description: "Capture screen as PNG.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+			Handler: func(_ map[string]any, _ core.AuthContext) core.ToolResult {
+				if !cfg.State().AllowScreenshot {
+					return core.ErrorResult(fmt.Errorf("screenshot is disabled (ALLOW_SCREENSHOT=0)"))
+				}
+				tmp := filepath.Join(os.TempDir(), fmt.Sprintf("localmcp-shot-%d.png", time.Now().UnixNano()))
+				defer os.Remove(tmp)
+
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				var err error
+				switch runtime.GOOS {
+				case "windows":
+					ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`, strings.ReplaceAll(tmp, "'", "''"))
+					choice := core.ResolveShell("powershell", "powershell")
+					exe, argv := core.BuildShellCommand(choice, ps)
+					_, stderr, code, _ := runExec(ctx, exe, argv, cfg.State().Cwd)
+					if code != 0 {
+						err = fmt.Errorf("screenshot failed: %s", stderr)
+					}
+				case "darwin":
+					_, stderr, code, _ := runExec(ctx, "screencapture", []string{"-x", tmp}, cfg.State().Cwd)
+					if code != 0 {
+						err = fmt.Errorf("screencapture failed: %s", stderr)
+					}
+				default:
+					_, stderr, code, _ := runExec(ctx, "scrot", []string{tmp}, cfg.State().Cwd)
+					if code != 0 {
+						err = fmt.Errorf("scrot failed: %s", stderr)
+					}
+				}
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				data, err := os.ReadFile(tmp)
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), fmt.Sprintf("Captured screenshot (%d bytes)", len(data)))
+			},
+		},
+		{
+			Name:        "open_target",
+			Description: "Open a URL, local path, or app.",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"target"},
+				"properties": map[string]any{
+					"target":      map[string]any{"type": "string", "minLength": 1},
+					"control_pin": map[string]any{"type": "string"},
+				},
+			},
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				if !cfg.State().AllowOpen {
+					return core.ErrorResult(fmt.Errorf("open_target is disabled (ALLOW_OPEN=0)"))
+				}
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
+				target := strArg(args, "target")
+				if err := OpenInOS(target); err != nil {
+					return core.ErrorResult(err)
+				}
+				return core.JSONResult(map[string]any{"ok": true, "opened": target})
+			},
+		},
+		{
+			Name:        "expose_port",
+			Description: "Expose localhost port (mode='local') or reverse relay (mode='reverse') over active tunnel (open/list/close).",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":     map[string]any{"type": "string", "enum": []string{"open", "list", "close"}},
+					"mode":       map[string]any{"type": "string", "enum": []string{"local", "reverse"}},
+					"port":       map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
+					"label":      map[string]any{"type": "string", "maxLength": 60},
+					"token":      map[string]any{"type": "string", "maxLength": 64},
+					"ttlMinutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				action := strArg(args, "action")
+				if action == "" {
+					action = "list"
+				}
+				switch action {
+				case "open":
+					exp, err := proxy.Open(strArg(args, "mode"), intArg(args, "port", 0), strArg(args, "label"), intArg(args, "ttlMinutes", 30))
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(map[string]any{"ok": true, "exposure": exp})
+				case "close":
+					closed := proxy.Close(strArg(args, "token"))
+					return core.JSONResult(map[string]any{"ok": closed, "token": strArg(args, "token")})
+				default:
+					return core.JSONResult(map[string]any{"ok": true, "exposures": proxy.List()})
+				}
+			},
+		},
+	}
+}
+
+// OpenInOS opens a URL or file path using the OS default handler.
+func OpenInOS(target string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+	case "darwin":
+		cmd = exec.Command("open", target)
+	default:
+		cmd = exec.Command("xdg-open", target)
+	}
+	return cmd.Start()
+}

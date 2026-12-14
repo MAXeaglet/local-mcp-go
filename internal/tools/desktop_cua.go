@@ -1,0 +1,346 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
+)
+
+func runWindowsPSJSON(ctx context.Context, script string) (any, error) {
+	shell := "powershell.exe"
+	if p, err := exec.LookPath("powershell.exe"); err == nil {
+		shell = p
+	}
+	cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-STA", "-Command",
+		"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "+script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	raw := strings.TrimSpace(string(out))
+	if raw == "" {
+		return map[string]any{"ok": true}, nil
+	}
+	var parsed any
+	if json.Unmarshal([]byte(raw), &parsed) == nil {
+		return parsed, nil
+	}
+	return map[string]any{"ok": true, "output": raw}, nil
+}
+
+func buildDesktopCuaTools(cfg *core.RuntimeConfig, auth *core.AuthService) []ToolDef {
+	return []ToolDef{
+		{
+			Name:        "desktop_inspect",
+			Description: "Inspect apps, windows, and accessibility UI trees in background without stealing focus.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"mode":        map[string]any{"type": "string", "enum": []string{"windows", "tree", "find"}},
+					"app":         map[string]any{"type": "string"},
+					"title":       map[string]any{"type": "string"},
+					"hwnd":        map[string]any{"type": "integer"},
+					"query":       map[string]any{"type": "string"},
+					"controlType": map[string]any{"type": "string"},
+					"maxDepth":    map[string]any{"type": "integer", "minimum": 1, "maximum": 12},
+					"maxNodes":    map[string]any{"type": "integer", "minimum": 10, "maximum": 500},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				if !cfg.State().AllowGui {
+					return core.ErrorResult(fmt.Errorf("GUI/CUA tools are disabled (ALLOW_GUI=0)"))
+				}
+				mode := strArg(args, "mode")
+				if mode == "" {
+					mode = "windows"
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+
+				if runtime.GOOS == "windows" {
+					appFilter := strings.ReplaceAll(strArg(args, "app"), "'", "''")
+					titleFilter := strings.ReplaceAll(strArg(args, "title"), "'", "''")
+					queryFilter := strings.ReplaceAll(strArg(args, "query"), "'", "''")
+					ctrlFilter := strings.ReplaceAll(strArg(args, "controlType"), "'", "''")
+					hwndArg := intArg(args, "hwnd", 0)
+					maxDepth := intArg(args, "maxDepth", 4)
+					maxNodes := intArg(args, "maxNodes", 150)
+
+					if mode == "windows" {
+						script := fmt.Sprintf(`
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+$list = @()
+foreach ($w in $wins) {
+  try {
+    $c = $w.Current
+    $proc = try { (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
+    if ('%s' -ne '' -and $proc -notlike '*%s*') { continue }
+    if ('%s' -ne '' -and $c.Name -notlike '*%s*') { continue }
+    $r = $c.BoundingRectangle
+    $list += [pscustomobject]@{
+      hwnd = [int64]$c.NativeWindowHandle
+      pid = $c.ProcessId
+      process = $proc
+      title = $c.Name
+      className = $c.ClassName
+      isEnabled = $c.IsEnabled
+      isOffscreen = $c.IsOffscreen
+      bounds = @{ x=[int]$r.X; y=[int]$r.Y; width=[int]$r.Width; height=[int]$r.Height }
+    }
+  } catch {}
+}
+@{ ok=$true; mode='windows'; count=$list.Count; windows=$list } | ConvertTo-Json -Depth 5 -Compress
+`, appFilter, appFilter, titleFilter, titleFilter)
+						res, err := runWindowsPSJSON(ctx, script)
+						if err != nil {
+							return core.ErrorResult(err)
+						}
+						return core.JSONResult(res)
+					}
+
+					// tree or find mode using UIAutomationClient
+					script := fmt.Sprintf(`
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$target = $null
+if (%d -gt 0) {
+  try { $target = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d) } catch {}
+}
+if ($null -eq $target) {
+  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($w in $wins) {
+    try {
+      $c = $w.Current
+      $proc = try { (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
+      if (('%s' -ne '' -and $proc -like '*%s*') -or ('%s' -ne '' -and $c.Name -like '*%s*')) { $target = $w; break }
+    } catch {}
+  }
+}
+if ($null -eq $target) { @{ ok=$false; error='Target window not found' } | ConvertTo-Json -Compress; exit 0 }
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$nodes = New-Object System.Collections.ArrayList
+$maxNodes = %d
+$maxDepth = %d
+$q = '%s'.ToLower()
+$ctFilter = '%s'.ToLower()
+$isFind = ('%s' -eq 'find')
+function Walk($el, $depth) {
+  if ($nodes.Count -ge $maxNodes -or $depth -gt $maxDepth) { return }
+  try {
+    $c = $el.Current
+    $ct = $c.ControlType.ProgrammaticName -replace '^ControlType\.',''
+    $val = ''
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $val = $vp.Current.Value }
+    $r = $c.BoundingRectangle
+    $match = $true
+    if ($isFind) {
+      if ($q -ne '' -and -not (($c.Name -and $c.Name.ToLower().Contains($q)) -or ($c.AutomationId -and $c.AutomationId.ToLower().Contains($q)) -or ($val -and $val.ToLower().Contains($q)))) { $match = $false }
+      if ($ctFilter -ne '' -and -not $ct.ToLower().Contains($ctFilter)) { $match = $false }
+    }
+    if ($match) {
+      [void]$nodes.Add([pscustomobject]@{
+        depth = $depth
+        name = $c.Name
+        automationId = $c.AutomationId
+        controlType = $ct
+        className = $c.ClassName
+        value = $val
+        isEnabled = $c.IsEnabled
+        isOffscreen = $c.IsOffscreen
+        bounds = @{ x=[int]$r.X; y=[int]$r.Y; width=[int]$r.Width; height=[int]$r.Height }
+      })
+    }
+    $child = $walker.GetFirstChild($el)
+    while ($null -ne $child -and $nodes.Count -lt $maxNodes) {
+      Walk $child ($depth + 1)
+      $child = $walker.GetNextSibling($child)
+    }
+  } catch {}
+}
+Walk $target 0
+@{ ok=$true; mode='%s'; window=$target.Current.Name; hwnd=[int64]$target.Current.NativeWindowHandle; count=$nodes.Count; nodes=$nodes } | ConvertTo-Json -Depth 5 -Compress
+`, hwndArg, hwndArg, appFilter, appFilter, titleFilter, titleFilter, maxNodes, maxDepth, queryFilter, ctrlFilter, mode, mode)
+					res, err := runWindowsPSJSON(ctx, script)
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
+
+				if runtime.GOOS == "darwin" {
+					res, err := darwinDesktopInspect(ctx, mode, strArg(args, "app"), strArg(args, "title"), strArg(args, "query"), intArg(args, "maxNodes", 150))
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
+				if runtime.GOOS == "linux" {
+					res, err := linuxDesktopInspect(ctx, mode, strArg(args, "app"), strArg(args, "title"), intArg(args, "hwnd", 0))
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
+				return core.ErrorResult(fmt.Errorf("desktop_inspect is not supported on %s", runtime.GOOS))
+			},
+		},
+		{
+			Name:        "desktop_act",
+			Description: "Execute background UI action on desktop app without stealing focus (inspect target first).",
+			Destructive: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"action"},
+				"properties": map[string]any{
+					"action":       map[string]any{"type": "string", "enum": []string{"invoke", "click", "set_value", "toggle", "select", "focus", "close", "minimize", "maximize", "restore"}},
+					"hwnd":         map[string]any{"type": "integer"},
+					"app":          map[string]any{"type": "string"},
+					"title":        map[string]any{"type": "string"},
+					"name":         map[string]any{"type": "string"},
+					"automationId": map[string]any{"type": "string"},
+					"controlType":  map[string]any{"type": "string"},
+					"value":        map[string]any{"type": "string"},
+					"x":            map[string]any{"type": "integer"},
+					"y":            map[string]any{"type": "integer"},
+					"control_pin":  map[string]any{"type": "string"},
+				},
+			},
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				if !cfg.State().AllowGui {
+					return core.ErrorResult(fmt.Errorf("GUI/CUA tools are disabled (ALLOW_GUI=0)"))
+				}
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
+				action := strArg(args, "action")
+				if runtime.GOOS == "darwin" {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					res, err := darwinDesktopAct(ctx, action, strArg(args, "app"), strArg(args, "title"), strArg(args, "name"), strArg(args, "value"), intArg(args, "x", -1), intArg(args, "y", -1))
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
+				if runtime.GOOS == "linux" {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					res, err := linuxDesktopAct(ctx, action, intArg(args, "hwnd", 0), strArg(args, "app"), strArg(args, "title"), strArg(args, "value"), intArg(args, "x", -1), intArg(args, "y", -1))
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
+				if runtime.GOOS != "windows" {
+					return core.ErrorResult(fmt.Errorf("desktop_act is not supported on %s", runtime.GOOS))
+				}
+
+				if action == "click" && intArg(args, "x", -1) >= 0 && intArg(args, "y", -1) >= 0 && strArg(args, "name") == "" && strArg(args, "automationId") == "" {
+					cx, cy := intArg(args, "x", 0), intArg(args, "y", 0)
+					ctxClick, cancelClick := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancelClick()
+					clickScript := fmt.Sprintf(`
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class LmcpClick { [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, int e); }'
+[LmcpClick]::SetCursorPos(%d, %d) | Out-Null
+[LmcpClick]::mouse_event(0x0002, 0, 0, 0, 0)
+[LmcpClick]::mouse_event(0x0004, 0, 0, 0, 0)
+@{ ok = $true; action = 'click'; x = %d; y = %d } | ConvertTo-Json -Compress
+`, cx, cy, cx, cy)
+					res, err := runWindowsPSJSON(ctxClick, clickScript)
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				hwndArg := intArg(args, "hwnd", 0)
+				appFilter := strings.ReplaceAll(strArg(args, "app"), "'", "''")
+				titleFilter := strings.ReplaceAll(strArg(args, "title"), "'", "''")
+				elName := strings.ReplaceAll(strArg(args, "name"), "'", "''")
+				autoID := strings.ReplaceAll(strArg(args, "automationId"), "'", "''")
+				valStr := strings.ReplaceAll(strArg(args, "value"), "'", "''")
+
+				script := fmt.Sprintf(`
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$win = $null
+if (%d -gt 0) { try { $win = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d) } catch {} }
+if ($null -eq $win) {
+  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($w in $wins) {
+    try {
+      $c = $w.Current
+      $proc = try { (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
+      if (('%s' -ne '' -and $proc -like '*%s*') -or ('%s' -ne '' -and $c.Name -like '*%s*')) { $win = $w; break }
+    } catch {}
+  }
+}
+if ($null -eq $win) { @{ ok=$false; error='Target window not found' } | ConvertTo-Json -Compress; exit 0 }
+
+$act = '%s'
+if ($act -in @('close','minimize','maximize','restore')) {
+  $wp = $null
+  if (-not $win.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$wp)) {
+    @{ ok=$false; error='WindowPattern not supported' } | ConvertTo-Json -Compress; exit 0
+  }
+  if ($act -eq 'close') { $wp.Close() }
+  elseif ($act -eq 'minimize') { $wp.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized) }
+  elseif ($act -eq 'maximize') { $wp.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized) }
+  elseif ($act -eq 'restore') { $wp.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal) }
+  @{ ok=$true; action=$act; window=$win.Current.Name } | ConvertTo-Json -Compress; exit 0
+}
+
+$el = $win
+if ('%s' -ne '' -or '%s' -ne '') {
+  $conds = @()
+  if ('%s' -ne '') { $conds += New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '%s') }
+  if ('%s' -ne '') { $conds += New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '%s') }
+  $cond = if ($conds.Count -gt 1) { New-Object System.Windows.Automation.AndCondition($conds) } else { $conds[0] }
+  $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  if ($null -eq $el) { @{ ok=$false; error='Target UI element not found' } | ConvertTo-Json -Compress; exit 0 }
+}
+
+$p = $null
+if ($act -eq 'invoke' -or $act -eq 'click') {
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); @{ ok=$true; action=$act; pattern='InvokePattern'; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); @{ ok=$true; action=$act; pattern='SelectionItemPattern'; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); @{ ok=$true; action=$act; pattern='TogglePattern'; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
+  @{ ok=$false; error='Element does not support background Invoke/Select/Toggle pattern' } | ConvertTo-Json -Compress; exit 0
+} elseif ($act -eq 'set_value') {
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $p.SetValue('%s'); @{ ok=$true; action=$act; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
+  @{ ok=$false; error='ValuePattern not supported on element' } | ConvertTo-Json -Compress; exit 0
+} elseif ($act -eq 'toggle') {
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); @{ ok=$true; action=$act; state=$p.Current.ToggleState.ToString() } | ConvertTo-Json -Compress; exit 0 }
+  @{ ok=$false; error='TogglePattern not supported on element' } | ConvertTo-Json -Compress; exit 0
+} elseif ($act -eq 'select') {
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); @{ ok=$true; action=$act; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
+  @{ ok=$false; error='SelectionItemPattern not supported on element' } | ConvertTo-Json -Compress; exit 0
+} elseif ($act -eq 'focus') {
+  $el.SetFocus()
+  @{ ok=$true; action='focus'; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0
+}
+@{ ok=$false; error='Unsupported action' } | ConvertTo-Json -Compress
+`, hwndArg, hwndArg, appFilter, appFilter, titleFilter, titleFilter, action,
+					autoID, elName, autoID, autoID, elName, elName, valStr)
+
+				res, err := runWindowsPSJSON(ctx, script)
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+				return core.JSONResult(res)
+			},
+		},
+	}
+}

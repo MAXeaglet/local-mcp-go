@@ -15,8 +15,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
 func main() {
@@ -24,10 +22,11 @@ func main() {
 	iconBytes, _ := os.ReadFile(filepath.Join("internal", "ui", "public", "favicon.png"))
 
 	for _, arch := range []string{"arm64", "amd64"} {
+		_ = os.Remove(filepath.Join(distDir, fmt.Sprintf("LocalMCP-darwin-%s.app.zip", arch)))
 		binPath := filepath.Join(distDir, "localmcp-darwin-"+arch)
 		if _, err := os.Stat(binPath); err == nil {
-			outZip := filepath.Join(distDir, fmt.Sprintf("LocalMCP-darwin-%s.app.zip", arch))
-			if err := buildMacAppZip(outZip, binPath, iconBytes); err != nil {
+			outZip := filepath.Join(distDir, fmt.Sprintf("LocalMCP-darwin-%s.zip", arch))
+			if err := buildMacCommandZip(outZip, binPath, arch); err != nil {
 				fatalf("build %s: %v", outZip, err)
 			}
 			fmt.Println("Packaged", outZip)
@@ -51,7 +50,7 @@ func main() {
 	fmt.Println("Updated", filepath.Join(distDir, "checksums.txt"))
 }
 
-func buildMacAppZip(outPath, binPath string, iconBytes []byte) error {
+func buildMacCommandZip(outPath, binPath, arch string) error {
 	binBytes, err := os.ReadFile(binPath)
 	if err != nil {
 		return err
@@ -80,72 +79,28 @@ func buildMacAppZip(outPath, binPath string, iconBytes []byte) error {
 		return err
 	}
 
-	infoPlist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key>
-  <string>LocalMCP</string>
-  <key>CFBundleDisplayName</key>
-  <string>LocalMCP</string>
-  <key>CFBundleIdentifier</key>
-  <string>net.localmcp.go</string>
-  <key>CFBundleVersion</key>
-  <string>%s</string>
-  <key>CFBundleShortVersionString</key>
-  <string>%s</string>
-  <key>CFBundleExecutable</key>
-  <string>localmcp</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-`, core.Version, core.Version)
-
-	installCmd := `#!/usr/bin/env bash
+	launchCmd := `#!/usr/bin/env bash
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_SRC="${DIR}/LocalMCP.app"
-APP_DST="/Applications/LocalMCP.app"
+BIN="${DIR}/localmcp"
 
-if [ ! -d "${APP_SRC}" ]; then
-  echo "LocalMCP.app not found next to this script."
+if [ ! -f "${BIN}" ]; then
+  echo "Error: localmcp binary not found in ${DIR}"
+  read -r -p "Press Enter to exit..."
   exit 1
 fi
 
-echo "Installing LocalMCP.app to /Applications..."
-rm -rf "${APP_DST}" 2>/dev/null || sudo rm -rf "${APP_DST}"
-cp -R "${APP_SRC}" "${APP_DST}" 2>/dev/null || sudo cp -R "${APP_SRC}" "${APP_DST}"
-chmod +x "${APP_DST}/Contents/MacOS/localmcp"
-xattr -dr com.apple.quarantine "${APP_DST}" 2>/dev/null || true
-
-if [ -w "/usr/local/bin" ]; then
-  ln -sf "${APP_DST}/Contents/MacOS/localmcp" /usr/local/bin/localmcp
-else
-  mkdir -p "${HOME}/.local/bin"
-  ln -sf "${APP_DST}/Contents/MacOS/localmcp" "${HOME}/.local/bin/localmcp"
-fi
-
-echo "Done! Launching LocalMCP..."
-open "${APP_DST}"
+chmod +x "${BIN}" 2>/dev/null || true
+xattr -d com.apple.quarantine "${BIN}" 2>/dev/null || true
+cd "${DIR}"
+exec "${BIN}" start "$@"
 `
 
-	if err := addFile("LocalMCP.app/Contents/Info.plist", []byte(infoPlist), 0o644); err != nil {
+	root := fmt.Sprintf("LocalMCP-darwin-%s", arch)
+	if err := addFile(root+"/LocalMCP.command", []byte(launchCmd), 0o755); err != nil {
 		return err
 	}
-	if err := addFile("LocalMCP.app/Contents/MacOS/localmcp", binBytes, 0o755); err != nil {
-		return err
-	}
-	if len(iconBytes) > 0 {
-		if err := addFile("LocalMCP.app/Contents/Resources/icon.png", iconBytes, 0o644); err != nil {
-			return err
-		}
-	}
-	if err := addFile("Install-macOS.command", []byte(installCmd), 0o755); err != nil {
+	if err := addFile(root+"/localmcp", binBytes, 0o755); err != nil {
 		return err
 	}
 	return zw.Close()

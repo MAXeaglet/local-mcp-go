@@ -25,37 +25,41 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 if [ "${OS}" = "darwin" ]; then
-  ZIP_NAME="LocalMCP-darwin-${ARCH}.app.zip"
+  if [ -w "/usr/local/bin" ]; then
+    CLI_DIR="/usr/local/bin"
+  else
+    CLI_DIR="${HOME}/.local/bin"
+    mkdir -p "${CLI_DIR}"
+  fi
+  CLI_PATH="${CLI_DIR}/localmcp"
+
+  ZIP_NAME="LocalMCP-darwin-${ARCH}.zip"
   echo "Downloading ${ZIP_NAME} from ${REPO} (${VERSION})..."
   if curl -fsSL "${BASE_URL}/${ZIP_NAME}" -o "${TMP_DIR}/${ZIP_NAME}"; then
-    unzip -q "${TMP_DIR}/${ZIP_NAME}" -d "${TMP_DIR}/app"
-    APP_DST="/Applications/LocalMCP.app"
-    rm -rf "${APP_DST}" 2>/dev/null || sudo rm -rf "${APP_DST}"
-    cp -R "${TMP_DIR}/app/LocalMCP.app" "${APP_DST}" 2>/dev/null || sudo cp -R "${TMP_DIR}/app/LocalMCP.app" "${APP_DST}"
-    chmod +x "${APP_DST}/Contents/MacOS/localmcp"
-    xattr -dr com.apple.quarantine "${APP_DST}" 2>/dev/null || true
-
-    if [ -w "/usr/local/bin" ]; then
-      ln -sf "${APP_DST}/Contents/MacOS/localmcp" /usr/local/bin/localmcp
-      CLI_PATH="/usr/local/bin/localmcp"
-    else
-      mkdir -p "${HOME}/.local/bin"
-      ln -sf "${APP_DST}/Contents/MacOS/localmcp" "${HOME}/.local/bin/localmcp"
-      CLI_PATH="${HOME}/.local/bin/localmcp"
-    fi
-
-    echo "Installed LocalMCP.app -> ${APP_DST}"
-    echo "CLI symlink            -> ${CLI_PATH}"
-    echo "Launch via Spotlight/Applications or run: localmcp start"
+    unzip -q "${TMP_DIR}/${ZIP_NAME}" -d "${TMP_DIR}/pkg"
+    install -m 0755 "${TMP_DIR}/pkg/LocalMCP-darwin-${ARCH}/localmcp" "${CLI_PATH}"
   else
     BIN_NAME="localmcp-darwin-${ARCH}"
-    echo "App bundle not found; falling back to binary ${BIN_NAME}..."
-    mkdir -p "${HOME}/.local/bin"
-    curl -fsSL "${BASE_URL}/${BIN_NAME}" -o "${HOME}/.local/bin/localmcp"
-    chmod +x "${HOME}/.local/bin/localmcp"
-    xattr -d com.apple.quarantine "${HOME}/.local/bin/localmcp" 2>/dev/null || true
-    echo "Installed -> ${HOME}/.local/bin/localmcp"
+    echo "Archive not found; falling back to binary ${BIN_NAME}..."
+    curl -fsSL "${BASE_URL}/${BIN_NAME}" -o "${CLI_PATH}"
+    chmod +x "${CLI_PATH}"
   fi
+  xattr -d com.apple.quarantine "${CLI_PATH}" 2>/dev/null || true
+
+  CMD_DIR="${HOME}/Applications"
+  CMD_PATH="${CMD_DIR}/LocalMCP.command"
+  mkdir -p "${CMD_DIR}"
+  cat > "${CMD_PATH}" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec "${CLI_PATH}" start "\$@"
+EOF
+  chmod +x "${CMD_PATH}"
+  xattr -d com.apple.quarantine "${CMD_PATH}" 2>/dev/null || true
+
+  echo "Installed CLI binary -> ${CLI_PATH}"
+  echo "Installed launcher   -> ${CMD_PATH}"
+  echo "Double-click ${CMD_PATH} or run: localmcp start"
 elif [ "${OS}" = "linux" ]; then
   TAR_NAME="localmcp-linux-${ARCH}.tar.gz"
   echo "Downloading ${TAR_NAME} from ${REPO} (${VERSION})..."

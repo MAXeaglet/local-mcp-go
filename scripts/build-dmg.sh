@@ -7,17 +7,16 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 for arch in arm64 amd64; do
-  ZIP="dist/LocalMCP-darwin-${arch}.app.zip"
+  ZIP="dist/LocalMCP-darwin-${arch}.zip"
   if [ ! -f "${ZIP}" ]; then
     echo "Skipping ${arch}: ${ZIP} not found (run scripts/build-all.sh first)."
     continue
   fi
   STAGE="$(mktemp -d)"
-  unzip -q "${ZIP}" "LocalMCP.app/*" -d "${STAGE}"
-  ln -s /Applications "${STAGE}/Applications"
+  unzip -q "${ZIP}" -d "${STAGE}"
   OUT="dist/LocalMCP-darwin-${arch}.dmg"
   rm -f "${OUT}"
-  hdiutil create -volname "LocalMCP" -srcfolder "${STAGE}" -ov -format UDZO "${OUT}"
+  hdiutil create -volname "LocalMCP" -srcfolder "${STAGE}/LocalMCP-darwin-${arch}" -ov -format UDZO "${OUT}"
   rm -rf "${STAGE}"
   echo "Created ${OUT}"
 done

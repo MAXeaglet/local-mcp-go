@@ -18,7 +18,7 @@ foreach ($t in $targets) {
   go build -ldflags="-s -w" -o $t.out ./cmd/localmcp
 }
 Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
-Write-Host "Packaging macOS (.app.zip), Linux (.tar.gz), and checksums.txt..."
+Write-Host "Packaging macOS (.command .zip), Linux (.tar.gz), and checksums.txt..."
 go run ./scripts/package-dist.go
 try {
   Copy-Item -Force dist\localmcp-windows-amd64.exe localmcp.exe

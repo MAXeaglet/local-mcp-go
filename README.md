@@ -25,7 +25,7 @@
 curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/install.sh | bash
 ```
 
-- **macOS**：安装到 `/Applications/LocalMCP.app` 并创建 `localmcp` CLI 软链（无需手动拖拽与 `chmod +x`）。也可直接从 GitHub Releases 下载 `.dmg` 或 `.app.zip`（内含 `LocalMCP.app` 与双击安装脚本 `Install-macOS.command`）。
+- **macOS**：安装 `localmcp` 命令行工具并在 `~/Applications/LocalMCP.command` 生成可直接双击终端启动的 `.command` 入口。也可直接从 GitHub Releases 下载 `LocalMCP-darwin-arm64.zip`（或 `amd64`），解压后双击 `LocalMCP.command` 即可在终端运行。
 - **Linux**：安装到 `~/.local/bin/localmcp` 并自动写入 `.desktop` 应用菜单与图标。也可从 GitHub Releases 下载 `.tar.gz`（解压后执行 `./install-linux.sh`）或 `.deb` 软件包（`sudo dpkg -i localmcp_*.deb`）。
 - **Windows**：从 GitHub Releases 下载 `localmcp-windows-amd64.exe`（或 `arm64`）直接运行。
 
@@ -55,7 +55,7 @@ go build -o localmcp.exe ./cmd/localmcp
 
 ## 跨平台构建与打包
 
-项目为零 CGo 纯 Go 实现，可直接交叉编译 Windows / Linux / macOS（`amd64` & `arm64`）6 平台单文件二进制，并自动调用 `scripts/package-dist.go` 生成保留 Unix `0755` 权限的 macOS `.app.zip`、Linux `.tar.gz` 与 `dist/checksums.txt`（在 macOS 上还会额外构建 `.dmg`；推送 `v*` 标签将由 `.github/workflows/release.yml` 自动发布含 `.dmg`、`.app.zip`、`.tar.gz`、`.deb` 的完整 GitHub Release）：
+项目为零 CGo 纯 Go 实现，可直接交叉编译 Windows / Linux / macOS（`amd64` & `arm64`）6 平台单文件二进制，并自动调用 `scripts/package-dist.go` 生成保留 Unix `0755` 权限的 macOS `.command` 压缩包（`LocalMCP-darwin-*.zip`）、Linux `.tar.gz` 与 `dist/checksums.txt`（推送 `v*` 标签将由 `.github/workflows/release.yml` 自动发布含 macOS `.zip`、Linux `.tar.gz`/`.deb` 及各平台单二进制的完整 GitHub Release）：
 
 ```powershell
 # Windows PowerShell

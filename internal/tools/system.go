@@ -33,6 +33,13 @@ func truncateOutput(s string, maxChars int) map[string]any {
 }
 
 func runExec(ctx context.Context, exe string, argv []string, cwd string) (stdout, stderr string, exitCode int, timedOut bool) {
+	if out, errOut, code, to, used := core.RunHiddenCommand(ctx, exe, argv, cwd, core.ChildEnvironment()); used {
+		return out, errOut, code, to
+	}
+	return runExecOnCurrentDesktop(ctx, exe, argv, cwd)
+}
+
+func runExecOnCurrentDesktop(ctx context.Context, exe string, argv []string, cwd string) (stdout, stderr string, exitCode int, timedOut bool) {
 	cmd := core.HideWindow(exec.CommandContext(ctx, exe, argv...))
 	cmd.Dir = cwd
 	cmd.Env = core.ChildEnvironment()
@@ -411,7 +418,7 @@ func buildSystemTools(
 					ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`, strings.ReplaceAll(tmp, "'", "''"))
 					choice := core.ResolveShell("powershell", "powershell")
 					exe, argv := core.BuildShellCommand(choice, ps)
-					_, stderr, code, _ := runExec(ctx, exe, argv, cfg.State().Cwd)
+					_, stderr, code, _ := runExecOnCurrentDesktop(ctx, exe, argv, cfg.State().Cwd)
 					if code != 0 {
 						err = fmt.Errorf("screenshot failed: %s", stderr)
 					}

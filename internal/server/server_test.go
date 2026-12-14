@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -560,6 +561,53 @@ func TestFileShareUploadAndLocalSkills(t *testing.T) {
 	gotTransferred, err := os.ReadFile(transferredPath)
 	if err != nil || string(gotTransferred) != "uploaded payload 123" {
 		t.Fatalf("transferred file mismatch: %q err=%v", string(gotTransferred), err)
+	}
+
+	// Native MCP read for binary PDF (embedded resource blob) and PNG (image block)
+	pdfPath := filepath.Join(tmp, "sample.pdf")
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	if err := os.WriteFile(pdfPath, pdfBytes, 0o644); err != nil {
+		t.Fatalf("write sample pdf: %v", err)
+	}
+	pdfResp := callMCP("transfer_file", map[string]any{"action": "read", "path": pdfPath})
+	pdfResult := pdfResp["result"].(map[string]any)
+	if isErr, _ := pdfResult["isError"].(bool); isErr {
+		t.Fatalf("transfer_file read pdf failed: %v", pdfResult)
+	}
+	pdfBlocks := pdfResult["content"].([]any)
+	if len(pdfBlocks) < 2 {
+		t.Fatalf("expected resource + metadata blocks for pdf, got %d", len(pdfBlocks))
+	}
+	pdfPrimary := pdfBlocks[0].(map[string]any)
+	if pdfPrimary["type"] != "resource" {
+		t.Fatalf("expected resource block for pdf, got %v", pdfPrimary["type"])
+	}
+	pdfRes := pdfPrimary["resource"].(map[string]any)
+	if pdfRes["mimeType"] != "application/pdf" || !strings.HasPrefix(pdfRes["uri"].(string), "file:///") {
+		t.Fatalf("unexpected pdf resource metadata: %v", pdfRes)
+	}
+	decodedPDF, err := base64.StdEncoding.DecodeString(pdfRes["blob"].(string))
+	if err != nil || !bytes.Equal(decodedPDF, pdfBytes) {
+		t.Fatalf("decoded pdf blob mismatch: err=%v len=%d", err, len(decodedPDF))
+	}
+
+	pngPath := filepath.Join(tmp, "sample.png")
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	if err := os.WriteFile(pngPath, pngBytes, 0o644); err != nil {
+		t.Fatalf("write sample png: %v", err)
+	}
+	pngResp := callMCP("transfer_file", map[string]any{"action": "read", "path": pngPath})
+	pngResult := pngResp["result"].(map[string]any)
+	if isErr, _ := pngResult["isError"].(bool); isErr {
+		t.Fatalf("transfer_file read png failed: %v", pngResult)
+	}
+	pngPrimary := pngResult["content"].([]any)[0].(map[string]any)
+	if pngPrimary["type"] != "image" || pngPrimary["mimeType"] != "image/png" {
+		t.Fatalf("expected image/png block, got %v", pngPrimary)
+	}
+	decodedPNG, err := base64.StdEncoding.DecodeString(pngPrimary["data"].(string))
+	if err != nil || !bytes.Equal(decodedPNG, pngBytes) {
+		t.Fatalf("decoded png data mismatch: err=%v len=%d", err, len(decodedPNG))
 	}
 
 	// 4. local_skills MCP tool: disabled by default, enabled only after opt-in

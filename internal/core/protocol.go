@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 const (
@@ -12,12 +13,21 @@ const (
 	DefaultProtocolVersion = "2025-03-26"
 )
 
-// ContentItem represents an MCP content block (text or image).
-type ContentItem struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
+// EmbeddedResource represents an MCP embedded resource payload (text or base64 blob).
+type EmbeddedResource struct {
+	URI      string `json:"uri"`
 	MimeType string `json:"mimeType,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
+}
+
+// ContentItem represents an MCP content block (text, image, audio, or embedded resource).
+type ContentItem struct {
+	Type     string            `json:"type"`
+	Text     string            `json:"text,omitempty"`
+	Data     string            `json:"data,omitempty"`
+	MimeType string            `json:"mimeType,omitempty"`
+	Resource *EmbeddedResource `json:"resource,omitempty"`
 }
 
 // ToolResult is the standard MCP tools/call result payload.
@@ -50,6 +60,37 @@ func ImageResult(mimeType, base64Data, caption string) ToolResult {
 	items := []ContentItem{{Type: "image", Data: base64Data, MimeType: mimeType}}
 	if caption != "" {
 		items = append(items, ContentItem{Type: "text", Text: caption})
+	}
+	return ToolResult{Content: items}
+}
+
+// FileResult returns a native MCP content block (image, audio, or embedded resource blob) plus optional JSON metadata.
+func FileResult(uri, mimeType, base64Data string, meta map[string]any) ToolResult {
+	var primary ContentItem
+	delivery := "resource"
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		delivery = "image"
+		primary = ContentItem{Type: "image", Data: base64Data, MimeType: mimeType}
+	case strings.HasPrefix(mimeType, "audio/"):
+		delivery = "audio"
+		primary = ContentItem{Type: "audio", Data: base64Data, MimeType: mimeType}
+	default:
+		primary = ContentItem{
+			Type: "resource",
+			Resource: &EmbeddedResource{
+				URI:      uri,
+				MimeType: mimeType,
+				Blob:     base64Data,
+			},
+		}
+	}
+	items := []ContentItem{primary}
+	if meta != nil {
+		meta["delivery"] = delivery
+		if b, err := json.Marshal(meta); err == nil {
+			items = append(items, ContentItem{Type: "text", Text: string(b)})
+		}
 	}
 	return ToolResult{Content: items}
 }

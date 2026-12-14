@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -512,13 +514,13 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 		},
 		{
 			Name:        "transfer_file",
-			Description: "Direct file transfer over MCP (stat, base64 byte-chunk read_chunk/write_chunk, copy, move, delete, or direct HTTP URL download_url/upload_url) without generating download links.",
+			Description: "Direct file transfer over MCP (stat, native MCP read as image/audio/resource blob, base64 byte-chunk read_chunk/write_chunk, copy, move, delete, or direct HTTP URL download_url/upload_url) without generating download links.",
 			Destructive: true,
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"action", "path"},
 				"properties": map[string]any{
-					"action":              map[string]any{"type": "string", "enum": []string{"stat", "read_chunk", "write_chunk", "copy", "move", "delete", "download_url", "upload_url"}},
+					"action":              map[string]any{"type": "string", "enum": []string{"stat", "read", "read_chunk", "write_chunk", "copy", "move", "delete", "download_url", "upload_url"}},
 					"path":                map[string]any{"type": "string", "minLength": 1},
 					"destination":         map[string]any{"type": "string"},
 					"offset":              map[string]any{"type": "integer", "minimum": 0},
@@ -608,7 +610,7 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 
 func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args map[string]any, authCtx core.AuthContext) core.ToolResult {
 	action := strArg(args, "action")
-	isRead := action == "stat" || action == "read_chunk" || action == "upload_url"
+	isRead := action == "stat" || action == "read" || action == "read_chunk" || action == "upload_url"
 	if !isRead {
 		if !cfg.State().AllowWrites {
 			return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
@@ -645,6 +647,49 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 			}
 		}
 		return core.JSONResult(res)
+
+	case "read":
+		const maxInlineFileBytes = 10 * 1024 * 1024
+		st, err := os.Stat(p)
+		if err != nil {
+			return core.ErrorResult(err)
+		}
+		if st.IsDir() {
+			return core.ErrorResult(fmt.Errorf("cannot read directory as file: %s", p))
+		}
+		if st.Size() > maxInlineFileBytes {
+			return core.ErrorResult(fmt.Errorf("file size (%d bytes) exceeds inline MCP limit (%d bytes); use read_chunk instead", st.Size(), maxInlineFileBytes))
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return core.ErrorResult(err)
+		}
+		mimeType := strings.TrimSpace(strings.Split(mime.TypeByExtension(strings.ToLower(filepath.Ext(p))), ";")[0])
+		if mimeType == "" || mimeType == "application/octet-stream" {
+			if detected := strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]); detected != "" {
+				mimeType = detected
+			}
+		}
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		slashed := filepath.ToSlash(p)
+		parts := strings.Split(slashed, "/")
+		for i, seg := range parts {
+			if i == 0 && len(seg) == 2 && seg[1] == ':' {
+				continue
+			}
+			parts[i] = url.PathEscape(seg)
+		}
+		fileURI := "file:///" + strings.TrimPrefix(strings.Join(parts, "/"), "/")
+		return core.FileResult(fileURI, mimeType, base64.StdEncoding.EncodeToString(data), map[string]any{
+			"path":     p,
+			"fileName": filepath.Base(p),
+			"mimeType": mimeType,
+			"size":     len(data),
+			"sha256":   sha256Hex(data),
+			"uri":      fileURI,
+		})
 
 	case "read_chunk":
 		f, err := os.Open(p)

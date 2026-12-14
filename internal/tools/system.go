@@ -116,13 +116,12 @@ func buildSystemTools(
 					"guideRules":      guideText,
 					"primarySkillDir": primaryDir,
 					"skills":          skillOut,
-					"workbenchUrl":    hub.WorkbenchURL(),
 				})
 			},
 		},
 		{
 			Name:        "localmcp_info",
-			Description: "Inspect version, public domain/workbench URL, author info, call stats, issue report, or updates/reload.",
+			Description: "Inspect version, public domain URL, author info, call stats, issue report, or updates/reload.",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
 				"type": "object",
@@ -169,7 +168,6 @@ func buildSystemTools(
 						"runtime":      "go",
 						"deviceId":     s.DeviceID,
 						"publicMcpUrl": s.PublicMcpURL,
-						"workbenchUrl": hub.WorkbenchURL(),
 						"homepage":     "https://localmcp.net",
 						"repository":   "https://github.com/ssesweb/local-mcp",
 						"author":       "Tong Li (QuietPhoenix)",

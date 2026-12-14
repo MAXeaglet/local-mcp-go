@@ -8,7 +8,6 @@ import "context"
 type Config struct {
 	Tooltip         string
 	AdminURL        func() string
-	WorkbenchURL    func() string
 	ConnectorMcpURL func() string
 	OnQuit          func()
 }

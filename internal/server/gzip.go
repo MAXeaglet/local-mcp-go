@@ -107,11 +107,6 @@ func withGzip(next http.Handler) http.Handler {
 			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
 			strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
 			strings.Contains(r.Header.Get("Accept"), "text/event-stream") ||
-			p == "/api/ui/stream" ||
-			p == "/api/ui/ws" ||
-			p == "/api/ui/qr" ||
-			p == "/api/ui/workspace/file-raw" ||
-			p == "/api/ui/attachments/file" ||
 			strings.HasPrefix(p, "/proxy/") {
 			next.ServeHTTP(w, r)
 			return

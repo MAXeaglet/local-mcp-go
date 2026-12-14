@@ -33,7 +33,7 @@ type ToolCallStep struct {
 	Duration int64  `json:"durationMs,omitempty"`
 }
 
-// MessageTurn is a normalized conversation message/turn for the Remote Workbench.
+// MessageTurn is a normalized conversation message/turn.
 type MessageTurn struct {
 	ID        string         `json:"id"`
 	Role      string         `json:"role"` // "user", "assistant", "system"

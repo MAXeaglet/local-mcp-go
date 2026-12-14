@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,9 +39,8 @@ type DispatchedTask struct {
 	TaskID     string `json:"taskId"`
 	Engine     string `json:"engine"`
 	Target     string `json:"target,omitempty"`
-	SessionID  string `json:"sessionId,omitempty"`
-	SessionURL string `json:"sessionUrl,omitempty"`
-	Title      string `json:"title,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Title     string `json:"title,omitempty"`
 	Cwd        string `json:"cwd"`
 	Prompt     string `json:"prompt"`
 	Status     string `json:"status"` // "queued", "running", "completed", "failed", "cancelled", "input_required"
@@ -146,26 +144,6 @@ func newID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b)
 }
 
-// WorkbenchURL returns the public or local Remote Workbench URL.
-func (h *Hub) WorkbenchURL() string {
-	s := h.config.State()
-	base := fmt.Sprintf("http://127.0.0.1:%d", s.Port)
-	if s.PublicMcpURL != "" {
-		if u, err := url.Parse(s.PublicMcpURL); err == nil && u.Scheme != "" && u.Host != "" {
-			base = u.Scheme + "://" + u.Host
-		}
-	}
-	if s.DeviceID != "" {
-		return fmt.Sprintf("%s/remote/chat/%s", base, s.DeviceID)
-	}
-	return base + "/remote/chat"
-}
-
-// SessionURLTemplate returns the Remote Workbench session deep-link template.
-func (h *Hub) SessionURLTemplate() string {
-	return h.WorkbenchURL() + "/{engine}/session/{sessionId}"
-}
-
 // SessionIndex exposes the underlying session index.
 func (h *Hub) SessionIndex() *sessions.Index {
 	return h.sessionIndex
@@ -206,9 +184,8 @@ func (h *Hub) ListOverview(engineFilter, projectFilter string, limit int) map[st
 			"engine":     t.Engine,
 			"title":      t.Title,
 			"cwd":        t.Cwd,
-			"status":     t.Status,
-			"sessionUrl": t.SessionURL,
-			"updatedAt":  t.UpdatedAt,
+			"status":    t.Status,
+			"updatedAt": t.UpdatedAt,
 		})
 	}
 	h.mu.RUnlock()
@@ -227,14 +204,12 @@ func (h *Hub) ListOverview(engineFilter, projectFilter string, limit int) map[st
 		"discoveredSessions": shownSessions,
 		"totalSessions":      totalSessions,
 		"sessionsTruncated":  totalSessions > len(shownSessions),
-		"recentTasks":        recentTasks,
-		"totalTasks":         len(recentTasks),
-		"workbenchUrl":       h.WorkbenchURL(),
-		"sessionUrlTemplate": h.SessionURLTemplate(),
+		"recentTasks":       recentTasks,
+		"totalTasks":        len(recentTasks),
 	}
 }
 
-// QuotaOverview returns engine availability & quota metrics for /__local_admin/quota and /api/ui/quota.
+// QuotaOverview returns engine availability & quota metrics for /__local_admin/quota and /admin.
 func (h *Hub) QuotaOverview() map[string]any {
 	allSessions, _ := h.sessionIndex.List(sessions.ListOptions{})
 	counts := make(map[string]int)
@@ -344,9 +319,8 @@ func (h *Hub) Dispatch(opts DispatchOptions) (*DispatchedTask, error) {
 		TaskID:     taskID,
 		Engine:     engine,
 		Target:     opts.Target,
-		SessionID:  sessionID,
-		SessionURL: fmt.Sprintf("%s/%s/session/%s", h.WorkbenchURL(), engine, sessionID),
-		Title:      title,
+		SessionID: sessionID,
+		Title:     title,
 		Cwd:        cwd,
 		Prompt:     opts.Prompt,
 		Status:     "running",
@@ -640,7 +614,6 @@ func (h *Hub) GetOrUpdateTask(taskID, action, resultText, message string, output
 		"engine":       task.Engine,
 		"status":       task.Status,
 		"sessionId":    task.SessionID,
-		"sessionUrl":   task.SessionURL,
 		"output":       out,
 		"outputLength": len(task.Output),
 		"error":        task.Error,

@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	qrcode "github.com/skip2/go-qrcode"
 	"github.com/ssesweb/local-mcp-go/internal/cli"
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/server"
@@ -23,14 +22,14 @@ import (
 )
 
 func printHelp() {
-	fmt.Printf(`LocalMCP Go (v%s) — Guarded stateless MCP server, Multi-Engine Orchestrator & Remote Workbench
+	fmt.Printf(`LocalMCP Go (v%s) — Guarded stateless MCP server & Multi-Engine Orchestrator
 
 Usage: localmcp [command] [options]
 
 Commands:
   start                       Start LocalMCP server (default)
   tray                        Start LocalMCP with lightweight system tray & open browser console
-  status | url | ui | stop    Inspect status, print URL, show QR code, or stop running instance
+  status | url | stop         Inspect status, print MCP URL, or stop running instance
   update                      Check and apply online self-update from GitHub Releases
   mesh install | uninstall    Install/uninstall localmcp-mesh skill across 28 agent tools
   service install | uninstall Install/uninstall OS login autostart service
@@ -72,7 +71,7 @@ func main() {
 	// Parse leading subcommand(s)
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "start", "tray", "status", "url", "ui", "stop", "update":
+		case "start", "tray", "status", "url", "stop", "update":
 			cmd = args[0]
 			flagArgs = args[1:]
 		case "mesh", "service":
@@ -191,20 +190,6 @@ func main() {
 			fmt.Printf("%s?secret-key=%s\n", st.PublicMcpURL, st.SecretKey)
 		} else {
 			fmt.Printf("http://%s:%d%s?secret-key=%s\n", st.Host, st.Port, st.McpPath, st.SecretKey)
-		}
-		return
-
-	case "ui":
-		st, err := cli.ReadRuntimeState(workDir)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Not running:", err)
-			os.Exit(1)
-		}
-		target := st.WorkbenchURL + "#k=" + st.SecretKey
-		fmt.Println("Remote Workbench:", st.WorkbenchURL)
-		fmt.Println("Admin Console:   ", st.AdminURL)
-		if q, err := qrcode.New(target, qrcode.Medium); err == nil {
-			fmt.Println(q.ToSmallString(false))
 		}
 		return
 
@@ -387,7 +372,6 @@ func main() {
 	if st.PublicMcpURL != "" {
 		mcpURL = fmt.Sprintf("%s?secret-key=%s", st.PublicMcpURL, st.SecretKey)
 	}
-	workbenchURL := srv.Hub.WorkbenchURL()
 	adminURL := localBase + "/admin?secret-key=" + st.SecretKey
 
 	_ = cli.WriteRuntimeState(workDir, cli.RuntimeState{
@@ -398,7 +382,6 @@ func main() {
 		DeviceID:     st.DeviceID,
 		SecretKey:    st.SecretKey,
 		PublicMcpURL: st.PublicMcpURL,
-		WorkbenchURL: workbenchURL,
 		AdminURL:     adminURL,
 		TunnelMode:   tMode,
 		StartedAt:    time.Now().UTC().Format(time.RFC3339),
@@ -408,7 +391,6 @@ func main() {
 	fmt.Printf("LocalMCP Go v%s listening on %s\n", st.Version, localBase)
 	fmt.Printf("  Device ID:        %s\n", st.DeviceID)
 	fmt.Printf("  MCP Endpoint:     %s\n", mcpURL)
-	fmt.Printf("  Remote Workbench: %s\n", workbenchURL)
 	fmt.Printf("  Admin Console:    %s\n", adminURL)
 
 	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen)
@@ -427,9 +409,8 @@ func main() {
 			}
 		}()
 		tray.Run(ctx, tray.Config{
-			Tooltip:      fmt.Sprintf("LocalMCP Go (%s)", st.DeviceID),
-			AdminURL:     func() string { return localBase + "/admin?secret-key=" + cfg.State().SecretKey },
-			WorkbenchURL: func() string { return srv.Hub.WorkbenchURL() },
+			Tooltip:  fmt.Sprintf("LocalMCP Go (%s)", st.DeviceID),
+			AdminURL: func() string { return localBase + "/admin?secret-key=" + cfg.State().SecretKey },
 			ConnectorMcpURL: func() string {
 				cs := cfg.State()
 				if cs.PublicMcpURL != "" {

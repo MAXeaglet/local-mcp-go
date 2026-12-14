@@ -172,7 +172,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Remote Workbench UI, /admin console, /assets/*, /api/ui/*, and root browser portal
+	// /admin console, /assets/*, /api/ui/*, and root browser portal
 	if s.UIRouter.Handle(w, r) {
 		return
 	}

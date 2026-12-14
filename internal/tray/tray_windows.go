@@ -56,10 +56,9 @@ const (
 	tpmRightButton = 0x0002
 	idiApplication = 32512
 
-	cmdOpenAdmin     = 1001
-	cmdOpenWorkbench = 1002
-	cmdCopyMcpURL    = 1003
-	cmdQuit          = 1004
+	cmdOpenAdmin  = 1001
+	cmdCopyMcpURL = 1002
+	cmdQuit       = 1003
 )
 
 type wndClassExW struct {
@@ -101,7 +100,6 @@ type msg struct {
 type Config struct {
 	Tooltip         string
 	AdminURL        func() string
-	WorkbenchURL    func() string
 	ConnectorMcpURL func() string
 	OnQuit          func()
 }
@@ -132,10 +130,6 @@ func Run(ctx context.Context, cfg Config) {
 			case cmdOpenAdmin:
 				if cfg.AdminURL != nil {
 					_ = tools.OpenInOS(cfg.AdminURL())
-				}
-			case cmdOpenWorkbench:
-				if cfg.WorkbenchURL != nil {
-					_ = tools.OpenInOS(cfg.WorkbenchURL())
 				}
 			case cmdCopyMcpURL:
 				if cfg.ConnectorMcpURL != nil {
@@ -215,7 +209,6 @@ func showMenu(hwnd uintptr) {
 		procAppendMenuW.Call(menu, mfString, id, uintptr(unsafe.Pointer(u16)))
 	}
 	addItem(cmdOpenAdmin, "打开管理控制台 (/admin)")
-	addItem(cmdOpenWorkbench, "打开远程工作台 (/remote/chat)")
 	addItem(cmdCopyMcpURL, "复制 MCP 连接地址")
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	addItem(cmdQuit, "退出 LocalMCP")

@@ -1,10 +1,10 @@
 # LocalMCP Go
 
-`LocalMCP Go` 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（v0.2.10）的纯 Go 单二进制重写版本，完整保留核心协议、工具体系、多引擎编排与远程工作台能力，并以**轻量原生系统托盘 + 浏览器管理控制台 (`/admin`)** 替代重型 Electron 桌面端。
+`LocalMCP Go` 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（v0.2.10）的纯 Go 单二进制重写版本，完整保留核心 MCP 协议、工具体系与多引擎编排能力，并以**轻量原生系统托盘 + 浏览器管理控制台 (`/admin`)** 替代重型 Electron 桌面端。
 
 ## 核心特性
 
-- **零依赖单二进制（Pure Go / 无 CGo）**：内嵌完整远程工作台前端（`//go:embed`）、纯 Go SQLite（`modernc.org/sqlite`）、WebRTC P2P（`pion/webrtc/v4`）、WebSocket（`gorilla/websocket`）与 Win32 托盘/键鼠控制。
+- **零依赖单二进制（Pure Go / 无 CGo）**：纯 Go SQLite（`modernc.org/sqlite`）与 Win32 托盘/键鼠控制，无 WebRTC/前端重型依赖。
 - **完整 MCP Streamable HTTP 协议**：支持 `/mcp`（POST JSON-RPC 2.0 单请求/批处理、GET SSE `notifications/tools/list_changed`、DELETE）、OAuth 2.1（`/oauth/register`、`/oauth/authorize`、`/oauth/token` + PKCE S256）、`secret-key` 与 30 天 HttpOnly HMAC 滑动会话 Cookie。
 - **全部 30 个内置 MCP 工具（按 OS 自动裁剪）**：
   - 文件与搜索：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows Everything IPC / macOS Spotlight / 并发过滤遍历）
@@ -12,7 +12,7 @@
   - 桌面控制：`get_cursor_position`、`move_mouse`、`mouse_click`、`press_keys`、`type_text`、`desktop_inspect`、`desktop_act`
   - 多智能体调度：`agent_list`、`agent_project`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`
 - **多引擎会话索引与编排**：自动发现 Claude Code、Codex（JSONL + SQLite）、OpenCode（SQLite/JSON）、Gemini、DSH、ZCode、WorkBuddy、Antigravity、Pi、Accio、Factory、Hermes、OpenClaw 等本地会话与项目。
-- **远程工作台 (`/remote/chat`) 与管理控制台 (`/admin`)**：完整保留 ZENITH / ECLIPSE 视觉与交互、文件预览/编辑/下载、HTTP `206` 音视频流、Git Diff、保活交互式终端、WebRTC P2P 与扫码一键登录。
+- **浏览器管理控制台 (`/admin`)**：支持 MCP 接入地址与密钥管理、公网隧道在线切换、文件上传/下载与临时分享链接、授权目录与权限开关、外部 MCP 聚合与技能管理、审计日志查看。
 - **隧道与系统服务**：支持 `auto`、`local`、`tunnl_gg`、`localhost_run`、`cloudflare_quick`、`cloudflare_auth`、`frp_custom`、`tailscale_funnel`，支持 `mesh install/uninstall` 与 `service install/uninstall`。
 
 ## 编译与运行
@@ -31,7 +31,6 @@ go build -o localmcp.exe ./cmd/localmcp
 # 其他 CLI 命令
 .\localmcp.exe status
 .\localmcp.exe url
-.\localmcp.exe ui
 .\localmcp.exe stop
 .\localmcp.exe mesh install
 .\localmcp.exe service install
@@ -62,7 +61,7 @@ go test -v ./...
 本项目基于 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（Copyright 2026 Tong Li / QuietPhoenix `@ssesweb`）以 Go 语言重写与二次开发，继续遵循 **Apache License, Version 2.0** 开源发布，完整保留上游 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE) 文件。
 
 依据 Apache License 2.0 第 4(b) 条，本派生版本的主要变更包括：
-- 使用纯 Go（零 CGo）重构后端服务、CLI、MCP 工具集、多引擎会话索引与 WebRTC/SSE/WS 实时通道；
+- 使用纯 Go（零 CGo）重构后端服务、CLI、MCP 工具集与多引擎会话索引；
 - 以轻量原生系统托盘与极简 Web 管理控制台（`/admin`）替代原 Electron 桌面端；
 - 新增 Windows/macOS/Linux 跨平台桌面控制与 6 平台单二进制交叉编译支持；
 - 优化公网隧道客户端自动检测/按需下载、引擎并行探测缓存、会话增量磁盘缓存及 HTTP Gzip 压缩。

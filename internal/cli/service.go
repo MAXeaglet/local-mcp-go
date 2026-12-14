@@ -13,7 +13,7 @@ import (
 	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
-// RuntimeState is persisted to .mcp-artifacts/runtime-state.json for status/url/ui/stop commands.
+// RuntimeState is persisted to .mcp-artifacts/runtime-state.json for status/url/stop commands.
 type RuntimeState struct {
 	PID          int    `json:"pid"`
 	Port         int    `json:"port"`
@@ -22,7 +22,6 @@ type RuntimeState struct {
 	DeviceID     string `json:"deviceId"`
 	SecretKey    string `json:"secretKey"`
 	PublicMcpURL string `json:"publicMcpUrl"`
-	WorkbenchURL string `json:"workbenchUrl"`
 	AdminURL     string `json:"adminUrl"`
 	TunnelMode   string `json:"tunnelMode"`
 	StartedAt    string `json:"startedAt"`

@@ -11,8 +11,7 @@ import (
 	"strings"
 )
 
-// publicFS embeds the vendored upstream Remote Workbench static assets
-// (excluded from GitHub language statistics via .gitattributes).
+// publicFS embeds static icons and presets used by the management console (/admin).
 //
 //go:embed all:public
 var publicFS embed.FS
@@ -39,7 +38,7 @@ func AssetVersion() string {
 	return cachedAssetVersion
 }
 
-// ServeEmbeddedAsset serves a file from embedded public/ under /assets/ or /remote/chat/*.
+// ServeEmbeddedAsset serves a static file from embedded public/ under /assets/.
 func ServeEmbeddedAsset(w http.ResponseWriter, r *http.Request, relPath string) bool {
 	clean := strings.TrimPrefix(path.Clean("/"+relPath), "/")
 	if clean == "" || strings.Contains(clean, "..") {
@@ -82,16 +81,4 @@ func ServeEmbeddedAsset(w http.ResponseWriter, r *http.Request, relPath string) 
 		_, _ = w.Write(data)
 	}
 	return true
-}
-
-// RenderRemoteChatHTML returns index.html with cache-busted asset query strings.
-func RenderRemoteChatHTML() ([]byte, error) {
-	raw, err := publicFS.ReadFile("public/index.html")
-	if err != nil {
-		return nil, err
-	}
-	s := string(raw)
-	v := AssetVersion()
-	s = strings.ReplaceAll(s, "{{ASSET_VERSION}}", v)
-	return []byte(s), nil
 }

@@ -207,7 +207,7 @@ function bindEyeToggle(btnId, inputId) {
 }
 `
 
-// RenderAuthLoginPage renders a clean, modern login page for Remote Workbench and Admin Console.
+// RenderAuthLoginPage renders a clean, modern login page for the Admin Console.
 func RenderAuthLoginPage(serverName, nextPath, errorMsg string) string {
 	escServer := html.EscapeString(serverName)
 	escNext := html.EscapeString(nextPath)
@@ -289,7 +289,7 @@ f.addEventListener('submit', async (e) => {
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) {
-      location.replace(%q || '/remote/chat');
+      location.replace(%q || '/admin');
       return;
     }
     errEl.innerHTML = '<div class="alert">' + (data.error || '密钥无效，请检查后重试') + '</div>';
@@ -397,7 +397,7 @@ document.getElementById('oauthForm').addEventListener('submit', () => {
 	)
 }
 
-// RenderPortalPage renders the root browser landing page linking to Remote Workbench & Management Console.
+// RenderPortalPage renders the root browser landing page linking to the Management Console.
 func RenderPortalPage(serverName, deviceID, version string) string {
 	escServer := html.EscapeString(serverName)
 	return fmt.Sprintf(`<!doctype html>
@@ -418,24 +418,12 @@ func RenderPortalPage(serverName, deviceID, version string) string {
           <div class="mark">%s</div>
           <div>
             <div class="brand-name">%s</div>
-            <div class="brand-sub">纯 Go 本地代理与远程工作台节点</div>
+            <div class="brand-sub">纯 Go 本地 MCP 代理与多引擎编排节点</div>
           </div>
         </div>
         <span class="pill"><span class="dot"></span>运行中</span>
       </div>
-      <div class="tiles">
-        <a class="tile" href="/remote/chat">
-          <div class="tile-head">
-            <div class="tile-ico">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            </div>
-            <span class="tile-arr" aria-hidden="true">→</span>
-          </div>
-          <div>
-            <div class="tile-title">远程工作台</div>
-            <div class="tile-desc">浏览本地会话、管理文件、调用终端并与多智能体协作。</div>
-          </div>
-        </a>
+      <div class="tiles" style="grid-template-columns:1fr">
         <a class="tile" href="/admin">
           <div class="tile-head">
             <div class="tile-ico">

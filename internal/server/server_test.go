@@ -167,13 +167,13 @@ func TestUIRoutesAndCookieAuth(t *testing.T) {
 		t.Fatalf("expected session cookie on login")
 	}
 
-	// /remote/chat with cookie serves embedded SPA
+	// /remote/chat is removed and returns 404
 	req = httptest.NewRequest(http.MethodGet, "/remote/chat", nil)
 	req.AddCookie(cookies[0])
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<html") {
-		t.Fatalf("expected embedded Remote Workbench HTML, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on /remote/chat, got %d", rec.Code)
 	}
 
 	// /admin with cookie serves browser management console
@@ -185,26 +185,26 @@ func TestUIRoutesAndCookieAuth(t *testing.T) {
 		t.Fatalf("expected admin console HTML, got %d", rec.Code)
 	}
 
-	// /api/ui/bootstrap with cookie
-	req = httptest.NewRequest(http.MethodGet, "/api/ui/bootstrap", nil)
+	// /api/ui/admin/state with cookie
+	req = httptest.NewRequest(http.MethodGet, "/api/ui/admin/state", nil)
 	req.AddCookie(cookies[0])
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on /api/ui/bootstrap, got %d", rec.Code)
+		t.Fatalf("expected 200 on /api/ui/admin/state, got %d", rec.Code)
 	}
 
-	// /api/ui/qr returns valid PNG
+	// /api/ui/qr is removed and returns 404
 	req = httptest.NewRequest(http.MethodGet, "/api/ui/qr", nil)
 	req.AddCookie(cookies[0])
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
-		t.Fatalf("expected PNG on /api/ui/qr, got %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on /api/ui/qr, got %d", rec.Code)
 	}
 }
 
-func TestWorkbenchWorkspaceAttachmentsAndPersistence(t *testing.T) {
+func TestAdminConfigPersistence(t *testing.T) {
 	srv, tmp, secret := setupTestServer(t)
 	h := srv.Handler()
 
@@ -224,70 +224,8 @@ func TestWorkbenchWorkspaceAttachmentsAndPersistence(t *testing.T) {
 		return w
 	}
 
-	// 1. workspace/create HTML file
-	w := doPost("/api/ui/workspace/create", map[string]any{
-		"cwd":     tmp,
-		"kind":    "file",
-		"name":    "preview.html",
-		"content": "<h1>Hello</h1>",
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("workspace/create failed: %d %s", w.Code, w.Body.String())
-	}
-
-	// 2. workspace/html-preview
-	req = httptest.NewRequest(http.MethodGet, "/api/ui/workspace/html-preview?path="+filepath.Join(tmp, "preview.html"), nil)
-	req.AddCookie(cookie)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<h1>Hello</h1>") {
-		t.Fatalf("html-preview failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 3. workspace/env-secret
-	w = doPost("/api/ui/workspace/env-secret", map[string]any{
-		"cwd":   tmp,
-		"key":   "DEMO_API_TOKEN",
-		"value": "secret-123",
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("env-secret failed: %d %s", w.Code, w.Body.String())
-	}
-
-	// 4. workspace/delete
-	w = doPost("/api/ui/workspace/delete", map[string]any{
-		"cwd":   tmp,
-		"paths": []string{"preview.html"},
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("workspace/delete failed: %d %s", w.Code, w.Body.String())
-	}
-
-	// 5. attachments/upload + attachments/file
-	w = doPost("/api/ui/attachments/upload", map[string]any{
-		"name":       "note.txt",
-		"mimeType":   "text/plain",
-		"dataBase64": "aGVsbG8gd29ybGQ=",
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("attachments/upload failed: %d %s", w.Code, w.Body.String())
-	}
-	var upResp struct {
-		Attachment struct {
-			ID string `json:"id"`
-		} `json:"attachment"`
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &upResp)
-	req = httptest.NewRequest(http.MethodGet, "/api/ui/attachments/file?id="+upResp.Attachment.ID, nil)
-	req.AddCookie(cookie)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "hello world" {
-		t.Fatalf("attachments/file failed: %d %q", rec.Code, rec.Body.String())
-	}
-
-	// 6. admin/config persists to .env
-	w = doPost("/api/ui/admin/config", map[string]any{
+	// admin/config persists to .env
+	w := doPost("/api/ui/admin/config", map[string]any{
 		"serverName": "Persisted Node",
 	})
 	if w.Code != http.StatusOK {

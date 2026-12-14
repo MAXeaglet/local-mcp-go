@@ -507,10 +507,6 @@ tr:hover td{background:var(--surface-2)}
         <button data-theme="auto">自动</button>
         <button data-theme="dark">深色</button>
       </div>
-      <a class="btn primary" href="/remote/chat" style="width:100%">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        <span>打开远程工作台</span>
-      </a>
     </div>
   </aside>
 
@@ -530,7 +526,6 @@ tr:hover td{background:var(--surface-2)}
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           <span>热重载</span>
         </button>
-        <a class="btn primary sm" href="/remote/chat">工作台</a>
       </div>
     </header>
 
@@ -552,7 +547,7 @@ tr:hover td{background:var(--surface-2)}
         <div class="sec-head">
           <div>
             <h2>概览与接入</h2>
-            <p>管理 MCP 接入地址、快速导出客户端配置，或扫码在手机上使用远程工作台。</p>
+            <p>管理 MCP 接入地址、鉴权密钥与客户端配置。</p>
           </div>
           <span class="tag mono" id="deviceIdTag">device: ...</span>
         </div>
@@ -580,68 +575,48 @@ tr:hover td{background:var(--surface-2)}
           </button>
         </div>
 
-        <div class="grid-2">
-          <div>
-            <div class="card">
-              <div class="card-h">
-                <h3>MCP 接入与鉴权密钥</h3>
-                <span class="sub">Streamable HTTP · JSON-RPC 2.0</span>
-              </div>
-              <div class="card-b">
-                <div class="kv-label">接入地址 (Endpoint URL)</div>
-                <div class="endpoint-box">
-                  <div class="endpoint-text" id="mcpUrlText">加载中...</div>
-                  <button class="btn icon sm" id="revealBtn" onclick="toggleReveal()" title="显示或隐藏密钥">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-                  </button>
-                  <button class="btn sm primary" id="copyUrlBtn" onclick="copyMcpUrl(this)">复制</button>
-                </div>
-                <div class="kv-label" style="margin-top:12px">连接鉴权密钥 (Secret Key)</div>
-                <div class="endpoint-box">
-                  <div class="endpoint-text" id="overviewSecretText">••••••••••••••••</div>
-                  <button class="btn sm" onclick="copyText(state.data?.secretKey || '', '已复制连接鉴权密钥', this)">复制</button>
-                  <button class="btn sm" onclick="openSecretModal()">修改 / 重置</button>
-                </div>
-                <div class="btn-group" style="margin-top:14px">
-                  <button class="btn" onclick="switchSection('tunnel')">配置公网隧道</button>
-                  <button class="btn" onclick="switchSection('roots')">管理授权目录</button>
-                  <button class="btn" onclick="switchSection('permissions')">调整权限开关</button>
-                </div>
-              </div>
+        <div>
+          <div class="card">
+            <div class="card-h">
+              <h3>MCP 接入与鉴权密钥</h3>
+              <span class="sub">Streamable HTTP · JSON-RPC 2.0</span>
             </div>
-
-            <div class="card">
-              <div class="card-h">
-                <h3>客户端配置片段</h3>
-                <div class="tabs" id="snippetTabs">
-                  <button class="tab active" data-snip="claude">Claude / Cursor</button>
-                  <button class="tab" data-snip="generic">通用 MCP</button>
-                  <button class="tab" data-snip="curl">curl 测试</button>
-                </div>
+            <div class="card-b">
+              <div class="kv-label">接入地址 (Endpoint URL)</div>
+              <div class="endpoint-box">
+                <div class="endpoint-text" id="mcpUrlText">加载中...</div>
+                <button class="btn icon sm" id="revealBtn" onclick="toggleReveal()" title="显示或隐藏密钥">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+                <button class="btn sm primary" id="copyUrlBtn" onclick="copyMcpUrl(this)">复制</button>
               </div>
-              <div class="card-b">
-                <pre class="code-block" id="snippetCode">加载中...</pre>
-                <div class="btn-group" style="margin-top:12px">
-                  <button class="btn sm" onclick="copySnippet(this)">复制配置代码</button>
-                </div>
+              <div class="kv-label" style="margin-top:12px">连接鉴权密钥 (Secret Key)</div>
+              <div class="endpoint-box">
+                <div class="endpoint-text" id="overviewSecretText">••••••••••••••••</div>
+                <button class="btn sm" onclick="copyText(state.data?.secretKey || '', '已复制连接鉴权密钥', this)">复制</button>
+                <button class="btn sm" onclick="openSecretModal()">修改 / 重置</button>
+              </div>
+              <div class="btn-group" style="margin-top:14px">
+                <button class="btn" onclick="switchSection('tunnel')">配置公网隧道</button>
+                <button class="btn" onclick="switchSection('roots')">管理授权目录</button>
+                <button class="btn" onclick="switchSection('permissions')">调整权限开关</button>
               </div>
             </div>
           </div>
 
-          <div class="card" style="align-self:start">
+          <div class="card">
             <div class="card-h">
-              <h3>移动端配对</h3>
-              <span class="sub">扫码免密登录</span>
+              <h3>客户端配置片段</h3>
+              <div class="tabs" id="snippetTabs">
+                <button class="tab active" data-snip="claude">Claude / Cursor</button>
+                <button class="tab" data-snip="generic">通用 MCP</button>
+                <button class="tab" data-snip="curl">curl 测试</button>
+              </div>
             </div>
             <div class="card-b">
-              <div class="qr-wrap">
-                <div class="qr-frame">
-                  <img id="qrImg" alt="远程工作台二维码" src="/api/ui/qr" />
-                </div>
-                <div style="font-size:12.5px;color:var(--text-2);line-height:1.5">
-                  使用手机相机扫描二维码，即可直接进入当前节点的远程工作台。
-                </div>
-                <a class="btn" href="/remote/chat" style="width:100%">在当前浏览器打开工作台</a>
+              <pre class="code-block" id="snippetCode">加载中...</pre>
+              <div class="btn-group" style="margin-top:12px">
+                <button class="btn sm" onclick="copySnippet(this)">复制配置代码</button>
               </div>
             </div>
           </div>
@@ -653,7 +628,7 @@ tr:hover td{background:var(--surface-2)}
         <div class="sec-head">
           <div>
             <h2>公网隧道</h2>
-            <p>将本机 MCP 服务与远程工作台安全暴露到公网 HTTPS，支持 8 种隧道模式在线切换。</p>
+            <p>将本机 MCP 服务安全暴露到公网 HTTPS，支持 8 种隧道模式在线切换。</p>
           </div>
           <span class="tag" id="tunnelStatusTag">仅本地模式</span>
         </div>
@@ -671,13 +646,12 @@ tr:hover td{background:var(--surface-2)}
                 <button class="btn sm" onclick="copyText(state.data?.tunnel?.publicUrl || '', '已复制公网地址', this)">复制</button>
               </div>
               <div class="btn-group" style="margin-top:12px">
-                <a class="btn primary" id="tunnelOpenWorkbench" href="#" target="_blank" rel="noopener">打开公网工作台</a>
-                <button class="btn" onclick="copyMcpUrl(this)">复制公网 MCP 地址</button>
+                <button class="btn primary" onclick="copyMcpUrl(this)">复制公网 MCP 地址</button>
                 <button class="btn danger" id="tunnelStopBtn" onclick="stopTunnel()">断开隧道</button>
               </div>
             </div>
             <div id="tunnelLocalHint" style="font-size:13.5px;color:var(--text-2);line-height:1.55">
-              当前仅监听本机回环地址（127.0.0.1）。在下方选择任意隧道方式并点击「开启公网隧道」，即可获取 HTTPS 公网地址并自动更新手机配对二维码。
+              当前仅监听本机回环地址（127.0.0.1）。在下方选择任意隧道方式并点击「开启公网隧道」，即可获取 HTTPS 公网地址。
             </div>
             <div id="tunnelErrorBox" style="display:none;margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:13px"></div>
           </div>
@@ -1026,7 +1000,7 @@ tr:hover td{background:var(--surface-2)}
         </div>
 
         <div class="card">
-          <div class="card-h"><h3>节点标识与图标</h3><span class="sub">显示在 MCP 客户端与工作台顶部，修改自动持久化到 .env</span></div>
+          <div class="card-h"><h3>节点标识与图标</h3><span class="sub">显示在 MCP 客户端与管理控制台顶部，修改自动持久化到 .env</span></div>
           <div class="card-b">
             <form id="serverNameForm" class="input-row">
               <input id="serverNameInput" class="input" type="text" maxlength="80" placeholder="例如 LocalMCP (Workstation)" />
@@ -1042,7 +1016,7 @@ tr:hover td{background:var(--surface-2)}
         <div class="card">
           <div class="card-h">
             <h3>连接鉴权密钥 (Secret Key)</h3>
-            <span class="sub">用于 MCP 接入与远程工作台登录，支持手动指定任意值</span>
+            <span class="sub">用于 MCP 接入与控制台登录，支持手动指定任意值</span>
           </div>
           <div class="card-b">
             <div class="endpoint-box" style="margin-bottom:12px">
@@ -1599,7 +1573,6 @@ function renderTunnel() {
     connBox.style.display = '';
     localHint.style.display = 'none';
     document.getElementById('tunnelPublicUrl').textContent = t.publicUrl;
-    document.getElementById('tunnelOpenWorkbench').href = t.publicUrl + '/remote/chat';
   } else if (t.status === 'connecting') {
     tag.textContent = '连接中...';
     tag.className = 'tag warn';
@@ -1716,7 +1689,6 @@ async function startSelectedTunnel() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    document.getElementById('qrImg').src = '/api/ui/qr?t=' + Date.now();
     await loadAll(false);
     toast(state.data?.tunnel?.publicUrl ? '公网隧道已建立' : '隧道进程已启动');
   } catch (err) {
@@ -1768,7 +1740,6 @@ async function stopTunnel() {
   state.tunnelBusy = true;
   try {
     await api('/api/ui/admin/tunnel/stop', { method: 'POST' });
-    document.getElementById('qrImg').src = '/api/ui/qr?t=' + Date.now();
     await loadAll(false);
     toast('已断开公网隧道，切回本地模式');
   } catch (err) {
@@ -2777,7 +2748,6 @@ document.getElementById('secretKeyForm').addEventListener('submit', async (e) =>
       body: JSON.stringify({ secretKey: val })
     });
     input.value = '';
-    document.getElementById('qrImg').src = '/api/ui/qr?t=' + Date.now();
     await loadAll(false);
     toast('已保存自定义连接鉴权密钥');
   } catch (err) {
@@ -2788,7 +2758,6 @@ document.getElementById('secretKeyForm').addEventListener('submit', async (e) =>
 async function rotateRandomSecret() {
   try {
     await api('/api/ui/admin/rotate-key', { method: 'POST' });
-    document.getElementById('qrImg').src = '/api/ui/qr?t=' + Date.now();
     await loadAll(false);
     toast('已随机生成新 Secret Key');
   } catch (err) {
@@ -2944,7 +2913,6 @@ async function submitSecretModal(randomMode) {
       });
       toast('已保存自定义连接鉴权密钥');
     }
-    document.getElementById('qrImg').src = '/api/ui/qr?t=' + Date.now();
     await loadAll(false);
   } catch (err) {
     toast(err.message || '更新密钥失败', true);

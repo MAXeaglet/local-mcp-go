@@ -125,7 +125,7 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 		},
 		{
 			Name:        "agent_dispatch",
-			Description: "Dispatch a task to an agent or engine; returns sessionUrl for live Remote Workbench preview.",
+			Description: "Dispatch a task to an agent or engine.",
 			Destructive: true,
 			InputSchema: map[string]any{
 				"type":     "object",
@@ -170,7 +170,7 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 				if err != nil {
 					return core.ErrorResult(err)
 				}
-				return core.JSONResult(map[string]any{"ok": true, "task": task, "sessionUrl": task.SessionURL})
+				return core.JSONResult(map[string]any{"ok": true, "task": task})
 			},
 		},
 		{

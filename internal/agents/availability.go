@@ -207,7 +207,7 @@ func DetectEngines(sessionCounts map[string]int) []EngineStatus {
 	return out
 }
 
-// GetModelCatalog returns default model lists per engine for the Remote Workbench selector.
+// GetModelCatalog returns default model lists per engine.
 func GetModelCatalog() map[string][]ModelInfo {
 	return map[string][]ModelInfo{
 		"claude": {

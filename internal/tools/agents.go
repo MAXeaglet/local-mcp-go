@@ -53,7 +53,12 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 					if target == "" && strArg(args, "name") != "" {
 						parent := strArg(args, "parent_dir")
 						if parent == "" {
-							parent = cfg.State().AllowedRoots[0]
+							st := cfg.State()
+							if len(st.AllowedRoots) > 0 {
+								parent = st.AllowedRoots[0]
+							} else {
+								parent = st.Cwd
+							}
 						}
 						target = filepath.Join(parent, strArg(args, "name"))
 					}

@@ -75,6 +75,15 @@ type ConfigState struct {
 	TunnelMode              string
 	FrpProxyType            string
 	QuickTunnel             bool
+	AutoOpenBrowser         bool
+	CFTunnelToken           string
+	CFTunnelHostname        string
+	FRPServerAddr           string
+	FRPServerPort           int
+	FRPAuthToken            string
+	FRPCustomDomain         string
+	TSAuthKey               string
+	TSHostname              string
 	ServerName              string
 	UILanguage              string
 	DefaultShell            string
@@ -243,10 +252,15 @@ func WriteDotEnv(path string, values map[string]string) error {
 		}
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
-		return err
+	data := []byte(sb.String())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return os.WriteFile(path, data, 0o600)
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(path, data, 0o600)
+	}
+	return nil
 }
 
 func resolveServerName(rawValue, goos string) string {
@@ -263,17 +277,35 @@ func resolveServerName(rawValue, goos string) string {
 	return fmt.Sprintf("LocalMCP (%s)", PlatformLabel(goos))
 }
 
-func parseRoots(cwd, rawValue string) []string {
-	if strings.TrimSpace(rawValue) == "" {
-		rawValue = cwd
+// DetectLocalDrives returns all existing local drive roots on Windows (e.g. C:\, D:\)
+// or ["/"] on Unix-like systems.
+func DetectLocalDrives() []string {
+	if runtime.GOOS == "windows" {
+		drives := make([]string, 0, 8)
+		for ch := 'A'; ch <= 'Z'; ch++ {
+			root := fmt.Sprintf("%c:\\", ch)
+			if _, err := os.Stat(root); err == nil {
+				drives = append(drives, root)
+			}
+		}
+		return drives
 	}
-	parts := strings.Split(rawValue, string(os.PathListSeparator))
-	seen := make(map[string]struct{}, len(parts))
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
+	return []string{"/"}
+}
+
+// NormalizeRoots cleans, resolves to absolute paths, and deduplicates a list of root paths.
+func NormalizeRoots(cwd string, raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
+		}
+		// On Windows, normalize bare drive letter like "E:" to "E:\"
+		if runtime.GOOS == "windows" && len(p) == 2 && p[1] == ':' &&
+			((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+			p = strings.ToUpper(p[:1]) + `:\`
 		}
 		expanded := ExpandHome(p)
 		if !filepath.IsAbs(expanded) {
@@ -293,10 +325,21 @@ func parseRoots(cwd, rawValue string) []string {
 		seen[key] = struct{}{}
 		out = append(out, abs)
 	}
-	if len(out) == 0 {
-		out = append(out, cwd)
-	}
 	return out
+}
+
+func parseRoots(cwd, rawValue string, configured bool) []string {
+	if !configured {
+		drives := DetectLocalDrives()
+		if len(drives) > 0 {
+			return drives
+		}
+		return []string{cwd}
+	}
+	if strings.TrimSpace(rawValue) == "" {
+		return []string{}
+	}
+	return NormalizeRoots(cwd, strings.Split(rawValue, string(os.PathListSeparator)))
 }
 
 func parseCSV(raw string, lower bool, maxItems int) []string {
@@ -442,6 +485,15 @@ func NewRuntimeConfig(cwd string) *RuntimeConfig {
 		}
 	}
 
+	rootsRaw, rootsConfigured := merged["LOCAL_CONTROL_ROOTS"]
+	autoOpenBrowser := true
+	if v, ok := merged["AUTO_OPEN_BROWSER"]; ok && strings.TrimSpace(v) != "" {
+		autoOpenBrowser = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
+	}
+	if strings.TrimSpace(merged["LOCALMCP_NO_OPEN"]) == "1" {
+		autoOpenBrowser = false
+	}
+
 	rc := &RuntimeConfig{
 		baseEnv: baseEnv,
 		state: ConfigState{
@@ -469,12 +521,21 @@ func NewRuntimeConfig(cwd string) *RuntimeConfig {
 			TunnelMode:              tunnelMode,
 			FrpProxyType:            frpProxyType,
 			QuickTunnel:             connMode != "local" && IsQuickTunnelMode(tunnelMode),
+			AutoOpenBrowser:         autoOpenBrowser,
+			CFTunnelToken:           strings.TrimSpace(merged["CF_TUNNEL_TOKEN"]),
+			CFTunnelHostname:        strings.TrimSpace(merged["CF_TUNNEL_HOSTNAME"]),
+			FRPServerAddr:           strings.TrimSpace(merged["FRP_SERVER_ADDR"]),
+			FRPServerPort:           parseIntEnv(merged["FRP_SERVER_PORT"], 7000),
+			FRPAuthToken:            strings.TrimSpace(merged["FRP_AUTH_TOKEN"]),
+			FRPCustomDomain:         strings.TrimSpace(merged["FRP_CUSTOM_DOMAIN"]),
+			TSAuthKey:               strings.TrimSpace(merged["TS_AUTHKEY"]),
+			TSHostname:              strings.TrimSpace(merged["TS_HOSTNAME"]),
 			ServerName:              resolveServerName(merged["MCP_SERVER_NAME"], runtime.GOOS),
 			UILanguage:              uiLang,
 			DefaultShell:            NormalizeDefaultShell(merged["DEFAULT_SHELL"]),
 			GuideSourceMode:         strings.ToLower(strings.TrimSpace(merged["GUIDE_SOURCE_MODE"])),
 			GuideSourceFile:         ExpandHome(strings.TrimSpace(merged["GUIDE_SOURCE_FILE"])),
-			AllowedRoots:            parseRoots(cwd, merged["LOCAL_CONTROL_ROOTS"]),
+			AllowedRoots:            parseRoots(cwd, rootsRaw, rootsConfigured),
 			AllowWrites:             merged["ALLOW_WRITES"] == "1",
 			AllowShell:              merged["ALLOW_SHELL"] == "1",
 			AllowUnsafeShell:        merged["ALLOW_UNSAFE_SHELL"] == "1",
@@ -520,6 +581,35 @@ func (rc *RuntimeConfig) UpdateState(fn func(s *ConfigState)) {
 	defer rc.mu.Unlock()
 	fn(&rc.state)
 	rc.state.ConfigGeneration++
+}
+
+// SetSecretKey updates SECRET_KEY in memory, syncs secret-key.txt if present,
+// and notifies registered rotation listeners.
+func (rc *RuntimeConfig) SetSecretKey(nextKey string) {
+	rc.mu.Lock()
+	prevSecret := rc.state.SecretKey
+	prevPin := rc.state.ControlPin
+	rc.state.SecretKey = nextKey
+	rc.state.ConfigGeneration++
+	artifactDir := rc.state.ArtifactDir
+	listeners := append([]func(SecretRotationEvent){}, rc.secretListeners...)
+	rc.mu.Unlock()
+
+	if artifactDir != "" {
+		_ = os.MkdirAll(artifactDir, 0o700)
+		_ = os.WriteFile(filepath.Join(artifactDir, "secret-key.txt"), []byte(nextKey), 0o600)
+	}
+	if prevSecret != nextKey {
+		ev := SecretRotationEvent{
+			PrevSecret: prevSecret,
+			NextSecret: nextKey,
+			PrevPin:    prevPin,
+			NextPin:    prevPin,
+		}
+		for _, fn := range listeners {
+			fn(ev)
+		}
+	}
 }
 
 // OnSecretRotated registers a listener called whenever SECRET_KEY or LOCAL_CONTROL_PIN changes.
@@ -607,6 +697,33 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 		rc.state.FrpProxyType = fp
 	}
 	rc.state.QuickTunnel = rc.state.ConnectionMode != "local" && IsQuickTunnelMode(rc.state.TunnelMode)
+	if v, ok := pick("AUTO_OPEN_BROWSER"); ok && strings.TrimSpace(v) != "" {
+		rc.state.AutoOpenBrowser = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
+	}
+	if v, ok := pick("CF_TUNNEL_TOKEN"); ok {
+		rc.state.CFTunnelToken = strings.TrimSpace(v)
+	}
+	if v, ok := pick("CF_TUNNEL_HOSTNAME"); ok {
+		rc.state.CFTunnelHostname = strings.TrimSpace(v)
+	}
+	if v, ok := pick("FRP_SERVER_ADDR"); ok {
+		rc.state.FRPServerAddr = strings.TrimSpace(v)
+	}
+	if v, ok := pick("FRP_SERVER_PORT"); ok {
+		rc.state.FRPServerPort = parseIntEnv(v, 7000)
+	}
+	if v, ok := pick("FRP_AUTH_TOKEN"); ok {
+		rc.state.FRPAuthToken = strings.TrimSpace(v)
+	}
+	if v, ok := pick("FRP_CUSTOM_DOMAIN"); ok {
+		rc.state.FRPCustomDomain = strings.TrimSpace(v)
+	}
+	if v, ok := pick("TS_AUTHKEY"); ok {
+		rc.state.TSAuthKey = strings.TrimSpace(v)
+	}
+	if v, ok := pick("TS_HOSTNAME"); ok {
+		rc.state.TSHostname = strings.TrimSpace(v)
+	}
 	rc.state.ServerName = resolveServerName(pickVal("MCP_SERVER_NAME"), runtime.GOOS)
 	if lang := strings.ToLower(strings.TrimSpace(pickVal("UI_LANGUAGE"))); lang != "" {
 		rc.state.UILanguage = lang
@@ -615,7 +732,7 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	rc.state.GuideSourceMode = strings.ToLower(strings.TrimSpace(pickVal("GUIDE_SOURCE_MODE")))
 	rc.state.GuideSourceFile = ExpandHome(strings.TrimSpace(pickVal("GUIDE_SOURCE_FILE")))
 	if roots, ok := pick("LOCAL_CONTROL_ROOTS"); ok {
-		rc.state.AllowedRoots = parseRoots(rc.state.Cwd, roots)
+		rc.state.AllowedRoots = parseRoots(rc.state.Cwd, roots, true)
 	}
 	if safe := pickVal("SAFE_EXECUTABLES"); safe != "" {
 		rc.state.SafeExecutables = parseSafeExecutables(safe)
@@ -814,6 +931,8 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 		existing = make(map[string]string)
 	}
 	s := rc.state
+	existing["PORT"] = strconv.Itoa(s.Port)
+	existing["AUTO_OPEN_BROWSER"] = boolEnvStr(s.AutoOpenBrowser)
 	existing["MCP_SERVER_NAME"] = s.ServerName
 	existing["LOCAL_CONTROL_ROOTS"] = strings.Join(s.AllowedRoots, string(os.PathListSeparator))
 	existing["ALLOW_WRITES"] = boolEnvStr(s.AllowWrites)
@@ -826,6 +945,30 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	existing["CONNECTION_MODE"] = s.ConnectionMode
 	if s.TunnelMode != "" {
 		existing["TUNNEL_MODE"] = s.TunnelMode
+	}
+	if s.CFTunnelToken != "" {
+		existing["CF_TUNNEL_TOKEN"] = s.CFTunnelToken
+	}
+	if s.CFTunnelHostname != "" {
+		existing["CF_TUNNEL_HOSTNAME"] = s.CFTunnelHostname
+	}
+	if s.FRPServerAddr != "" {
+		existing["FRP_SERVER_ADDR"] = s.FRPServerAddr
+	}
+	if s.FRPServerPort > 0 {
+		existing["FRP_SERVER_PORT"] = strconv.Itoa(s.FRPServerPort)
+	}
+	if s.FRPAuthToken != "" {
+		existing["FRP_AUTH_TOKEN"] = s.FRPAuthToken
+	}
+	if s.FRPCustomDomain != "" {
+		existing["FRP_CUSTOM_DOMAIN"] = s.FRPCustomDomain
+	}
+	if s.TSAuthKey != "" {
+		existing["TS_AUTHKEY"] = s.TSAuthKey
+	}
+	if s.TSHostname != "" {
+		existing["TS_HOSTNAME"] = s.TSHostname
 	}
 	if s.SecretKey != "" {
 		existing["SECRET_KEY"] = s.SecretKey

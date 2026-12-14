@@ -35,13 +35,15 @@ Commands:
 Options:
   --port N                    Listening port (default: 8787)
   --root PATH                 Authorized root directory (repeatable via OS path delimiter)
+  --secret-key KEY            Custom connection authentication secret key (SECRET_KEY)
   --profile NAME              Isolated instance profile
   --read-only                 Disable write/shell/gui tools
   --full-control              Enable write, shell, screenshot, open, gui, and agent tools
   --local-only                Loopback only (alias for --tunnel local)
   --tunnel MODE               auto|local|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom|tailscale_funnel
   --tray                      Run lightweight system tray icon
-  --open-admin                Open browser management console (/admin) on startup
+  --open-admin                Open browser management console (/admin) on startup (default: enabled)
+  --no-open                   Do not automatically open browser on startup
   --cf-token TOKEN            Cloudflare Tunnel token
   --cf-hostname HOST          Cloudflare custom hostname
   --frp-server HOST           Custom FRP server host
@@ -85,6 +87,7 @@ func main() {
 	fs.Usage = printHelp
 	port := fs.Int("port", 0, "")
 	root := fs.String("root", "", "")
+	secretKeyFlag := fs.String("secret-key", "", "")
 	profile := fs.String("profile", "", "")
 	readOnly := fs.Bool("read-only", false, "")
 	fullControl := fs.Bool("full-control", false, "")
@@ -92,6 +95,7 @@ func main() {
 	tunnelMode := fs.String("tunnel", "", "")
 	enableTray := fs.Bool("tray", false, "")
 	openAdmin := fs.Bool("open-admin", false, "")
+	noOpen := fs.Bool("no-open", false, "")
 	cfToken := fs.String("cf-token", "", "")
 	cfHost := fs.String("cf-hostname", "", "")
 	frpServer := fs.String("frp-server", "", "")
@@ -216,6 +220,9 @@ func main() {
 	if *root != "" {
 		_ = os.Setenv("LOCAL_CONTROL_ROOTS", workDir)
 	}
+	if sk := strings.TrimSpace(*secretKeyFlag); sk != "" {
+		_ = os.Setenv("SECRET_KEY", sk)
+	}
 	if *localOnly || *tunnelMode == "local" {
 		_ = os.Setenv("CONNECTION_MODE", "local")
 		_ = os.Setenv("TUNNEL_MODE", "local")
@@ -238,6 +245,10 @@ func main() {
 	}
 
 	cfg := core.NewRuntimeConfig(workDir)
+	// Ensure initial .env exists (or save CLI-provided overrides) so config persists across restarts
+	if _, err := os.Stat(cfg.State().EnvFilePath); os.IsNotExist(err) || *secretKeyFlag != "" || *root != "" || *port > 0 {
+		_ = cfg.PersistToEnv()
+	}
 	srv := server.New(cfg)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -296,7 +307,8 @@ func main() {
 	fmt.Printf("  Remote Workbench: %s\n", workbenchURL)
 	fmt.Printf("  Admin Console:    %s\n", adminURL)
 
-	if *openAdmin {
+	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen)
+	if shouldOpen {
 		go func() {
 			time.Sleep(400 * time.Millisecond)
 			_ = tools.OpenInOS(adminURL)

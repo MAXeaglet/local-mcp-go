@@ -41,6 +41,7 @@ const (
 	wmCommand     = 0x0111
 	wmUser        = 0x0400
 	wmTrayIcon    = wmUser + 1
+	wmLButtonUp   = 0x0202
 	wmLButtonDbl  = 0x0203
 	wmRButtonUp   = 0x0205
 	nimAdd        = 0x00000000
@@ -117,7 +118,7 @@ func Run(ctx context.Context, cfg Config) {
 		switch m {
 		case wmTrayIcon:
 			switch uint32(lp) {
-			case wmLButtonDbl:
+			case wmLButtonUp, wmLButtonDbl:
 				if cfg.AdminURL != nil {
 					_ = tools.OpenInOS(cfg.AdminURL())
 				}

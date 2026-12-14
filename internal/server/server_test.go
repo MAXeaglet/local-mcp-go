@@ -290,3 +290,154 @@ func TestWorkbenchWorkspaceAttachmentsAndPersistence(t *testing.T) {
 		t.Fatalf("expected .env persistence, err=%v content=%q", err, string(envBytes))
 	}
 }
+
+func TestCustomSecretKeyAndRootManagement(t *testing.T) {
+	srv, tmp, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	// Login
+	req := httptest.NewRequest(http.MethodPost, "/api/ui/login", strings.NewReader(`{"key":"`+secret+`"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	cookie := rec.Result().Cookies()[0]
+
+	doPost := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(body)
+		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if cookies := w.Result().Cookies(); len(cookies) > 0 {
+			cookie = cookies[0]
+		}
+		return w
+	}
+
+	// 1. Reject whitespace in custom secret key
+	w := doPost("/api/ui/admin/config", map[string]any{"secretKey": "bad key with spaces"})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for whitespace secretKey, got %d", w.Code)
+	}
+
+	// 2. Set custom secret key via /api/ui/admin/config
+	w = doPost("/api/ui/admin/config", map[string]any{"secretKey": "my-custom-key-2026"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting custom secretKey, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := srv.Config.State().SecretKey; got != "my-custom-key-2026" {
+		t.Fatalf("expected secretKey my-custom-key-2026, got %q", got)
+	}
+
+	// 3. Set custom secret key via /api/ui/admin/rotate-key
+	w = doPost("/api/ui/admin/rotate-key", map[string]any{"secretKey": "rotated-custom-999"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on custom rotate-key, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := srv.Config.State().SecretKey; got != "rotated-custom-999" {
+		t.Fatalf("expected secretKey rotated-custom-999, got %q", got)
+	}
+
+	// 4. Create missing directory and authorize it
+	newDir := filepath.Join(tmp, "brand-new-root")
+	w = doPost("/api/ui/admin/config", map[string]any{
+		"allowedRoots":      []string{tmp, newDir},
+		"createMissingDirs": true,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 adding+creating root, got %d: %s", w.Code, w.Body.String())
+	}
+	if st, err := os.Stat(newDir); err != nil || !st.IsDir() {
+		t.Fatalf("expected %s to be created as dir, err=%v", newDir, err)
+	}
+
+	// 5. Delete all roots (allow empty list) and persist across reload
+	w = doPost("/api/ui/admin/config", map[string]any{
+		"allowedRoots": []string{},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 clearing roots, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(srv.Config.State().AllowedRoots) != 0 {
+		t.Fatalf("expected 0 allowedRoots after clear, got %v", srv.Config.State().AllowedRoots)
+	}
+	srv.Config.Reload(true)
+	if len(srv.Config.State().AllowedRoots) != 0 {
+		t.Fatalf("expected 0 allowedRoots after reload, got %v", srv.Config.State().AllowedRoots)
+	}
+
+	// 6. Auto-detect local drives when LOCAL_CONTROL_ROOTS is unset
+	freshDir := t.TempDir()
+	origRoots, hadRoots := os.LookupEnv("LOCAL_CONTROL_ROOTS")
+	_ = os.Unsetenv("LOCAL_CONTROL_ROOTS")
+	defer func() {
+		if hadRoots {
+			_ = os.Setenv("LOCAL_CONTROL_ROOTS", origRoots)
+		}
+	}()
+	freshCfg := core.NewRuntimeConfig(freshDir)
+	drives := core.DetectLocalDrives()
+	if len(drives) == 0 {
+		t.Fatalf("expected DetectLocalDrives to return at least 1 drive")
+	}
+	if len(freshCfg.State().AllowedRoots) != len(drives) {
+		t.Fatalf("expected default AllowedRoots to match DetectLocalDrives (%v), got %v", drives, freshCfg.State().AllowedRoots)
+	}
+
+	// 7. Opening /admin?secret-key=... issues session cookie & redirects to clean /admin
+	req = httptest.NewRequest(http.MethodGet, "/admin?secret-key=rotated-custom-999", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/admin" {
+		t.Fatalf("expected 302 redirect to /admin, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	adminCookies := rec.Result().Cookies()
+	if len(adminCookies) == 0 {
+		t.Fatalf("expected session cookie to be issued on /admin?secret-key=...")
+	}
+	// Using issued cookie, /api/ui/admin/browse-dirs should work
+	req = httptest.NewRequest(http.MethodGet, "/api/ui/admin/browse-dirs?path="+tmp, nil)
+	req.AddCookie(adminCookies[0])
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on browse-dirs, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 8. Save port + autoOpenBrowser, tunnel options, and explicit /api/ui/admin/save
+	w = doPost("/api/ui/admin/config", map[string]any{
+		"port":            3901,
+		"autoOpenBrowser": false,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) {
+		t.Fatalf("expected 200 with savedAt on port/autoOpenBrowser update, got %d: %s", w.Code, w.Body.String())
+	}
+	w = doPost("/api/ui/admin/tunnel/save", map[string]any{
+		"cfHostname": "mcp.example.com",
+		"frpServer":  "1.2.3.4",
+		"frpPort":    7000,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) {
+		t.Fatalf("expected 200 with savedAt on tunnel/save, got %d: %s", w.Code, w.Body.String())
+	}
+	w = doPost("/api/ui/admin/save", map[string]any{})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) {
+		t.Fatalf("expected 200 with savedAt on admin/save, got %d: %s", w.Code, w.Body.String())
+	}
+	envBytes, err := os.ReadFile(filepath.Join(tmp, ".env"))
+	if err != nil {
+		t.Fatalf("failed reading .env: %v", err)
+	}
+	envText := string(envBytes)
+	for _, want := range []string{
+		"PORT=3901",
+		"AUTO_OPEN_BROWSER=0",
+		"CF_TUNNEL_HOSTNAME=mcp.example.com",
+		"FRP_SERVER_ADDR=1.2.3.4",
+		"FRP_SERVER_PORT=7000",
+	} {
+		if !strings.Contains(envText, want) {
+			t.Fatalf("expected .env to contain %q, got:\n%s", want, envText)
+		}
+	}
+}

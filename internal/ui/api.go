@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 	"github.com/ssesweb/local-mcp-go/internal/agents"
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/sessions"
+	"github.com/ssesweb/local-mcp-go/internal/tools"
 	"github.com/ssesweb/local-mcp-go/internal/webrtc"
 )
 
@@ -250,6 +253,11 @@ func (u *Router) isUIAuthenticated(w http.ResponseWriter, r *http.Request, allow
 		return true
 	}
 	if u.auth.HasValidSecretKey(r) {
+		if w != nil {
+			if valid, _ := u.auth.VerifyUISessionCookie(r); !valid {
+				u.auth.IssueUISessionCookie(w, r)
+			}
+		}
 		return true
 	}
 	if valid, refresh := u.auth.VerifyUISessionCookie(r); valid {
@@ -309,6 +317,11 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(core.RenderAuthLoginPage(u.config.State().ServerName, "/admin", "")))
+			return true
+		}
+		// Strip ?secret-key= from browser URL once session cookie is issued
+		if r.Method == http.MethodGet && (r.URL.Query().Get("secret-key") != "" || r.URL.Query().Get("key") != "") {
+			http.Redirect(w, r, "/admin", http.StatusFound)
 			return true
 		}
 		s := u.config.State()
@@ -585,7 +598,11 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		target := body.Path
 		if target == "" && body.Name != "" {
-			target = filepath.Join(s.AllowedRoots[0], body.Name)
+			base := s.Cwd
+			if len(s.AllowedRoots) > 0 {
+				base = s.AllowedRoots[0]
+			}
+			target = filepath.Join(base, body.Name)
 		}
 		resolved, err := u.config.ResolveAllowedPath(target, false, "write")
 		if err != nil {
@@ -903,6 +920,11 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 				guideContent = string(b)
 			}
 		}
+		rootStatus := make(map[string]bool, len(s.AllowedRoots))
+		for _, root := range s.AllowedRoots {
+			st, err := os.Stat(root)
+			rootStatus[root] = err == nil && st.IsDir()
+		}
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"deviceId":       s.DeviceID,
@@ -912,15 +934,19 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"port":           s.Port,
 			"host":           s.Host,
 			"mcpPath":        s.McpPath,
-			"connectionMode": s.ConnectionMode,
-			"tunnelMode":     s.TunnelMode,
+			"connectionMode":  s.ConnectionMode,
+			"tunnelMode":      s.TunnelMode,
+			"autoOpenBrowser": s.AutoOpenBrowser,
 			"publicMcpUrl":   s.PublicMcpURL,
 			"startedAt":      s.StartedAt.Format(time.RFC3339),
 			"uptimeSeconds":  int(time.Since(s.StartedAt).Seconds()),
 			"hasControlPin":  u.config.HasConfiguredControlPin(),
 			"envFilePath":    s.EnvFilePath,
 			"mcpUrl":         mcpURL,
+			"secretKey":      s.SecretKey,
 			"allowedRoots":   s.AllowedRoots,
+			"rootStatus":     rootStatus,
+			"localDrives":    core.DetectLocalDrives(),
 			"engines":        slow.engines,
 			"tunnel":         u.tunnel.Snapshot(),
 			"quota":          slow.quota,
@@ -946,15 +972,45 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/config":
 		var body struct {
-			Permissions  map[string]bool `json:"permissions"`
-			AllowedRoots []string        `json:"allowedRoots"`
-			ServerName   *string         `json:"serverName"`
-			ControlPin   *string         `json:"controlPin"`
-			IconPreset   *string         `json:"iconPreset"`
+			Permissions       map[string]bool `json:"permissions"`
+			AllowedRoots      *[]string       `json:"allowedRoots"`
+			CreateMissingDirs bool            `json:"createMissingDirs"`
+			ServerName        *string         `json:"serverName"`
+			ControlPin        *string         `json:"controlPin"`
+			SecretKey         *string         `json:"secretKey"`
+			IconPreset        *string         `json:"iconPreset"`
+			Port              *int            `json:"port"`
+			AutoOpenBrowser   *bool           `json:"autoOpenBrowser"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
 			return
+		}
+		if body.Port != nil && (*body.Port < 1 || *body.Port > 65535) {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "端口号必须在 1 - 65535 之间"}, nil)
+			return
+		}
+		var nextSecret string
+		if body.SecretKey != nil {
+			nextSecret = strings.TrimSpace(*body.SecretKey)
+			if nextSecret == "" || strings.ContainsAny(nextSecret, " \t\r\n") {
+				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "连接鉴权密钥不能为空，且不能包含空白字符"}, nil)
+				return
+			}
+		}
+		var normalizedRoots []string
+		if body.AllowedRoots != nil {
+			normalizedRoots = core.NormalizeRoots(s.Cwd, *body.AllowedRoots)
+			if body.CreateMissingDirs {
+				for _, dir := range normalizedRoots {
+					if _, err := os.Stat(dir); os.IsNotExist(err) {
+						if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+							core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("创建目录失败 %s: %v", dir, mkErr)}, nil)
+							return
+						}
+					}
+				}
+			}
 		}
 		u.config.UpdateState(func(st *core.ConfigState) {
 			if body.Permissions != nil {
@@ -980,8 +1036,8 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 					st.AllowAgents = v
 				}
 			}
-			if len(body.AllowedRoots) > 0 {
-				st.AllowedRoots = body.AllowedRoots
+			if body.AllowedRoots != nil {
+				st.AllowedRoots = normalizedRoots
 			}
 			if body.ServerName != nil {
 				name := strings.TrimSpace(*body.ServerName)
@@ -998,12 +1054,36 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			if body.IconPreset != nil {
 				st.CustomIconPath = strings.TrimSpace(*body.IconPreset)
 			}
+			if body.Port != nil {
+				st.Port = *body.Port
+			}
+			if body.AutoOpenBrowser != nil {
+				st.AutoOpenBrowser = *body.AutoOpenBrowser
+			}
 		})
-		_ = u.config.PersistToEnv()
+		if body.SecretKey != nil {
+			u.config.SetSecretKey(nextSecret)
+			u.auth.IssueUISessionCookie(w, r)
+		}
+		if err := u.config.PersistToEnv(); err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			return
+		}
 		if u.onToolsChanged != nil {
 			u.onToolsChanged()
 		}
-		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "persisted": true}, nil)
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "persisted": true, "savedAt": time.Now().Format(time.RFC3339)}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/save":
+		if err := u.config.PersistToEnv(); err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"envFilePath": u.config.State().EnvFilePath,
+			"savedAt":     time.Now().Format(time.RFC3339),
+		}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/reload":
 		reloaded := u.config.Reload(true)
@@ -1013,15 +1093,41 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "reloaded": reloaded}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/rotate-key":
-		b := make([]byte, 24)
-		_, _ = rand.Read(b)
-		nextKey := hex.EncodeToString(b)
-		u.config.UpdateState(func(st *core.ConfigState) {
-			st.SecretKey = nextKey
-		})
-		_ = u.config.PersistToEnv()
+		var body struct {
+			SecretKey string `json:"secretKey"`
+		}
+		_ = readJSONBody(r, &body)
+		nextKey := strings.TrimSpace(body.SecretKey)
+		if nextKey != "" {
+			if strings.ContainsAny(nextKey, " \t\r\n") {
+				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "连接鉴权密钥不能包含空白字符"}, nil)
+				return
+			}
+		} else {
+			b := make([]byte, 24)
+			_, _ = rand.Read(b)
+			nextKey = hex.EncodeToString(b)
+		}
+		u.config.SetSecretKey(nextKey)
+		if err := u.config.PersistToEnv(); err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			return
+		}
 		u.auth.IssueUISessionCookie(w, r)
-		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true}, nil)
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "secretKey": nextKey, "savedAt": time.Now().Format(time.RFC3339)}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/tunnel/save":
+		var req core.TunnelOptions
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		u.tunnel.SaveOptions(req)
+		if err := u.config.PersistToEnv(); err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存隧道配置失败: " + err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": u.tunnel.Snapshot(), "savedAt": time.Now().Format(time.RFC3339)}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/tunnel/start":
 		var req core.TunnelOptions
@@ -1029,13 +1135,18 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
 			return
 		}
+		u.tunnel.SaveOptions(req)
 		snap, err := u.tunnel.Start(context.Background(), req)
 		if err != nil {
+			_ = u.config.PersistToEnv()
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "tunnel": snap}, nil)
 			return
 		}
-		_ = u.config.PersistToEnv()
-		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": snap}, nil)
+		if err := u.config.PersistToEnv(); err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": snap, "savedAt": time.Now().Format(time.RFC3339)}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/tunnel/stop":
 		u.tunnel.Stop()
@@ -1138,6 +1249,111 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "nodes": req.Nodes}, nil)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/browse-dirs":
+		rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+		drives := core.DetectLocalDrives()
+		home, _ := os.UserHomeDir()
+		if rawPath == "" {
+			items := make([]map[string]any, 0, len(drives)+2)
+			for _, d := range drives {
+				items = append(items, map[string]any{"name": d, "path": d, "kind": "drive"})
+			}
+			core.SendJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"path":    "",
+				"parent":  "",
+				"home":    home,
+				"cwd":     s.Cwd,
+				"drives":  drives,
+				"entries": items,
+			}, nil)
+			return
+		}
+		expanded := core.ExpandHome(rawPath)
+		if runtime.GOOS == "windows" && len(expanded) == 2 && expanded[1] == ':' {
+			expanded += `\`
+		}
+		abs, err := filepath.Abs(expanded)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		dirEntries, err := os.ReadDir(abs)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无法读取目录: " + err.Error()}, nil)
+			return
+		}
+		items := make([]map[string]any, 0, len(dirEntries))
+		for _, e := range dirEntries {
+			if !e.IsDir() {
+				continue
+			}
+			items = append(items, map[string]any{
+				"name": e.Name(),
+				"path": filepath.Join(abs, e.Name()),
+				"kind": "dir",
+			})
+		}
+		sort.Slice(items, func(i, j int) bool {
+			return strings.ToLower(items[i]["name"].(string)) < strings.ToLower(items[j]["name"].(string))
+		})
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			parent = "" // at drive/filesystem root; go back to drives list
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"path":    abs,
+			"parent":  parent,
+			"home":    home,
+			"cwd":     s.Cwd,
+			"drives":  drives,
+			"entries": items,
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/mkdir":
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		target := strings.TrimSpace(body.Path)
+		if target == "" {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "目录路径不能为空"}, nil)
+			return
+		}
+		abs, err := filepath.Abs(core.ExpandHome(target))
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		if err := os.MkdirAll(abs, 0o755); err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "path": abs}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/open-path":
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := readJSONBody(r, &body); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		target := strings.TrimSpace(body.Path)
+		if target == "" {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "路径不能为空"}, nil)
+			return
+		}
+		if err := tools.OpenInOS(target); err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true}, nil)
 
 	case r.Method == http.MethodGet && p == "/api/ui/admin/update-check":
 		core.SendJSON(w, http.StatusOK, core.CheckUpstreamRelease(r.Context()), nil)

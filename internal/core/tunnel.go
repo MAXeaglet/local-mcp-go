@@ -95,6 +95,10 @@ func NewTunnelManager(cfg *RuntimeConfig) *TunnelManager {
 		status = "connected"
 		pubBase = strings.TrimSuffix(st.PublicMcpURL, st.McpPath)
 	}
+	frpPort := st.FRPServerPort
+	if frpPort <= 0 {
+		frpPort = 7000
+	}
 	return &TunnelManager{
 		config:    cfg,
 		status:    status,
@@ -102,16 +106,66 @@ func NewTunnelManager(cfg *RuntimeConfig) *TunnelManager {
 		publicURL: pubBase,
 		opts: TunnelOptions{
 			Mode:       mode,
-			CFToken:    os.Getenv("CF_TUNNEL_TOKEN"),
-			CFHostname: os.Getenv("CF_TUNNEL_HOSTNAME"),
-			FRPServer:  os.Getenv("FRP_SERVER_ADDR"),
-			FRPPort:    7000,
-			FRPToken:   os.Getenv("FRP_AUTH_TOKEN"),
-			FRPDomain:  os.Getenv("FRP_CUSTOM_DOMAIN"),
-			TSAuthKey:  os.Getenv("TS_AUTHKEY"),
-			TSHostname: os.Getenv("TS_HOSTNAME"),
+			CFToken:    st.CFTunnelToken,
+			CFHostname: st.CFTunnelHostname,
+			FRPServer:  st.FRPServerAddr,
+			FRPPort:    frpPort,
+			FRPToken:   st.FRPAuthToken,
+			FRPDomain:  st.FRPCustomDomain,
+			TSAuthKey:  st.TSAuthKey,
+			TSHostname: st.TSHostname,
 		},
 	}
+}
+
+// SaveOptions merges non-empty tunnel options into TunnelManager and RuntimeConfig.
+func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
+	tm.mu.Lock()
+	if opts.Mode != "" {
+		tm.opts.Mode = opts.Mode
+	}
+	if opts.CFToken != "" {
+		tm.opts.CFToken = opts.CFToken
+	}
+	if opts.CFHostname != "" {
+		tm.opts.CFHostname = opts.CFHostname
+	}
+	if opts.FRPServer != "" {
+		tm.opts.FRPServer = opts.FRPServer
+	}
+	if opts.FRPPort > 0 {
+		tm.opts.FRPPort = opts.FRPPort
+	}
+	if opts.FRPToken != "" {
+		tm.opts.FRPToken = opts.FRPToken
+	}
+	if opts.FRPDomain != "" {
+		tm.opts.FRPDomain = opts.FRPDomain
+	}
+	if opts.TSAuthKey != "" {
+		tm.opts.TSAuthKey = opts.TSAuthKey
+	}
+	if opts.TSHostname != "" {
+		tm.opts.TSHostname = opts.TSHostname
+	}
+	saved := tm.opts
+	tm.mu.Unlock()
+
+	tm.config.UpdateState(func(st *ConfigState) {
+		if saved.Mode != "" {
+			st.TunnelMode = saved.Mode
+		}
+		st.CFTunnelToken = saved.CFToken
+		st.CFTunnelHostname = saved.CFHostname
+		st.FRPServerAddr = saved.FRPServer
+		if saved.FRPPort > 0 {
+			st.FRPServerPort = saved.FRPPort
+		}
+		st.FRPAuthToken = saved.FRPToken
+		st.FRPCustomDomain = saved.FRPDomain
+		st.TSAuthKey = saved.TSAuthKey
+		st.TSHostname = saved.TSHostname
+	})
 }
 
 func exeExt() string {

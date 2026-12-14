@@ -71,6 +71,7 @@ type TunnelManager struct {
 	mu               sync.Mutex
 	cmd              *exec.Cmd
 	cancel           context.CancelFunc
+	releaseChild     func()
 	status           string
 	mode             string
 	resolvedProvider string
@@ -589,9 +590,15 @@ func (m *TunnelManager) stopLocked() {
 		m.cancel()
 		m.cancel = nil
 	}
-	if m.cmd != nil && m.cmd.Process != nil {
-		_ = m.cmd.Process.Kill()
+	if m.cmd != nil {
+		if m.cmd.Process != nil {
+			_ = m.cmd.Process.Kill()
+		}
 		m.cmd = nil
+	}
+	if m.releaseChild != nil {
+		m.releaseChild()
+		m.releaseChild = nil
 	}
 }
 
@@ -704,7 +711,11 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		if frpPort <= 0 {
 			frpPort = 7000
 		}
-		toml := fmt.Sprintf("serverAddr = %q\nserverPort = %d\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = \"localmcp-%d\"\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n",
+		// loginFailExit defaults to true in frp: a single transient failure to
+		// reach the FRP server at startup makes frpc exit immediately with code 1
+		// (surfaced as "隧道进程已退出: exit status 1"). Disable it so frpc keeps
+		// retrying instead of leaving the tunnel permanently dead.
+		toml := fmt.Sprintf("serverAddr = %q\nserverPort = %d\nloginFailExit = false\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = \"localmcp-%d\"\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n",
 			merged.FRPServer, frpPort, merged.FRPToken, st.Port, st.Port, merged.FRPDomain)
 		tomlPath := filepath.Join(st.ArtifactDir, "frpc.toml")
 		_ = os.MkdirAll(filepath.Dir(tomlPath), 0o700)
@@ -780,11 +791,34 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		return m.Snapshot(), err
 	}
 
+	release, bindErr := bindChildLifetime(cmd)
+	if bindErr != nil {
+		release = func() {}
+	}
+
 	m.mu.Lock()
 	m.cmd = cmd
 	m.cancel = cancel
+	m.releaseChild = release
 	m.resolvedProvider = resolved
 	m.mu.Unlock()
+
+	// Keep the most recent child output so that if the tunnel client dies we can
+	// report the actual reason in the UI instead of a bare "exit status 1".
+	var outMu sync.Mutex
+	var outTail []string
+	record := func(line string) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return
+		}
+		outMu.Lock()
+		outTail = append(outTail, line)
+		if len(outTail) > 12 {
+			outTail = outTail[len(outTail)-12:]
+		}
+		outMu.Unlock()
+	}
 
 	urlCh := make(chan string, 1)
 	scan := func(r io.Reader) {
@@ -794,6 +828,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			line := sc.Text()
+			record(line)
 			if match := tunnelHTTPSURLRe.FindString(line); match != "" {
 				if strings.Contains(match, "trycloudflare.com") || strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
 					u := strings.TrimRight(match, "/")
@@ -811,16 +846,28 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	go func() {
 		err := cmd.Wait()
+		var release func()
 		m.mu.Lock()
 		if m.cmd == cmd {
 			m.cmd = nil
 			m.cancel = nil
+			release = m.releaseChild
+			m.releaseChild = nil
 			if m.status != "local" {
 				m.status = "error"
+				detail := ""
+				outMu.Lock()
+				if len(outTail) > 0 {
+					detail = strings.Join(outTail, " | ")
+				}
+				outMu.Unlock()
 				if err != nil {
 					m.lastError = "隧道进程已退出: " + err.Error()
 				} else {
 					m.lastError = "隧道进程已意外退出"
+				}
+				if detail != "" {
+					m.lastError += "（" + detail + "）"
 				}
 				m.publicURL = ""
 				m.config.UpdateState(func(cs *ConfigState) {
@@ -829,6 +876,9 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			}
 		}
 		m.mu.Unlock()
+		if release != nil {
+			release()
+		}
 	}()
 
 	if fixedURL != "" {

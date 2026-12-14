@@ -1572,6 +1572,7 @@ function applyTheme(theme, { persist = true } = {}) {
   if (persist) {
     try {
       localStorage.setItem(THEME_STORAGE_KEY, mode);
+      localStorage.setItem("localmcp-admin-theme", mode);
     } catch {}
   }
   const dark = resolveDarkFromMode(mode);
@@ -1581,7 +1582,7 @@ function applyTheme(theme, { persist = true } = {}) {
   root.style.colorScheme = dark ? "dark" : "light";
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute("content", dark ? "#151412" : "#ffffff");
+    metaTheme.setAttribute("content", dark ? "#0b0d10" : "#ffffff");
   }
   return dark;
 }

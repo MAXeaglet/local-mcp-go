@@ -23,58 +23,60 @@ const adminConsoleTemplate = `<!doctype html>
 <title>__SERVER_NAME__ · 控制台</title>
 <script>
 (function(){
-  const saved = localStorage.getItem('localmcp-admin-theme') || 'auto';
+  const saved = localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto';
   if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
 })();
 </script>
 <style>
 :root{
   color-scheme:light dark;
-  --bg:#fafafa;--surface:#ffffff;--surface-2:#f4f4f5;--surface-3:#e4e4e7;
-  --border:rgba(9,9,11,.09);--border-strong:rgba(9,9,11,.16);
-  --text:#09090b;--text-2:#52525b;--text-3:#71717a;
-  --accent:#18181b;--accent-hover:#27272a;--accent-fg:#fafafa;
-  --focus:#2563eb;--ring:rgba(37,99,235,.20);
-  --ok:#16a34a;--ok-bg:rgba(22,163,74,.10);
-  --warn:#d97706;--warn-bg:rgba(217,119,6,.11);
+  --bg:#f8f9fa;--surface:#ffffff;--surface-2:#f1f3f5;--surface-3:#e2e8f0;
+  --border:rgba(15,23,42,.08);--border-strong:rgba(15,23,42,.15);
+  --text:#0f172a;--text-2:#475569;--text-3:#64748b;
+  --accent:#0f172a;--accent-hover:#1e293b;--accent-fg:#ffffff;
+  --focus:#2563eb;--ring:rgba(37,99,235,.22);--focus-soft:rgba(37,99,235,.09);
+  --ok:#15803d;--ok-bg:rgba(22,163,74,.10);
+  --warn:#b45309;--warn-bg:rgba(217,119,6,.11);
   --err:#dc2626;--err-bg:rgba(220,38,38,.09);--err-border:rgba(220,38,38,.24);
-  --code-bg:#f4f4f5;
-  --shadow-sm:0 1px 2px rgba(9,9,11,.04);
-  --shadow-lg:0 12px 32px -8px rgba(9,9,11,.14),0 2px 6px rgba(9,9,11,.06);
+  --code-bg:#f1f5f9;
+  --shadow-sm:0 1px 2px rgba(15,23,42,.04);
+  --shadow-lg:0 14px 36px -10px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.05);
   --radius:12px;--radius-sm:8px;
-  --mono:"JetBrains Mono","Cascadia Code",ui-monospace,SFMono-Regular,Consolas,monospace;
-  --sans:"Inter","Segoe UI Variable","PingFang SC",-apple-system,BlinkMacSystemFont,sans-serif;
+  --mono:"JetBrains Mono","Cascadia Code","SFMono-Regular",ui-monospace,Consolas,monospace;
+  --sans:"Inter","Segoe UI Variable","SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",-apple-system,BlinkMacSystemFont,sans-serif;
 }
 @media(prefers-color-scheme:dark){
   :root:not([data-theme="light"]){
-    --bg:#09090b;--surface:#111113;--surface-2:#18181b;--surface-3:#27272a;
-    --border:rgba(255,255,255,.08);--border-strong:rgba(255,255,255,.15);
-    --text:#fafafa;--text-2:#a1a1aa;--text-3:#71717a;
-    --accent:#fafafa;--accent-hover:#e4e4e7;--accent-fg:#09090b;
-    --focus:#60a5fa;--ring:rgba(96,165,250,.24);
-    --ok:#22c55e;--ok-bg:rgba(34,197,94,.14);
-    --warn:#f59e0b;--warn-bg:rgba(245,158,11,.15);
+    --bg:#0b0d10;--surface:#12161c;--surface-2:#191f28;--surface-3:#262f3d;
+    --border:rgba(241,245,249,.08);--border-strong:rgba(241,245,249,.15);
+    --text:#f1f5f9;--text-2:#94a3b8;--text-3:#64748b;
+    --accent:#f8fafc;--accent-hover:#e2e8f0;--accent-fg:#0f172a;
+    --focus:#3b82f6;--ring:rgba(59,130,246,.28);--focus-soft:rgba(59,130,246,.14);
+    --ok:#4ade80;--ok-bg:rgba(34,197,94,.14);
+    --warn:#fbbf24;--warn-bg:rgba(245,158,11,.15);
     --err:#f87171;--err-bg:rgba(248,113,113,.13);--err-border:rgba(248,113,113,.28);
-    --code-bg:#0d0d10;
-    --shadow-sm:0 1px 2px rgba(0,0,0,.3);
-    --shadow-lg:0 16px 40px -10px rgba(0,0,0,.6);
+    --code-bg:#0d1117;
+    --shadow-sm:0 1px 2px rgba(0,0,0,.32);
+    --shadow-lg:0 18px 44px -12px rgba(0,0,0,.64);
   }
 }
 :root[data-theme="dark"]{
   color-scheme:dark;
-  --bg:#09090b;--surface:#111113;--surface-2:#18181b;--surface-3:#27272a;
-  --border:rgba(255,255,255,.08);--border-strong:rgba(255,255,255,.15);
-  --text:#fafafa;--text-2:#a1a1aa;--text-3:#71717a;
-  --accent:#fafafa;--accent-hover:#e4e4e7;--accent-fg:#09090b;
-  --focus:#60a5fa;--ring:rgba(96,165,250,.24);
-  --ok:#22c55e;--ok-bg:rgba(34,197,94,.14);
-  --warn:#f59e0b;--warn-bg:rgba(245,158,11,.15);
+  --bg:#0b0d10;--surface:#12161c;--surface-2:#191f28;--surface-3:#262f3d;
+  --border:rgba(241,245,249,.08);--border-strong:rgba(241,245,249,.15);
+  --text:#f1f5f9;--text-2:#94a3b8;--text-3:#64748b;
+  --accent:#f8fafc;--accent-hover:#e2e8f0;--accent-fg:#0f172a;
+  --focus:#3b82f6;--ring:rgba(59,130,246,.28);--focus-soft:rgba(59,130,246,.14);
+  --ok:#4ade80;--ok-bg:rgba(34,197,94,.14);
+  --warn:#fbbf24;--warn-bg:rgba(245,158,11,.15);
   --err:#f87171;--err-bg:rgba(248,113,113,.13);--err-border:rgba(248,113,113,.28);
-  --code-bg:#0d0d10;
-  --shadow-sm:0 1px 2px rgba(0,0,0,.3);
-  --shadow-lg:0 16px 40px -10px rgba(0,0,0,.6);
+  --code-bg:#0d1117;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.32);
+  --shadow-lg:0 18px 44px -12px rgba(0,0,0,.64);
 }
 :root[data-theme="light"]{color-scheme:light}
+:is(button,a,input,textarea,.switch):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.input:focus-visible,.textarea:focus-visible{outline:none}
 
 *{box-sizing:border-box}
 html,body{height:100%}
@@ -350,7 +352,9 @@ tr:hover td{background:var(--surface-2)}
 .modal{
   width:min(440px,100%);background:var(--surface);border:1px solid var(--border-strong);
   border-radius:var(--radius);box-shadow:var(--shadow-lg);overflow:hidden;
+  animation:modalIn .16s cubic-bezier(.16,1,.3,1);
 }
+@keyframes modalIn{from{opacity:0;transform:scale(.97) translateY(4px)}to{opacity:1;transform:none}}
 .modal.wide{width:min(600px,100%)}
 .dir-list{
   border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);
@@ -441,7 +445,7 @@ tr:hover td{background:var(--surface-2)}
       </button>
       <div class="nav-group">扩展与监控</div>
       <button class="nav-btn" data-sec="skills">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
         <span>技能与规则</span>
         <span class="nav-badge tnum" id="navSkillCount">0</span>
       </button>
@@ -616,11 +620,11 @@ tr:hover td{background:var(--surface-2)}
               <div class="field-label">公网访问地址</div>
               <div class="endpoint-box">
                 <div class="endpoint-text" id="tunnelPublicUrl">-</div>
-                <button class="btn sm" onclick="copyText(state.data?.tunnel?.publicUrl || '', '已复制公网地址')">复制</button>
+                <button class="btn sm" onclick="copyText(state.data?.tunnel?.publicUrl || '', '已复制公网地址', this)">复制</button>
               </div>
               <div class="btn-group" style="margin-top:12px">
                 <a class="btn primary" id="tunnelOpenWorkbench" href="#" target="_blank" rel="noopener">打开公网工作台</a>
-                <button class="btn" onclick="copyMcpUrl()">复制公网 MCP 地址</button>
+                <button class="btn" onclick="copyMcpUrl(this)">复制公网 MCP 地址</button>
                 <button class="btn danger" id="tunnelStopBtn" onclick="stopTunnel()">断开隧道</button>
               </div>
             </div>
@@ -837,7 +841,7 @@ tr:hover td{background:var(--surface-2)}
               <button class="btn icon sm" type="button" onclick="toggleReveal()" title="显示或隐藏密钥">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               </button>
-              <button class="btn sm" type="button" onclick="copyText(state.data?.secretKey || '', '已复制连接鉴权密钥')">复制</button>
+              <button class="btn sm" type="button" onclick="copyText(state.data?.secretKey || '', '已复制连接鉴权密钥', this)">复制</button>
             </div>
             <form id="secretKeyForm" class="input-row">
               <input id="secretKeyInput" class="input mono" type="text" placeholder="输入自定义连接鉴权密钥（不含空格）" autocomplete="off" />
@@ -2016,18 +2020,27 @@ async function createMissingRoot(idx) {
   }
 }
 
+function openConfirm(title, desc, onConfirm, confirmLabel) {
+  document.getElementById('modalTitle').textContent = title || '确认操作';
+  document.getElementById('modalDesc').textContent = desc || '';
+  const btn = document.getElementById('modalConfirmBtn');
+  btn.textContent = confirmLabel || '确认';
+  btn.onclick = async () => {
+    closeModal();
+    if (typeof onConfirm === 'function') await onConfirm();
+  };
+  document.getElementById('confirmModal').classList.add('open');
+}
+
 function confirmClearAllRoots() {
   const count = (state.data?.allowedRoots || []).length;
   if (!count) return;
-  document.getElementById('modalTitle').textContent = '清空所有授权目录？';
-  document.getElementById('modalDesc').textContent = '将移除当前全部 ' + count + ' 个授权目录（不会删除磁盘文件）。清空后外部客户端将无法读写本地文件，直到您重新添加目录或点击「一键加入本机所有盘」。';
-  const btn = document.getElementById('modalConfirmBtn');
-  btn.textContent = '确认清空';
-  btn.onclick = async () => {
-    closeModal();
-    await clearAllRoots();
-  };
-  document.getElementById('confirmModal').classList.add('open');
+  openConfirm(
+    '清空所有授权目录？',
+    '将移除当前全部 ' + count + ' 个授权目录（不会删除磁盘文件）。清空后外部客户端将无法读写本地文件，直到您重新添加目录或点击「一键加入本机所有盘」。',
+    clearAllRoots,
+    '确认清空'
+  );
 }
 
 const dirPicker = { path: '', parent: '', home: '', cwd: '', entries: [] };
@@ -2396,9 +2409,6 @@ async function submitSecretModal(randomMode) {
 document.getElementById('secretModal').addEventListener('click', (e) => {
   if (e.target.id === 'secretModal') closeSecretModal();
 });
-document.getElementById('dirPickerModal').addEventListener('click', (e) => {
-  if (e.target.id === 'dirPickerModal') closeDirPicker();
-});
 document.getElementById('modalSecretInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); submitSecretModal(false); }
 });
@@ -2416,6 +2426,14 @@ document.getElementById('confirmModal').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeModal();
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = (document.activeElement?.tagName || '').toLowerCase();
+    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+      const activeSec = document.querySelector('.section.active')?.id;
+      const target = activeSec === 'sec-skills' ? document.getElementById('skillSearch') : (activeSec === 'sec-logs' ? document.getElementById('logSearch') : null);
+      if (target) { e.preventDefault(); target.focus(); target.select(); }
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     if (document.activeElement && document.activeElement.id === 'guideEditor') return;
     e.preventDefault();
@@ -2472,18 +2490,19 @@ document.querySelectorAll('#logStatusTabs .tab').forEach(tab => {
 
 function setTheme(mode) {
   localStorage.setItem('localmcp-admin-theme', mode);
+  localStorage.setItem('lmcp_ui_theme', mode);
   if (mode === 'auto') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', mode);
   document.querySelectorAll('#themeSeg button').forEach(b => b.classList.toggle('active', b.dataset.theme === mode));
 }
 function cycleTheme() {
-  const cur = localStorage.getItem('localmcp-admin-theme') || 'auto';
+  const cur = localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto';
   const next = cur === 'auto' ? 'dark' : (cur === 'dark' ? 'light' : 'auto');
   setTheme(next);
   toast('主题已切换：' + (next === 'dark' ? '深色' : next === 'light' ? '浅色' : '跟随系统'));
 }
 document.querySelectorAll('#themeSeg button').forEach(b => b.addEventListener('click', () => setTheme(b.dataset.theme)));
-setTheme(localStorage.getItem('localmcp-admin-theme') || 'auto');
+setTheme(localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto');
 
 setInterval(() => {
   if (!state.data) return;

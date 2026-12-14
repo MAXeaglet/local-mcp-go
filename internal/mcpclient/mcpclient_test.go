@@ -3,7 +3,7 @@ package mcpclient_test
 import (
 	"bufio"
 	"context"
-	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,7 +16,6 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
-	_ "modernc.org/sqlite"
 )
 
 // TestHelperStdioMCPServer acts as a real stdio MCP server subprocess when GO_WANT_HELPER_STDIO_MCP=1.
@@ -261,17 +260,55 @@ func TestParseMagpieAndCCSwitch(t *testing.T) {
 	}
 
 	dbPath := filepath.Join(t.TempDir(), "cc-switch.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
+	const pageSize = 4096
+	rawDB := make([]byte, pageSize*2)
+	copy(rawDB[0:16], "SQLite format 3\x00")
+	binary.BigEndian.PutUint16(rawDB[16:18], pageSize)
+	rawDB[18], rawDB[19] = 1, 1
+	rawDB[21], rawDB[22], rawDB[23] = 64, 32, 32
+	binary.BigEndian.PutUint32(rawDB[28:32], 2)
+	binary.BigEndian.PutUint32(rawDB[40:44], 1)
+	binary.BigEndian.PutUint32(rawDB[44:48], 4)
+	binary.BigEndian.PutUint32(rawDB[56:60], 1)
+	putLeaf := func(page []byte, hdrOff int, cols [][]byte, intCol int, intVal byte) {
+		var hdr, body []byte
+		for i, c := range cols {
+			if i == intCol {
+				hdr = append(hdr, 1)
+				body = append(body, intVal)
+			} else {
+				v := uint64(len(c)*2 + 13)
+				if v <= 0x7f {
+					hdr = append(hdr, byte(v))
+				} else {
+					hdr = append(hdr, byte(0x80|(v>>7)), byte(v&0x7f))
+				}
+				body = append(body, c...)
+			}
+		}
+		rec := append([]byte{byte(len(hdr) + 1)}, hdr...)
+		rec = append(rec, body...)
+		var cell []byte
+		if len(rec) <= 0x7f {
+			cell = append(cell, byte(len(rec)))
+		} else {
+			cell = append(cell, byte(0x80|(len(rec)>>7)), byte(len(rec)&0x7f))
+		}
+		cell = append(cell, 1) // rowid = 1
+		cell = append(cell, rec...)
+		cellOff := pageSize - len(cell)
+		copy(page[cellOff:], cell)
+		page[hdrOff] = 0x0d
+		binary.BigEndian.PutUint16(page[hdrOff+3:hdrOff+5], 1)
+		binary.BigEndian.PutUint16(page[hdrOff+5:hdrOff+7], uint16(cellOff))
+		binary.BigEndian.PutUint16(page[hdrOff+8:hdrOff+10], uint16(cellOff))
 	}
-	if _, err := db.Exec(`CREATE TABLE mcp_servers (id TEXT PRIMARY KEY, name TEXT, server_config TEXT, enabled_claude INTEGER)`); err != nil {
-		t.Fatalf("create table: %v", err)
+	createSQL := "CREATE TABLE mcp_servers (id TEXT PRIMARY KEY, name TEXT, server_config TEXT, enabled_claude INTEGER)"
+	putLeaf(rawDB[0:pageSize], 100, [][]byte{[]byte("table"), []byte("mcp_servers"), []byte("mcp_servers"), nil, []byte(createSQL)}, 3, 2)
+	putLeaf(rawDB[pageSize:pageSize*2], 0, [][]byte{[]byte("s1"), []byte("jadx"), []byte(`{"command":"uv","args":["run","jadx.py"]}`), nil}, 3, 0)
+	if err := os.WriteFile(dbPath, rawDB, 0o600); err != nil {
+		t.Fatalf("write sqlite fixture: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO mcp_servers (id, name, server_config, enabled_claude) VALUES ('s1', 'jadx', '{"command":"uv","args":["run","jadx.py"]}', 0)`); err != nil {
-		t.Fatalf("insert row: %v", err)
-	}
-	_ = db.Close()
 
 	ccList := mcpclient.ParseCCSwitchSQLite(dbPath)
 	if len(ccList) != 1 || ccList[0].Name != "jadx" || ccList[0].Command != "uv" || len(ccList[0].Args) != 2 {

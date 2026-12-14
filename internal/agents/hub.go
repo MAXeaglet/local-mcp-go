@@ -211,14 +211,9 @@ func (h *Hub) ListOverview(engineFilter, projectFilter string, limit int) map[st
 
 // QuotaOverview returns engine availability & quota metrics for /__local_admin/quota and /admin.
 func (h *Hub) QuotaOverview() map[string]any {
-	allSessions, _ := h.sessionIndex.List(sessions.ListOptions{})
-	counts := make(map[string]int)
-	for _, sess := range allSessions {
-		counts[sess.Engine]++
-	}
 	return map[string]any{
 		"updatedAt": time.Now().UTC().Format(time.RFC3339),
-		"engines":   DetectEngines(counts),
+		"engines":   DetectEngines(h.sessionIndex.CountsByEngine()),
 	}
 }
 
@@ -330,9 +325,25 @@ func (h *Hub) Dispatch(opts DispatchOptions) (*DispatchedTask, error) {
 	}
 
 	h.mu.Lock()
+	if len(h.tasks) >= 32 {
+		var oldestID, oldestAt string
+		for id, t := range h.tasks {
+			if t.Status == "running" || t.Status == "queued" {
+				continue
+			}
+			if oldestID == "" || t.UpdatedAt < oldestAt {
+				oldestID = id
+				oldestAt = t.UpdatedAt
+			}
+		}
+		if oldestID != "" {
+			delete(h.tasks, oldestID)
+		}
+	}
 	h.tasks[taskID] = task
 	h.mu.Unlock()
 
+	const maxTaskOutputBytes = 256 * 1024
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
@@ -343,11 +354,17 @@ func (h *Hub) Dispatch(opts DispatchOptions) (*DispatchedTask, error) {
 			}
 			h.mu.Lock()
 			task.Output += chunk
+			if len(task.Output) > maxTaskOutputBytes {
+				task.Output = task.Output[len(task.Output)-maxTaskOutputBytes:]
+			}
 			task.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 			h.mu.Unlock()
 		})
 		h.mu.Lock()
 		if out != "" && task.Output == "" {
+			if len(out) > maxTaskOutputBytes {
+				out = out[len(out)-maxTaskOutputBytes:]
+			}
 			task.Output = out
 		}
 		task.UpdatedAt = time.Now().UTC().Format(time.RFC3339)

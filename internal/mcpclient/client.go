@@ -352,15 +352,44 @@ func (c *Client) readStderrLoop(r io.Reader) {
 	}
 }
 
-func (c *Client) readStdioLoop(r io.Reader) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 || line[0] != '{' {
-			continue
+func readStreamLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	frag, err := br.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		if len(frag) == 0 {
+			return nil, err
 		}
-		c.handleIncomingJSON(line)
+		cp := make([]byte, len(frag))
+		copy(cp, frag)
+		return cp, err
+	}
+	buf := make([]byte, 0, len(frag)*2)
+	buf = append(buf, frag...)
+	for err == bufio.ErrBufferFull {
+		frag, err = br.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			for err == bufio.ErrBufferFull {
+				_, err = br.ReadSlice('\n')
+			}
+			return nil, nil
+		}
+		buf = append(buf, frag...)
+	}
+	return buf, err
+}
+
+func (c *Client) readStdioLoop(r io.Reader) {
+	br := bufio.NewReaderSize(r, 4096)
+	for {
+		rawLine, err := readStreamLine(br, 16*1024*1024)
+		if len(rawLine) > 0 {
+			line := bytes.TrimSpace(rawLine)
+			if len(line) > 0 && line[0] == '{' {
+				c.handleIncomingJSON(line)
+			}
+		}
+		if err != nil {
+			break
+		}
 	}
 	c.Close()
 }
@@ -415,8 +444,7 @@ func (c *Client) readSSELoop(body io.ReadCloser, endpointCh chan<- string) {
 		}
 		c.Close()
 	}()
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	br := bufio.NewReaderSize(body, 4096)
 
 	eventType := ""
 	var dataLines []string
@@ -436,19 +464,22 @@ func (c *Client) readSSELoop(body io.ReadCloser, endpointCh chan<- string) {
 		eventType = ""
 	}
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			flush()
-			continue
+	for {
+		rawLine, err := readStreamLine(br, 16*1024*1024)
+		if len(rawLine) > 0 || err == nil {
+			line := strings.TrimRight(string(rawLine), "\r\n")
+			if line == "" {
+				flush()
+			} else if !strings.HasPrefix(line, ":") {
+				if strings.HasPrefix(line, "event:") {
+					eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+				} else if strings.HasPrefix(line, "data:") {
+					dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+				}
+			}
 		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-		} else if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		if err != nil {
+			break
 		}
 	}
 	flush()

@@ -2,17 +2,49 @@ package ui
 
 import (
 	"html"
+	"io"
 	"strings"
 )
 
 // RenderAdminConsoleHTML renders the modern browser management console (/admin)
 // that replaces the heavy Electron desktop app alongside the lightweight system tray.
 func RenderAdminConsoleHTML(serverName, version string) string {
-	r := strings.NewReplacer(
-		"__SERVER_NAME__", html.EscapeString(serverName),
-		"__VERSION__", html.EscapeString(version),
-	)
-	return r.Replace(adminConsoleTemplate)
+	var sb strings.Builder
+	sb.Grow(len(adminConsoleTemplate) + 64)
+	WriteAdminConsoleHTML(&sb, serverName, version)
+	return sb.String()
+}
+
+// WriteAdminConsoleHTML streams the /admin HTML directly to w without intermediate full-page string/[]byte copies.
+func WriteAdminConsoleHTML(w io.Writer, serverName, version string) {
+	escName := html.EscapeString(serverName)
+	escVer := html.EscapeString(version)
+	s := adminConsoleTemplate
+	for len(s) > 0 {
+		iName := strings.Index(s, "__SERVER_NAME__")
+		iVer := strings.Index(s, "__VERSION__")
+		nextIdx := -1
+		tokenLen := 0
+		repl := ""
+		if iName >= 0 && (iVer < 0 || iName < iVer) {
+			nextIdx = iName
+			tokenLen = len("__SERVER_NAME__")
+			repl = escName
+		} else if iVer >= 0 {
+			nextIdx = iVer
+			tokenLen = len("__VERSION__")
+			repl = escVer
+		}
+		if nextIdx < 0 {
+			_, _ = io.WriteString(w, s)
+			break
+		}
+		if nextIdx > 0 {
+			_, _ = io.WriteString(w, s[:nextIdx])
+		}
+		_, _ = io.WriteString(w, repl)
+		s = s[nextIdx+tokenLen:]
+	}
 }
 
 const adminConsoleTemplate = `<!doctype html>

@@ -42,8 +42,8 @@ func NewAuditLogger(auditDir string) *AuditLogger {
 	_ = os.MkdirAll(auditDir, 0o700)
 	return &AuditLogger{
 		auditDir: auditDir,
-		maxRing:  500,
-		ring:     make([]AuditEvent, 0, 128),
+		maxRing:  200,
+		ring:     make([]AuditEvent, 0, 16),
 		stats: AuditStats{
 			ByTool: make(map[string]int),
 		},

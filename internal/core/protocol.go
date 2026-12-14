@@ -275,29 +275,44 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, handler MCPHandle
 		}()
 	}
 
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), MaxRPCBodyBytes)
-	for scanner.Scan() {
+	br := bufio.NewReaderSize(r, 4096)
+	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		line := bytes.TrimSpace(scanner.Bytes())
+		rawLine, err := readBoundedLine(br, MaxRPCBodyBytes)
+		if len(rawLine) == 0 && err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+		line := bytes.TrimSpace(rawLine)
 		if len(line) == 0 {
+			if err == io.EOF {
+				return nil
+			}
 			continue
 		}
 		isBatch := line[0] == '['
 		var reqs []RPCRequest
 		if isBatch {
-			if err := json.Unmarshal(line, &reqs); err != nil {
+			if uerr := json.Unmarshal(line, &reqs); uerr != nil {
 				b, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", Error: &RPCError{Code: -32700, Message: "Invalid JSON batch"}})
 				_ = writeLine(b)
+				if err == io.EOF {
+					return nil
+				}
 				continue
 			}
 		} else {
 			var single RPCRequest
-			if err := json.Unmarshal(line, &single); err != nil {
+			if uerr := json.Unmarshal(line, &single); uerr != nil {
 				b, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", Error: &RPCError{Code: -32700, Message: "Invalid JSON-RPC payload"}})
 				_ = writeLine(b)
+				if err == io.EOF {
+					return nil
+				}
 				continue
 			}
 			reqs = []RPCRequest{single}
@@ -310,20 +325,46 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, handler MCPHandle
 				responses = append(responses, resp)
 			}
 		}
-		if len(responses) == 0 {
-			continue
+		if len(responses) > 0 {
+			var out []byte
+			if isBatch {
+				out, _ = json.Marshal(responses)
+			} else {
+				out, _ = json.Marshal(responses[0])
+			}
+			if werr := writeLine(out); werr != nil {
+				return werr
+			}
 		}
-		var out []byte
-		if isBatch {
-			out, _ = json.Marshal(responses)
-		} else {
-			out, _ = json.Marshal(responses[0])
-		}
-		if err := writeLine(out); err != nil {
-			return err
+		if err == io.EOF {
+			return nil
 		}
 	}
-	return scanner.Err()
+}
+
+func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	frag, err := br.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		if len(frag) == 0 {
+			return nil, err
+		}
+		cp := make([]byte, len(frag))
+		copy(cp, frag)
+		return cp, err
+	}
+	buf := make([]byte, 0, len(frag)*2)
+	buf = append(buf, frag...)
+	for err == bufio.ErrBufferFull {
+		frag, err = br.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			for err == bufio.ErrBufferFull {
+				_, err = br.ReadSlice('\n')
+			}
+			return nil, fmt.Errorf("line exceeds max size (%d bytes)", maxBytes)
+		}
+		buf = append(buf, frag...)
+	}
+	return buf, err
 }
 
 func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, authCtx AuthContext) (RPCResponse, bool, string) {

@@ -450,14 +450,33 @@ func (a *AuthService) ConsumeWSTicket(tok string) bool {
 
 // --- MCP Sessions ---
 
-// CreateMCPSession creates and registers a new MCP session ID.
+// CreateMCPSession creates and registers a new MCP session ID, pruning stale entries.
 func (a *AuthService) CreateMCPSession(authKind string) MCPSession {
+	now := time.Now().UTC()
 	sess := MCPSession{
 		ID:        "lmcp_sid_" + randomBase64URL(9),
-		CreatedAt: time.Now().UTC(),
+		CreatedAt: now,
 		AuthKind:  authKind,
 	}
 	a.mu.Lock()
+	if len(a.mcpSessions) >= 64 {
+		cutoff := now.Add(-24 * time.Hour)
+		var oldestID string
+		var oldestAt time.Time
+		for id, s := range a.mcpSessions {
+			if s.CreatedAt.Before(cutoff) {
+				delete(a.mcpSessions, id)
+				continue
+			}
+			if oldestID == "" || s.CreatedAt.Before(oldestAt) {
+				oldestID = id
+				oldestAt = s.CreatedAt
+			}
+		}
+		if len(a.mcpSessions) >= 256 && oldestID != "" {
+			delete(a.mcpSessions, oldestID)
+		}
+	}
 	a.mcpSessions[sess.ID] = sess
 	a.mu.Unlock()
 	return sess

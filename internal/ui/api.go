@@ -46,9 +46,10 @@ type Router struct {
 	slowMu         sync.RWMutex
 	slowCache      adminSlowSnapshot
 	slowRefreshing bool
+	slowEvictTimer *time.Timer
 }
 
-// NewRouter creates a UI Router.
+// NewRouter creates a UI Router with zero eager background scans until /admin is visited.
 func NewRouter(
 	cfg *core.RuntimeConfig,
 	auth *core.AuthService,
@@ -59,7 +60,7 @@ func NewRouter(
 	upstreams *mcpclient.Manager,
 	onToolsChanged func(),
 ) *Router {
-	r := &Router{
+	return &Router{
 		config:         cfg,
 		auth:           auth,
 		audit:          audit,
@@ -69,8 +70,6 @@ func NewRouter(
 		upstreams:      upstreams,
 		onToolsChanged: onToolsChanged,
 	}
-	go r.refreshAdminSlowCache()
-	return r
 }
 
 func (u *Router) refreshAdminSlowCache() {
@@ -103,7 +102,24 @@ func (u *Router) refreshAdminSlowCache() {
 		quota:        quota,
 		updatedAt:    time.Now(),
 	}
+	if u.slowEvictTimer == nil {
+		u.slowEvictTimer = time.AfterFunc(90*time.Second, func() {
+			u.slowMu.Lock()
+			idle := !u.slowCache.updatedAt.IsZero() && time.Since(u.slowCache.updatedAt) >= 85*time.Second
+			if idle {
+				u.slowCache = adminSlowSnapshot{}
+			}
+			u.slowEvictTimer = nil
+			u.slowMu.Unlock()
+			if idle {
+				core.ReclaimOSMemory()
+			}
+		})
+	} else {
+		u.slowEvictTimer.Reset(90 * time.Second)
+	}
 	u.slowMu.Unlock()
+	time.AfterFunc(2500*time.Millisecond, core.ReclaimOSMemory)
 }
 
 func (u *Router) getAdminSlowSnapshot() adminSlowSnapshot {
@@ -193,10 +209,11 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		s := u.config.State()
+		_ = u.getAdminSlowSnapshot()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(RenderAdminConsoleHTML(s.ServerName, s.Version)))
+		WriteAdminConsoleHTML(w, s.ServerName, s.Version)
 		return true
 	}
 

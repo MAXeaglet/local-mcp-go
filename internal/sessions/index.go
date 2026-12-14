@@ -7,61 +7,121 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
-// Index caches and queries discovered sessions across all supported local engines.
+const (
+	maxPerEngineSessions = 50
+	maxTotalSessions     = 240
+	sessionCacheIdleTTL  = 90 * time.Second
+)
+
+// Index caches and queries discovered sessions lazily across all supported local engines.
 type Index struct {
 	artifactDir string
 	homeDir     string
 
-	mu          sync.RWMutex
-	refreshMu   sync.Mutex
-	cached      []SessionSummary
-	cachedAt    time.Time
-	refreshing  bool
-	customTitle map[string]string
+	mu           sync.RWMutex
+	refreshMu    sync.Mutex
+	cached       []SessionSummary
+	cachedAt     time.Time
+	refreshing   bool
+	counts       map[string]int
+	countsAt     time.Time
+	titlesLoaded bool
+	customTitle  map[string]string
+	lastUsedUnix atomic.Int64
+	evictTimer   *time.Timer
 }
 
-// NewIndex creates a new multi-engine Session Index and pre-warms it in background.
+// NewIndex creates a lazy multi-engine Session Index with zero startup disk I/O or background scans.
 func NewIndex(artifactDir string) *Index {
 	home, _ := os.UserHomeDir()
-	idx := &Index{
+	return &Index{
 		artifactDir: artifactDir,
 		homeDir:     home,
-		customTitle: make(map[string]string),
 	}
-	idx.loadCustomTitles()
-	if artifactDir != "" {
-		LoadPeekCache(filepath.Join(artifactDir, "session-peek-cache.json"))
-	}
-	go idx.Refresh()
-	return idx
 }
 
 func (idx *Index) titlesPath() string {
 	return filepath.Join(idx.artifactDir, "session-titles.json")
 }
 
-func (idx *Index) loadCustomTitles() {
+func (idx *Index) ensureCustomTitlesLocked() {
+	if idx.titlesLoaded {
+		return
+	}
+	idx.titlesLoaded = true
+	if idx.artifactDir == "" {
+		return
+	}
 	b, err := os.ReadFile(idx.titlesPath())
 	if err != nil {
 		return
 	}
 	var m map[string]string
-	if json.Unmarshal(b, &m) == nil {
+	if json.Unmarshal(b, &m) == nil && len(m) > 0 {
 		idx.customTitle = m
+	}
+}
+
+func (idx *Index) touchAndScheduleEvict() {
+	idx.lastUsedUnix.Store(time.Now().Unix())
+	idx.mu.Lock()
+	if idx.evictTimer == nil {
+		idx.evictTimer = time.AfterFunc(sessionCacheIdleTTL, idx.evictIfIdle)
+	} else {
+		idx.evictTimer.Reset(sessionCacheIdleTTL)
+	}
+	idx.mu.Unlock()
+}
+
+func (idx *Index) evictIfIdle() {
+	last := idx.lastUsedUnix.Load()
+	if last > 0 && time.Since(time.Unix(last, 0)) < sessionCacheIdleTTL-time.Second {
+		idx.mu.Lock()
+		if idx.evictTimer != nil {
+			idx.evictTimer.Reset(sessionCacheIdleTTL)
+		}
+		idx.mu.Unlock()
+		return
+	}
+	freed := false
+	idx.mu.Lock()
+	if len(idx.cached) > 0 {
+		idx.cached = nil
+		idx.cachedAt = time.Time{}
+		freed = true
+	}
+	idx.evictTimer = nil
+	idx.mu.Unlock()
+	if freed {
+		core.ReclaimOSMemory()
 	}
 }
 
 // Rename saves a custom display title for a session ID.
 func (idx *Index) Rename(sessionKey, title string) error {
 	idx.mu.Lock()
+	idx.ensureCustomTitlesLocked()
+	if idx.customTitle == nil {
+		idx.customTitle = make(map[string]string)
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		delete(idx.customTitle, sessionKey)
 	} else {
 		idx.customTitle[sessionKey] = title
+	}
+	for i := range idx.cached {
+		if idx.cached[i].ID == sessionKey {
+			if title != "" {
+				idx.cached[i].Title = title
+			}
+		}
 	}
 	data, err := json.MarshalIndent(idx.customTitle, "", "  ")
 	idx.mu.Unlock()
@@ -72,7 +132,32 @@ func (idx *Index) Rename(sessionKey, title string) error {
 	return os.WriteFile(idx.titlesPath(), data, 0o600)
 }
 
-// Refresh rescans all engine session directories concurrently (serialized via refreshMu to avoid duplicate work).
+// CountsByEngine returns per-engine session counts without parsing JSONL bodies or populating the session cache.
+func (idx *Index) CountsByEngine() map[string]int {
+	idx.mu.RLock()
+	if !idx.countsAt.IsZero() && time.Since(idx.countsAt) < 60*time.Second && idx.counts != nil {
+		out := make(map[string]int, len(idx.counts))
+		for k, v := range idx.counts {
+			out[k] = v
+		}
+		idx.mu.RUnlock()
+		return out
+	}
+	idx.mu.RUnlock()
+
+	counts := countAllEngineSessions(idx.homeDir)
+	idx.mu.Lock()
+	idx.counts = counts
+	idx.countsAt = time.Now()
+	out := make(map[string]int, len(counts))
+	for k, v := range counts {
+		out[k] = v
+	}
+	idx.mu.Unlock()
+	return out
+}
+
+// Refresh rescans recent engine sessions using a bounded transient peek cache.
 func (idx *Index) Refresh() []SessionSummary {
 	idx.refreshMu.Lock()
 	defer idx.refreshMu.Unlock()
@@ -85,51 +170,52 @@ func (idx *Index) Refresh() []SessionSummary {
 	}
 	idx.mu.RUnlock()
 
-	type scanJob struct {
-		fn func() []SessionSummary
+	cachePath := ""
+	if idx.artifactDir != "" {
+		cachePath = filepath.Join(idx.artifactDir, "session-peek-cache.json")
 	}
+	pc := newTransientPeekCache(cachePath)
+
 	h := idx.homeDir
-	jobs := []scanJob{
-		{func() []SessionSummary { return scanClaudeSessions(h) }},
-		{func() []SessionSummary { return scanCodexSessions(h) }},
-		{func() []SessionSummary { return scanOpenCodeSessions(h) }},
-		{func() []SessionSummary { return scanGenericDirSessions("dsh", "dsh_cli", filepath.Join(h, ".dsh", "sessions"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("zcode", "zcode_cli", filepath.Join(h, ".zcode", "sessions"), true) }},
-		{func() []SessionSummary { return scanGenericDirSessions("workbuddy", "codebuddy_cli", filepath.Join(h, ".workbuddy", "sessions"), true) }},
-		{func() []SessionSummary { return scanGenericDirSessions("codebuddy", "codebuddy_cli", filepath.Join(h, ".codebuddy", "sessions"), true) }},
-		{func() []SessionSummary { return scanGenericDirSessions("kimi", "kimi_cli", filepath.Join(h, ".kimi", "sessions"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("qoder", "qoder_cli", filepath.Join(h, ".qoder", "sessions"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("gemini", "gemini_cli", filepath.Join(h, ".gemini", "tmp"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("pi", "pi_rpc", filepath.Join(h, ".pi", "sessions"), true) }},
-		{func() []SessionSummary { return scanGenericDirSessions("antigravity", "antigravity", filepath.Join(h, ".gemini", "antigravity", "conversations"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("accio", "acp", filepath.Join(h, ".accio", "sessions"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("factory", "acp", filepath.Join(h, ".factory", "sessions"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("hermes", "acp", filepath.Join(h, ".hermes", "sessions"), false) }},
-		{func() []SessionSummary { return scanGenericDirSessions("openclaw", "acp", filepath.Join(h, ".openclaw", "sessions"), false) }},
+	jobs := []func() []SessionSummary{
+		func() []SessionSummary { return scanClaudeSessions(h, pc) },
+		func() []SessionSummary { return scanCodexSessions(h, pc) },
+		func() []SessionSummary { return scanOpenCodeSessions(h, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("dsh", "dsh_cli", filepath.Join(h, ".dsh", "sessions"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("zcode", "zcode_cli", filepath.Join(h, ".zcode", "sessions"), true, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("workbuddy", "codebuddy_cli", filepath.Join(h, ".workbuddy", "sessions"), true, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("codebuddy", "codebuddy_cli", filepath.Join(h, ".codebuddy", "sessions"), true, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("kimi", "kimi_cli", filepath.Join(h, ".kimi", "sessions"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("qoder", "qoder_cli", filepath.Join(h, ".qoder", "sessions"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("gemini", "gemini_cli", filepath.Join(h, ".gemini", "tmp"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("pi", "pi_rpc", filepath.Join(h, ".pi", "sessions"), true, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("antigravity", "antigravity", filepath.Join(h, ".gemini", "antigravity", "conversations"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("accio", "acp", filepath.Join(h, ".accio", "sessions"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("factory", "acp", filepath.Join(h, ".factory", "sessions"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("hermes", "acp", filepath.Join(h, ".hermes", "sessions"), false, pc) },
+		func() []SessionSummary { return scanGenericDirSessions("openclaw", "acp", filepath.Join(h, ".openclaw", "sessions"), false, pc) },
 	}
 
-	var wg sync.WaitGroup
-	var outMu sync.Mutex
-	all := make([]SessionSummary, 0, 256)
-	for _, job := range jobs {
-		wg.Add(1)
-		go func(fn func() []SessionSummary) {
-			defer wg.Done()
-			res := fn()
-			if len(res) > 0 {
-				outMu.Lock()
-				all = append(all, res...)
-				outMu.Unlock()
-			}
-		}(job.fn)
+	var all []SessionSummary
+	for _, fn := range jobs {
+		if res := fn(); len(res) > 0 {
+			all = append(all, res...)
+		}
 	}
-	wg.Wait()
 
 	sort.Slice(all, func(i, j int) bool {
 		return all[i].UpdatedAtUnixMs > all[j].UpdatedAtUnixMs
 	})
+	if len(all) > maxTotalSessions {
+		trimmed := make([]SessionSummary, maxTotalSessions)
+		copy(trimmed, all[:maxTotalSessions])
+		all = trimmed
+	}
+
+	pc.savePruned(cachePath)
 
 	idx.mu.Lock()
+	idx.ensureCustomTitlesLocked()
 	for i := range all {
 		if custom, ok := idx.customTitle[all[i].ID]; ok && custom != "" {
 			all[i].Title = custom
@@ -138,14 +224,16 @@ func (idx *Index) Refresh() []SessionSummary {
 	idx.cached = all
 	idx.cachedAt = time.Now()
 	idx.mu.Unlock()
-	if idx.artifactDir != "" {
-		go SavePeekCache(filepath.Join(idx.artifactDir, "session-peek-cache.json"))
-	}
+
+	idx.touchAndScheduleEvict()
+	time.AfterFunc(2500*time.Millisecond, core.ReclaimOSMemory)
 	return all
 }
 
-// List returns filtered sessions using stale-while-revalidate caching (30s TTL).
+// List returns filtered sessions using lazy loading and stale-while-revalidate caching (30s TTL).
 func (idx *Index) List(opts ListOptions) ([]SessionSummary, int) {
+	idx.touchAndScheduleEvict()
+
 	idx.mu.RLock()
 	snap := idx.cached
 	hasData := !idx.cachedAt.IsZero()
@@ -172,7 +260,7 @@ func (idx *Index) List(opts ListOptions) ([]SessionSummary, int) {
 	eng := strings.ToLower(strings.TrimSpace(opts.Engine))
 	proj := strings.ToLower(strings.TrimSpace(opts.Project))
 
-	filtered := make([]SessionSummary, 0, len(snap))
+	filtered := make([]SessionSummary, 0, min(len(snap), 64))
 	for _, s := range snap {
 		if _, disabled := opts.DisabledEngines[strings.ToLower(s.Engine)]; disabled {
 			continue

@@ -8,5 +8,6 @@
 .mcp-logs/
 *.tmp
 *.bak
+*.old
 
 *.exe~

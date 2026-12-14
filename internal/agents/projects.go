@@ -1,7 +1,6 @@
 package agents
 
 import (
-	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/sessions"
-	_ "modernc.org/sqlite"
 )
 
 // ProjectInfo describes a discovered or registered workspace project.
@@ -122,19 +120,19 @@ func DiscoverProjects(allowedRoots []string, sessList []sessions.SessionSummary,
 	// 3. From ~/.codex/state_5.sqlite
 	codexDB := filepath.Join(home, ".codex", "state_5.sqlite")
 	if _, err := os.Stat(codexDB); err == nil {
-		if db, err := sql.Open("sqlite", codexDB+"?mode=ro"); err == nil {
-			rows, err := db.Query(`SELECT DISTINCT cwd FROM threads WHERE cwd IS NOT NULL AND cwd != '' LIMIT 200`)
-			if err == nil {
-				for rows.Next() {
-					var cwd string
-					if rows.Scan(&cwd) == nil {
-						addProject(cwd, "codex", "codex_state", "", 0)
-					}
-				}
-				rows.Close()
+		seenCwds := make(map[string]struct{}, 64)
+		_ = core.QuerySQLiteTable(codexDB, "threads", []string{"cwd"}, func(vals []string) bool {
+			cwd := strings.TrimSpace(vals[0])
+			if cwd == "" {
+				return true
 			}
-			db.Close()
-		}
+			if _, dup := seenCwds[cwd]; dup {
+				return true
+			}
+			seenCwds[cwd] = struct{}{}
+			addProject(cwd, "codex", "codex_state", "", 0)
+			return len(seenCwds) < 200
+		})
 	}
 
 	// 4. Registered custom projects

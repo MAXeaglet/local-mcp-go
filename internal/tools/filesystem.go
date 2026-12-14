@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -233,12 +234,15 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 					})
 				}
 
-				raw, err := os.ReadFile(p)
+				f, err := os.Open(p)
 				if err != nil {
 					return core.ErrorResult(err)
 				}
-				lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
-				total := len(lines)
+				defer f.Close()
+				st, err := f.Stat()
+				if err != nil {
+					return core.ErrorResult(err)
+				}
 				startLine := intArg(args, "startLine", 0)
 				endLine := intArg(args, "endLine", 0)
 				if startLine == 0 {
@@ -252,22 +256,55 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				if endLine <= 0 {
 					endLine = startLine + maxLines - 1
 				}
-				if endLine > total {
-					endLine = total
-				}
-				if startLine > total {
+				withNums := boolArg(args, "withLineNumbers", false)
+				if st.Size() == 0 {
+					if startLine > 1 {
+						return core.TextResult("")
+					}
+					if withNums {
+						return core.TextResult("1: ")
+					}
 					return core.TextResult("")
 				}
-				slice := lines[startLine-1 : endLine]
-				withNums := boolArg(args, "withLineNumbers", false)
-				if withNums {
-					numbered := make([]string, len(slice))
-					for i, l := range slice {
-						numbered[i] = fmt.Sprintf("%d: %s", startLine+i, l)
-					}
-					return core.TextResult(strings.Join(numbered, "\n"))
+				if endLine < startLine {
+					return core.TextResult("")
 				}
-				return core.TextResult(strings.Join(slice, "\n"))
+
+				br := bufio.NewReaderSize(f, 8*1024)
+				outLines := make([]string, 0, min(endLine-startLine+1, 512))
+				endedWithNewline := false
+				for lineNo := 1; lineNo <= endLine; lineNo++ {
+					part, rerr := br.ReadString('\n')
+					if len(part) == 0 && rerr == io.EOF {
+						if endedWithNewline {
+							if lineNo >= startLine {
+								if withNums {
+									outLines = append(outLines, fmt.Sprintf("%d: ", lineNo))
+								} else {
+									outLines = append(outLines, "")
+								}
+							}
+						}
+						break
+					}
+					if strings.HasSuffix(part, "\n") {
+						endedWithNewline = true
+						part = strings.TrimSuffix(strings.TrimSuffix(part, "\n"), "\r")
+					} else {
+						endedWithNewline = false
+					}
+					if lineNo >= startLine {
+						if withNums {
+							outLines = append(outLines, fmt.Sprintf("%d: %s", lineNo, part))
+						} else {
+							outLines = append(outLines, part)
+						}
+					}
+					if rerr != nil {
+						break
+					}
+				}
+				return core.TextResult(strings.Join(outLines, "\n"))
 			},
 		},
 		{
@@ -335,14 +372,27 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				if err != nil {
 					return core.ErrorResult(err)
 				}
-				fullBytes, _ := os.ReadFile(p)
+				totalSize := len(data)
+				hashHex := ""
+				if mode == "append" {
+					if af, ferr := os.Open(p); ferr == nil {
+						h := sha256.New()
+						if n, cerr := io.Copy(h, af); cerr == nil {
+							totalSize = int(n)
+							hashHex = hex.EncodeToString(h.Sum(nil))
+						}
+						_ = af.Close()
+					}
+				} else {
+					hashHex = sha256Hex(data)
+				}
 				return core.JSONResult(map[string]any{
 					"path":         p,
 					"mode":         mode,
 					"encoding":     enc,
 					"bytesWritten": len(data),
-					"totalSize":    len(fullBytes),
-					"sha256":       sha256Hex(fullBytes),
+					"totalSize":    totalSize,
+					"sha256":       hashHex,
 				})
 			},
 		},

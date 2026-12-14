@@ -6,7 +6,7 @@ mkdir -p dist
 build() {
   local os="$1" arch="$2" out="$3"
   echo "Building ${os}/${arch} -> ${out}"
-  GOOS="${os}" GOARCH="${arch}" go build -ldflags="-s -w" -o "${out}" ./cmd/localmcp
+  GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/localmcp
 }
 
 build windows amd64 dist/localmcp-windows-amd64.exe

@@ -66,6 +66,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 		s.BroadcastToolsListChanged()
 	})
 	s.Upstreams.StartAll()
+	time.AfterFunc(2500*time.Millisecond, core.ReclaimOSMemory)
 	return s
 }
 

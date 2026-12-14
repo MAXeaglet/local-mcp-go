@@ -6,21 +6,58 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
-	"sync"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
-var gzipWriterPool = sync.Pool{
-	New: func() any {
-		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
-		return w
-	},
+const gzipMinBytes = 1024
+
+// Bounded 1-slot pool prevents sync.Pool from retaining GOMAXPROCS * ~800KB flate tables across threads.
+var gzipWriterPool = make(chan *gzip.Writer, 1)
+
+func init() {
+	core.RegisterMemoryCleanup(func() {
+		for {
+			select {
+			case <-gzipWriterPool:
+			default:
+				return
+			}
+		}
+	})
+}
+
+func acquireGzipWriter(w io.Writer) *gzip.Writer {
+	select {
+	case gw := <-gzipWriterPool:
+		gw.Reset(w)
+		return gw
+	default:
+		gw, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		return gw
+	}
+}
+
+func releaseGzipWriter(gw *gzip.Writer) {
+	if gw == nil {
+		return
+	}
+	gw.Reset(io.Discard)
+	select {
+	case gzipWriterPool <- gw:
+	default:
+	}
 }
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	gz          *gzip.Writer
-	wroteHeader bool
+	buf         []byte
+	statusCode  int
+	headerSet   bool
+	committed   bool
 	bypass      bool
 }
 
@@ -35,31 +72,53 @@ func (g *gzipResponseWriter) shouldBypass() bool {
 		strings.Contains(ct, "application/gzip") {
 		return true
 	}
-	if g.Header().Get("Content-Encoding") != "" {
-		return true
-	}
-	return false
+	return g.Header().Get("Content-Encoding") != ""
 }
 
 func (g *gzipResponseWriter) WriteHeader(code int) {
-	if g.wroteHeader {
+	if g.headerSet || g.committed {
 		return
 	}
-	g.wroteHeader = true
-	if code == http.StatusNoContent || code == http.StatusNotModified || g.shouldBypass() {
+	g.headerSet = true
+	g.statusCode = code
+	if code == http.StatusNoContent || code == http.StatusNotModified || (code >= 100 && code < 200) || g.shouldBypass() {
 		g.bypass = true
+		g.committed = true
 		g.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (g *gzipResponseWriter) commit(useGzip bool) {
+	if g.committed {
+		return
+	}
+	g.committed = true
+	if g.statusCode == 0 {
+		g.statusCode = http.StatusOK
+	}
+	if !useGzip || g.shouldBypass() {
+		g.bypass = true
+		g.ResponseWriter.WriteHeader(g.statusCode)
+		if len(g.buf) > 0 {
+			_, _ = g.ResponseWriter.Write(g.buf)
+			g.buf = nil
+		}
 		return
 	}
 	g.Header().Del("Content-Length")
 	g.Header().Set("Content-Encoding", "gzip")
 	g.Header().Add("Vary", "Accept-Encoding")
-	g.ResponseWriter.WriteHeader(code)
+	g.ResponseWriter.WriteHeader(g.statusCode)
+	g.gz = acquireGzipWriter(g.ResponseWriter)
+	if len(g.buf) > 0 {
+		_, _ = g.gz.Write(g.buf)
+		g.buf = nil
+	}
 }
 
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
-	if !g.wroteHeader {
-		if g.Header().Get("Content-Type") == "" {
+	if !g.headerSet && !g.committed {
+		if g.Header().Get("Content-Type") == "" && len(b) > 0 {
 			g.Header().Set("Content-Type", http.DetectContentType(b))
 		}
 		g.WriteHeader(http.StatusOK)
@@ -67,15 +126,20 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 	if g.bypass {
 		return g.ResponseWriter.Write(b)
 	}
-	if g.gz == nil {
-		gw := gzipWriterPool.Get().(*gzip.Writer)
-		gw.Reset(g.ResponseWriter)
-		g.gz = gw
+	if !g.committed {
+		if len(g.buf)+len(b) < gzipMinBytes {
+			g.buf = append(g.buf, b...)
+			return len(b), nil
+		}
+		g.commit(true)
 	}
 	return g.gz.Write(b)
 }
 
 func (g *gzipResponseWriter) Flush() {
+	if !g.committed {
+		g.commit(len(g.buf) >= gzipMinBytes)
+	}
 	if g.gz != nil {
 		_ = g.gz.Flush()
 	}
@@ -92,10 +156,18 @@ func (g *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 func (g *gzipResponseWriter) Close() {
+	if !g.committed {
+		if g.headerSet || len(g.buf) > 0 {
+			if g.Header().Get("Content-Length") == "" && len(g.buf) > 0 {
+				g.Header().Set("Content-Length", strconv.Itoa(len(g.buf)))
+			}
+			g.commit(false)
+		}
+		return
+	}
 	if g.gz != nil {
 		_ = g.gz.Close()
-		g.gz.Reset(io.Discard)
-		gzipWriterPool.Put(g.gz)
+		releaseGzipWriter(g.gz)
 		g.gz = nil
 	}
 }
@@ -107,7 +179,8 @@ func withGzip(next http.Handler) http.Handler {
 			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
 			strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
 			strings.Contains(r.Header.Get("Accept"), "text/event-stream") ||
-			strings.HasPrefix(p, "/proxy/") {
+			strings.HasPrefix(p, "/proxy/") ||
+			strings.HasPrefix(p, "/f/") {
 			next.ServeHTTP(w, r)
 			return
 		}

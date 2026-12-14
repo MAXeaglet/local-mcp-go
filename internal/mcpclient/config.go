@@ -3,10 +3,8 @@ package mcpclient
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +16,6 @@ import (
 	"time"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
-	_ "modernc.org/sqlite"
 )
 
 const (
@@ -631,27 +628,6 @@ func DiscoverLocalMCPConfigs(selfPort int, extraRoots ...string) []DiscoveredSou
 
 // ParseCCSwitchSQLite reads all MCP servers (including currently disabled ones) from a CC-Switch SQLite DB.
 func ParseCCSwitchSQLite(dbPath string) []ServerConfig {
-	p := filepath.ToSlash(dbPath)
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
-	}
-	u := &url.URL{
-		Scheme:   "file",
-		Path:     p,
-		RawQuery: "mode=ro&_pragma=busy_timeout(2000)",
-	}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil
-	}
-	defer db.Close()
-
-	rows, err := db.Query(`SELECT id, name, server_config FROM mcp_servers ORDER BY name, id`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-
 	type rawCfg struct {
 		Type      string            `json:"type"`
 		Transport string            `json:"transport"`
@@ -666,22 +642,19 @@ func ParseCCSwitchSQLite(dbPath string) []ServerConfig {
 	}
 
 	var out []ServerConfig
-	for rows.Next() {
-		var id, name, cfgStr sql.NullString
-		if err := rows.Scan(&id, &name, &cfgStr); err != nil {
-			continue
-		}
-		if !cfgStr.Valid || strings.TrimSpace(cfgStr.String) == "" {
-			continue
+	err := core.QuerySQLiteTable(dbPath, "mcp_servers", []string{"id", "name", "server_config"}, func(vals []string) bool {
+		cfgStr := strings.TrimSpace(vals[2])
+		if cfgStr == "" {
+			return true
 		}
 		var rc rawCfg
-		if json.Unmarshal([]byte(cfgStr.String), &rc) != nil {
-			continue
+		if json.Unmarshal([]byte(cfgStr), &rc) != nil {
+			return true
 		}
-		serverName := firstNonEmpty(name.String, id.String)
+		serverName := firstNonEmpty(vals[1], vals[0])
 		targetURL := firstNonEmpty(rc.URL, rc.ServerURL, rc.HTTPURL)
 		if rc.Command == "" && targetURL == "" {
-			continue
+			return true
 		}
 		sc := ServerConfig{
 			Name:      serverName,
@@ -697,7 +670,14 @@ func ParseCCSwitchSQLite(dbPath string) []ServerConfig {
 		if err := sc.Normalize(); err == nil {
 			out = append(out, sc)
 		}
+		return true
+	})
+	if err != nil {
+		return nil
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
 	return out
 }
 

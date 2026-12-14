@@ -2,16 +2,19 @@ package sessions
 
 import (
 	"bufio"
-	"database/sql"
+	"bytes"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
 type cachedPeekMeta struct {
@@ -23,46 +26,83 @@ type cachedPeekMeta struct {
 	Model   string `json:"mo,omitempty"`
 }
 
-var (
-	peekCacheMu    sync.RWMutex
-	peekCache      = make(map[string]cachedPeekMeta, 512)
-	peekCacheDirty bool
-)
-
-// LoadPeekCache hydrates the in-memory file peek cache from disk for instant cold starts.
-func LoadPeekCache(cachePath string) {
-	b, err := os.ReadFile(cachePath)
-	if err != nil {
-		return
-	}
-	var m map[string]cachedPeekMeta
-	if json.Unmarshal(b, &m) != nil || len(m) == 0 {
-		return
-	}
-	peekCacheMu.Lock()
-	for k, v := range m {
-		if _, exists := peekCache[k]; !exists {
-			peekCache[k] = v
-		}
-	}
-	peekCacheMu.Unlock()
+// transientPeekCache holds peek metadata only during a single Refresh pass so zero MB stay pinned in global RAM.
+type transientPeekCache struct {
+	mu      sync.Mutex
+	prev    map[string]cachedPeekMeta
+	next    map[string]cachedPeekMeta
+	changed bool
 }
 
-// SavePeekCache persists the in-memory file peek cache to disk if modified.
-func SavePeekCache(cachePath string) {
-	peekCacheMu.Lock()
-	if !peekCacheDirty {
-		peekCacheMu.Unlock()
+func newTransientPeekCache(cachePath string) *transientPeekCache {
+	tc := &transientPeekCache{
+		next: make(map[string]cachedPeekMeta, 128),
+	}
+	if cachePath == "" {
+		return tc
+	}
+	st, err := os.Stat(cachePath)
+	if err != nil {
+		return tc
+	}
+	// Skip unmarshaling oversized legacy cache files (> 512 KB) to avoid multi-MB map allocations;
+	// peeking only top-K files directly and rewriting a compact cache is faster and uses ~100x less RAM.
+	if st.Size() > 512*1024 {
+		tc.changed = true
+		return tc
+	}
+	b, err := os.ReadFile(cachePath)
+	if err != nil {
+		return tc
+	}
+	var m map[string]cachedPeekMeta
+	if json.Unmarshal(b, &m) == nil && len(m) > 0 {
+		tc.prev = m
+		if len(m) > 400 {
+			tc.changed = true
+		}
+	}
+	return tc
+}
+
+func (tc *transientPeekCache) lookupOrPeek(p string, mtime, size int64) (string, string, string, string) {
+	tc.mu.Lock()
+	if tc.prev != nil {
+		if c, ok := tc.prev[p]; ok && c.Mtime == mtime && c.Size == size {
+			tc.next[p] = c
+			tc.mu.Unlock()
+			return c.Title, c.Cwd, c.Preview, c.Model
+		}
+	}
+	tc.mu.Unlock()
+
+	title, cwd, preview, model := peekJSONLSession(p)
+	meta := cachedPeekMeta{
+		Mtime:   mtime,
+		Size:    size,
+		Title:   truncateText(title, 90),
+		Cwd:     cwd,
+		Preview: truncateText(preview, 180),
+		Model:   model,
+	}
+	tc.mu.Lock()
+	tc.next[p] = meta
+	tc.changed = true
+	tc.mu.Unlock()
+	return meta.Title, meta.Cwd, meta.Preview, meta.Model
+}
+
+func (tc *transientPeekCache) savePruned(cachePath string) {
+	if cachePath == "" {
 		return
 	}
-	snap := make(map[string]cachedPeekMeta, len(peekCache))
-	for k, v := range peekCache {
-		snap[k] = v
+	tc.mu.Lock()
+	if !tc.changed {
+		tc.mu.Unlock()
+		return
 	}
-	peekCacheDirty = false
-	peekCacheMu.Unlock()
-
-	data, err := json.Marshal(snap)
+	data, err := json.Marshal(tc.next)
+	tc.mu.Unlock()
 	if err != nil {
 		return
 	}
@@ -73,29 +113,6 @@ func SavePeekCache(cachePath string) {
 	}
 }
 
-func peekJSONLSessionCached(p string, mtime, size int64) (string, string, string, string) {
-	peekCacheMu.RLock()
-	if c, ok := peekCache[p]; ok && c.Mtime == mtime && c.Size == size {
-		peekCacheMu.RUnlock()
-		return c.Title, c.Cwd, c.Preview, c.Model
-	}
-	peekCacheMu.RUnlock()
-
-	title, cwd, preview, model := peekJSONLSession(p)
-	peekCacheMu.Lock()
-	peekCache[p] = cachedPeekMeta{
-		Mtime:   mtime,
-		Size:    size,
-		Title:   title,
-		Cwd:     cwd,
-		Preview: preview,
-		Model:   model,
-	}
-	peekCacheDirty = true
-	peekCacheMu.Unlock()
-	return title, cwd, preview, model
-}
-
 type walkFileItem struct {
 	path  string
 	name  string
@@ -104,11 +121,74 @@ type walkFileItem struct {
 	size  int64
 }
 
-func scanJSONLDirParallel(root string, allowJSON bool, maxItems int, build func(it walkFileItem, title, cwd, preview, model string) SessionSummary) []SessionSummary {
+func countDirSessionFiles(root string, allowJSON bool) int {
+	if _, err := os.Stat(root); err != nil {
+		return 0
+	}
+	count := 0
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		lower := strings.ToLower(d.Name())
+		if strings.HasSuffix(lower, ".jsonl") || (allowJSON && strings.HasSuffix(lower, ".json")) {
+			count++
+		}
+		return nil
+	})
+	return count
+}
+
+func countAllEngineSessions(h string) map[string]int {
+	counts := make(map[string]int, 16)
+	add := func(engine string, n int) {
+		if n > 0 {
+			counts[engine] += n
+		}
+	}
+	add("claude", countDirSessionFiles(filepath.Join(h, ".claude", "projects"), false))
+	add("codex", countDirSessionFiles(filepath.Join(h, ".codex", "sessions"), false))
+
+	ocCount := 0
+	ocDB := filepath.Join(h, ".local", "share", "opencode", "opencode.db")
+	if _, err := os.Stat(ocDB); err == nil {
+		_ = core.QuerySQLiteTable(ocDB, "session", []string{"id"}, func(vals []string) bool {
+			if vals[0] != "" {
+				ocCount++
+			}
+			return true
+		})
+	}
+	if ocCount == 0 {
+		ocCount = countDirSessionFiles(filepath.Join(h, ".local", "share", "opencode", "storage", "session"), true)
+	}
+	add("opencode", ocCount)
+
+	add("dsh", countDirSessionFiles(filepath.Join(h, ".dsh", "sessions"), true))
+	add("zcode", countDirSessionFiles(filepath.Join(h, ".zcode", "sessions"), true))
+	add("workbuddy", countDirSessionFiles(filepath.Join(h, ".workbuddy", "sessions"), true))
+	add("codebuddy", countDirSessionFiles(filepath.Join(h, ".codebuddy", "sessions"), true))
+	add("kimi", countDirSessionFiles(filepath.Join(h, ".kimi", "sessions"), true))
+	add("qoder", countDirSessionFiles(filepath.Join(h, ".qoder", "sessions"), true))
+	add("gemini", countDirSessionFiles(filepath.Join(h, ".gemini", "tmp"), true))
+	add("pi", countDirSessionFiles(filepath.Join(h, ".pi", "sessions"), true))
+	add("antigravity", countDirSessionFiles(filepath.Join(h, ".gemini", "antigravity", "conversations"), true))
+	add("accio", countDirSessionFiles(filepath.Join(h, ".accio", "sessions"), true))
+	add("factory", countDirSessionFiles(filepath.Join(h, ".factory", "sessions"), true))
+	add("hermes", countDirSessionFiles(filepath.Join(h, ".hermes", "sessions"), true))
+	add("openclaw", countDirSessionFiles(filepath.Join(h, ".openclaw", "sessions"), true))
+	return counts
+}
+
+func scanJSONLDirTopK(root string, allowJSON bool, maxKeep int, pc *transientPeekCache, build func(it walkFileItem, title, cwd, preview, model string) SessionSummary) []SessionSummary {
 	if _, err := os.Stat(root); err != nil {
 		return nil
 	}
-	items := make([]walkFileItem, 0, 128)
+	if maxKeep <= 0 {
+		maxKeep = maxPerEngineSessions
+	}
+	items := make([]walkFileItem, 0, maxKeep+16)
+	minMtime := int64(0)
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -121,40 +201,55 @@ func scanJSONLDirParallel(root string, allowJSON bool, maxItems int, build func(
 		if err != nil || info.Size() == 0 || info.Size() > 50*1024*1024 {
 			return nil
 		}
+		mt := info.ModTime().UnixNano()
+		if len(items) >= maxKeep && mt <= minMtime {
+			return nil
+		}
 		items = append(items, walkFileItem{
 			path:  p,
 			name:  d.Name(),
-			mtime: info.ModTime().UnixNano(),
+			mtime: mt,
 			mod:   info.ModTime(),
 			size:  info.Size(),
 		})
-		if maxItems > 0 && len(items) >= maxItems {
-			return filepath.SkipAll
+		if len(items) >= maxKeep*2 {
+			sort.Slice(items, func(i, j int) bool { return items[i].mtime > items[j].mtime })
+			items = items[:maxKeep]
+			minMtime = items[maxKeep-1].mtime
 		}
 		return nil
 	})
 	if len(items) == 0 {
 		return nil
 	}
+	if len(items) > maxKeep {
+		sort.Slice(items, func(i, j int) bool { return items[i].mtime > items[j].mtime })
+		items = items[:maxKeep]
+	}
+
 	out := make([]SessionSummary, len(items))
-	workers := 8
+	workers := 2
 	if len(items) < workers {
 		workers = len(items)
 	}
-	jobs := make(chan int, len(items))
-	for i := range items {
-		jobs <- i
-	}
-	close(jobs)
+	var nextIdx int
+	var idxMu sync.Mutex
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
-				it := items[idx]
-				title, cwd, preview, model := peekJSONLSessionCached(it.path, it.mtime, it.size)
-				out[idx] = build(it, title, cwd, preview, model)
+			for {
+				idxMu.Lock()
+				i := nextIdx
+				nextIdx++
+				idxMu.Unlock()
+				if i >= len(items) {
+					return
+				}
+				it := items[i]
+				title, cwd, preview, model := pc.lookupOrPeek(it.path, it.mtime, it.size)
+				out[i] = build(it, title, cwd, preview, model)
 			}
 		}()
 	}
@@ -170,12 +265,65 @@ func shortID(id string) string {
 }
 
 func truncateText(s string, maxLen int) string {
+	if s == "" {
+		return ""
+	}
 	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= maxLen {
+		return s
+	}
 	runes := []rune(s)
 	if len(runes) <= maxLen {
 		return s
 	}
 	return string(runes[:maxLen]) + "..."
+}
+
+func extractRawContentText(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] == 'n' {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	if raw[0] == '[' {
+		var arr []struct {
+			Text    string `json:"text"`
+			Content string `json:"content"`
+		}
+		if json.Unmarshal(raw, &arr) == nil {
+			var parts []string
+			for _, item := range arr {
+				if item.Text != "" {
+					parts = append(parts, item.Text)
+				} else if item.Content != "" {
+					parts = append(parts, item.Content)
+				}
+			}
+			return strings.Join(parts, "\n")
+		}
+		return ""
+	}
+	if raw[0] == '{' {
+		var obj struct {
+			Text    string          `json:"text"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &obj) == nil {
+			if obj.Text != "" {
+				return obj.Text
+			}
+			if len(obj.Content) > 0 {
+				return extractRawContentText(obj.Content)
+			}
+		}
+	}
+	return ""
 }
 
 func extractTextFromContent(raw any) string {
@@ -205,10 +353,9 @@ func extractTextFromContent(raw any) string {
 	return ""
 }
 
-// scanClaudeSessions reads Claude Code JSONL transcripts under ~/.claude/projects.
-func scanClaudeSessions(homeDir string) []SessionSummary {
+func scanClaudeSessions(homeDir string, pc *transientPeekCache) []SessionSummary {
 	root := filepath.Join(homeDir, ".claude", "projects")
-	return scanJSONLDirParallel(root, false, 0, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
+	return scanJSONLDirTopK(root, false, maxPerEngineSessions, pc, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
 		sid := strings.TrimSuffix(it.name, ".jsonl")
 		if title == "" {
 			title = sid
@@ -233,10 +380,9 @@ func scanClaudeSessions(homeDir string) []SessionSummary {
 	})
 }
 
-// scanCodexSessions reads Codex JSONL transcripts under ~/.codex/sessions.
-func scanCodexSessions(homeDir string) []SessionSummary {
+func scanCodexSessions(homeDir string, pc *transientPeekCache) []SessionSummary {
 	root := filepath.Join(homeDir, ".codex", "sessions")
-	return scanJSONLDirParallel(root, false, 0, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
+	return scanJSONLDirTopK(root, false, maxPerEngineSessions, pc, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
 		sid := strings.TrimSuffix(it.name, ".jsonl")
 		if title == "" {
 			title = sid
@@ -263,56 +409,85 @@ func scanCodexSessions(homeDir string) []SessionSummary {
 	})
 }
 
-// scanOpenCodeSessions reads OpenCode sessions from SQLite or JSON storage.
-func scanOpenCodeSessions(homeDir string) []SessionSummary {
+func scanOpenCodeSessions(homeDir string, _ *transientPeekCache) []SessionSummary {
 	var out []SessionSummary
 	dbPath := filepath.Join(homeDir, ".local", "share", "opencode", "opencode.db")
 	if _, err := os.Stat(dbPath); err == nil {
-		if db, err := sql.Open("sqlite", dbPath+"?mode=ro"); err == nil {
-			defer db.Close()
-			rows, err := db.Query(`SELECT id, title, directory, time_updated FROM session ORDER BY time_updated DESC LIMIT 200`)
-			if err == nil {
-				defer rows.Close()
-				for rows.Next() {
-					var id, title, dir string
-					var updated int64
-					if rows.Scan(&id, &title, &dir, &updated) == nil {
-						if title == "" {
-							title = id
-						}
-						ts := time.UnixMilli(updated).UTC()
-						if updated < 1e11 {
-							ts = time.Unix(updated, 0).UTC()
-						}
-						out = append(out, SessionSummary{
-							ID:              "opencode:" + id,
-							AgentID:         "opencode:" + shortID(id),
-							SessionID:       id,
-							Engine:          "opencode",
-							Title:           truncateText(title, 90),
-							Cwd:             dir,
-							Project:         filepath.Base(dir),
-							Status:          "idle",
-							SupportsPush:    true,
-							QueueSupported:  true,
-							Transport:       "opencode_cli",
-							UpdatedAt:       ts.Format(time.RFC3339),
-							UpdatedAtUnixMs: ts.UnixMilli(),
-						})
-					}
-				}
+		_ = core.QuerySQLiteTable(dbPath, "session", []string{"id", "title", "directory", "time_updated"}, func(vals []string) bool {
+			id := vals[0]
+			if id == "" {
+				return true
 			}
+			title := vals[1]
+			if title == "" {
+				title = id
+			}
+			dir := vals[2]
+			updated, _ := strconv.ParseInt(vals[3], 10, 64)
+			ts := time.UnixMilli(updated).UTC()
+			if updated > 0 && updated < 1e11 {
+				ts = time.Unix(updated, 0).UTC()
+			}
+			out = append(out, SessionSummary{
+				ID:              "opencode:" + id,
+				AgentID:         "opencode:" + shortID(id),
+				SessionID:       id,
+				Engine:          "opencode",
+				Title:           truncateText(title, 90),
+				Cwd:             dir,
+				Project:         filepath.Base(dir),
+				Status:          "idle",
+				SupportsPush:    true,
+				QueueSupported:  true,
+				Transport:       "opencode_cli",
+				UpdatedAt:       ts.Format(time.RFC3339),
+				UpdatedAtUnixMs: ts.UnixMilli(),
+			})
+			return true
+		})
+		if len(out) > 0 {
+			sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAtUnixMs > out[j].UpdatedAtUnixMs })
+			if len(out) > maxPerEngineSessions {
+				out = out[:maxPerEngineSessions]
+			}
+			return out
 		}
 	}
 
 	jsonRoot := filepath.Join(homeDir, ".local", "share", "opencode", "storage", "session")
+	if _, err := os.Stat(jsonRoot); err != nil {
+		return nil
+	}
+	var files []walkFileItem
+	minMtime := int64(0)
 	_ = filepath.WalkDir(jsonRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
 			return nil
 		}
-		b, err := os.ReadFile(p)
-		if err != nil {
+		info, err := d.Info()
+		if err != nil || info.Size() == 0 || info.Size() > 1024*1024 {
 			return nil
+		}
+		mt := info.ModTime().UnixNano()
+		if len(files) >= maxPerEngineSessions && mt <= minMtime {
+			return nil
+		}
+		files = append(files, walkFileItem{path: p, name: d.Name(), mtime: mt, mod: info.ModTime(), size: info.Size()})
+		if len(files) >= maxPerEngineSessions*2 {
+			sort.Slice(files, func(i, j int) bool { return files[i].mtime > files[j].mtime })
+			files = files[:maxPerEngineSessions]
+			minMtime = files[maxPerEngineSessions-1].mtime
+		}
+		return nil
+	})
+	if len(files) > maxPerEngineSessions {
+		sort.Slice(files, func(i, j int) bool { return files[i].mtime > files[j].mtime })
+		files = files[:maxPerEngineSessions]
+	}
+	for _, it := range files {
+		b, err := os.ReadFile(it.path)
+		if err != nil {
+			continue
 		}
 		var doc struct {
 			ID        string `json:"id"`
@@ -323,12 +498,11 @@ func scanOpenCodeSessions(homeDir string) []SessionSummary {
 			} `json:"time"`
 		}
 		if json.Unmarshal(b, &doc) != nil || doc.ID == "" {
-			return nil
+			continue
 		}
-		info, _ := d.Info()
 		ms := doc.Time.Updated
-		if ms == 0 && info != nil {
-			ms = info.ModTime().UnixMilli()
+		if ms == 0 {
+			ms = it.mod.UnixMilli()
 		}
 		title := doc.Title
 		if title == "" {
@@ -347,17 +521,15 @@ func scanOpenCodeSessions(homeDir string) []SessionSummary {
 			QueueSupported:  true,
 			Transport:       "opencode_cli",
 			UpdatedAt:       time.UnixMilli(ms).UTC().Format(time.RFC3339),
-			FilePath:        p,
+			FilePath:        it.path,
 			UpdatedAtUnixMs: ms,
 		})
-		return nil
-	})
+	}
 	return out
 }
 
-// scanGenericDirSessions scans JSON/JSONL sessions for DSH, ZCode, WorkBuddy, Gemini, Pi, Accio, Factory, Hermes, OpenClaw, Antigravity.
-func scanGenericDirSessions(engine, transport, rootDir string, supportsPush bool) []SessionSummary {
-	return scanJSONLDirParallel(rootDir, true, 200, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
+func scanGenericDirSessions(engine, transport, rootDir string, supportsPush bool, pc *transientPeekCache) []SessionSummary {
+	return scanJSONLDirTopK(rootDir, true, maxPerEngineSessions, pc, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
 		sid := strings.TrimSuffix(strings.TrimSuffix(it.name, ".jsonl"), ".json")
 		if title == "" {
 			title = sid
@@ -382,6 +554,35 @@ func scanGenericDirSessions(engine, transport, rootDir string, supportsPush bool
 	})
 }
 
+var peekReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(bytes.NewReader(nil), 8*1024)
+	},
+}
+
+type peekLineEnvelope struct {
+	Role             string          `json:"role"`
+	Type             string          `json:"type"`
+	Model            string          `json:"model"`
+	Cwd              string          `json:"cwd"`
+	WorkingDirectory string          `json:"workingDirectory"`
+	Workdir          string          `json:"workdir"`
+	ProjectPath      string          `json:"projectPath"`
+	Directory        string          `json:"directory"`
+	Text             string          `json:"text"`
+	Content          json.RawMessage `json:"content"`
+	Message          *struct {
+		Role    string          `json:"role"`
+		Model   string          `json:"model"`
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+	Payload *struct {
+		Role    string          `json:"role"`
+		Cwd     string          `json:"cwd"`
+		Content json.RawMessage `json:"content"`
+	} `json:"payload"`
+}
+
 func peekJSONLSession(path string) (title, cwd, preview, model string) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -389,76 +590,96 @@ func peekJSONLSession(path string) (title, cwd, preview, model string) {
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 16*1024), 512*1024)
-	linesRead := 0
-	for scanner.Scan() && linesRead < 40 {
-		linesRead++
-		rawLine := scanner.Bytes()
-		if len(rawLine) == 0 || len(rawLine) > 64*1024 {
+	br := peekReaderPool.Get().(*bufio.Reader)
+	br.Reset(f)
+	defer func() {
+		br.Reset(bytes.NewReader(nil))
+		peekReaderPool.Put(br)
+	}()
+
+	for linesRead := 0; linesRead < 40; linesRead++ {
+		rawLine, isPrefix, err := br.ReadLine()
+		if len(rawLine) == 0 && err != nil {
+			break
+		}
+		if isPrefix {
+			// Skip oversized line (> 8KB) without allocating megabytes
+			var lineBuf []byte
+			if len(rawLine) <= 64*1024 {
+				lineBuf = append(lineBuf, rawLine...)
+			}
+			for isPrefix && err == nil {
+				var more []byte
+				more, isPrefix, err = br.ReadLine()
+				if lineBuf != nil && len(lineBuf)+len(more) <= 64*1024 {
+					lineBuf = append(lineBuf, more...)
+				} else {
+					lineBuf = nil
+				}
+			}
+			rawLine = lineBuf
+		}
+		rawLine = bytes.TrimSpace(rawLine)
+		if len(rawLine) == 0 || rawLine[0] != '{' {
+			if err == io.EOF {
+				break
+			}
 			continue
 		}
-		line := strings.TrimSpace(string(rawLine))
-		if line == "" || line[0] != '{' {
-			continue
-		}
-		var m map[string]any
-		if json.Unmarshal([]byte(line), &m) != nil {
+		var env peekLineEnvelope
+		if json.Unmarshal(rawLine, &env) != nil {
+			if err == io.EOF {
+				break
+			}
 			continue
 		}
 		if cwd == "" {
-			for _, k := range []string{"cwd", "workingDirectory", "workdir", "projectPath", "directory"} {
-				if v, _ := m[k].(string); v != "" {
-					cwd = v
+			for _, cand := range []string{env.Cwd, env.WorkingDirectory, env.Workdir, env.ProjectPath, env.Directory} {
+				if cand != "" {
+					cwd = cand
 					break
 				}
 			}
-			if payload, ok := m["payload"].(map[string]any); ok && cwd == "" {
-				if v, _ := payload["cwd"].(string); v != "" {
-					cwd = v
-				}
+			if cwd == "" && env.Payload != nil && env.Payload.Cwd != "" {
+				cwd = env.Payload.Cwd
 			}
 		}
 		if model == "" {
-			if v, _ := m["model"].(string); v != "" {
-				model = v
-			}
-			if msg, ok := m["message"].(map[string]any); ok {
-				if v, _ := msg["model"].(string); v != "" {
-					model = v
-				}
+			if env.Model != "" {
+				model = env.Model
+			} else if env.Message != nil && env.Message.Model != "" {
+				model = env.Message.Model
 			}
 		}
-		role, _ := m["role"].(string)
-		typ, _ := m["type"].(string)
+		role := env.Role
+		typ := env.Type
 		var text string
-		if msg, ok := m["message"].(map[string]any); ok {
-			if r, _ := msg["role"].(string); r != "" {
-				role = r
+		if env.Message != nil {
+			if env.Message.Role != "" {
+				role = env.Message.Role
 			}
-			text = extractTextFromContent(msg["content"])
-		} else if payload, ok := m["payload"].(map[string]any); ok {
-			if r, _ := payload["role"].(string); r != "" {
-				role = r
+			text = extractRawContentText(env.Message.Content)
+		} else if env.Payload != nil {
+			if env.Payload.Role != "" {
+				role = env.Payload.Role
 			}
-			text = extractTextFromContent(payload["content"])
+			text = extractRawContentText(env.Payload.Content)
 		} else {
-			text = extractTextFromContent(m["content"])
+			text = extractRawContentText(env.Content)
 			if text == "" {
-				text, _ = m["text"].(string)
+				text = env.Text
 			}
 		}
 		text = strings.TrimSpace(text)
-		if text == "" {
-			continue
+		if text != "" {
+			if title == "" && (role == "user" || typ == "user") {
+				title = truncateText(text, 90)
+			}
+			if role == "assistant" || typ == "assistant" {
+				preview = truncateText(text, 180)
+			}
 		}
-		if title == "" && (role == "user" || typ == "user") {
-			title = text
-		}
-		if role == "assistant" || typ == "assistant" {
-			preview = text
-		}
-		if title != "" && cwd != "" && preview != "" && model != "" {
+		if (title != "" && cwd != "" && preview != "" && model != "") || err == io.EOF {
 			break
 		}
 	}
@@ -484,7 +705,7 @@ func ReadSessionDetail(summary SessionSummary, limit int) SessionDetail {
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	scanner.Buffer(make([]byte, 0, 16*1024), 8*1024*1024)
 	idx := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

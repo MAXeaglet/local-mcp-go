@@ -15,7 +15,7 @@ foreach ($t in $targets) {
   Write-Host "Building $($t.goos)/$($t.goarch) -> $($t.out)"
   $env:GOOS = $t.goos
   $env:GOARCH = $t.goarch
-  go build -ldflags="-s -w" -o $t.out ./cmd/localmcp
+  go build -trimpath -ldflags="-s -w" -o $t.out ./cmd/localmcp
 }
 Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
 Write-Host "Packaging macOS (.command .zip), Linux (.tar.gz), and checksums.txt..."

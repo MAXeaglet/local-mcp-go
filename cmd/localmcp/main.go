@@ -64,6 +64,7 @@ Options:
 }
 
 func main() {
+	core.ConfigureMemoryProfile()
 	core.CleanupOldBinary()
 	args := os.Args[1:]
 	cmd := "start"
@@ -447,6 +448,7 @@ func main() {
 		cli.ClearRuntimeState(workDir)
 		exe, err := os.Executable()
 		if err == nil && exe != "" {
+			exe = strings.TrimSuffix(exe, ".old")
 			childArgs := make([]string, 0, len(os.Args))
 			hasNoOpen := false
 			for _, a := range os.Args[1:] {

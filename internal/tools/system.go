@@ -504,6 +504,87 @@ func buildSystemTools(
 				}
 			},
 		},
+		{
+			Name:        "local_skills",
+			Description: "List discovered local SKILL.md entries across agent ecosystems (Claude, Codex, Cursor, CC-Switch, Magpie, Gemini, etc.) or read a specific skill's full content.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":          map[string]any{"type": "string", "enum": []string{"list", "read"}},
+					"name":            map[string]any{"type": "string"},
+					"query":           map[string]any{"type": "string"},
+					"source":          map[string]any{"type": "string"},
+					"includeDisabled": map[string]any{"type": "boolean"},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				s := cfg.State()
+				primaryDir, skills, sources := core.DiscoverSkillsDetailed(s)
+				action := strArg(args, "action")
+				if action == "" {
+					if strArg(args, "name") != "" {
+						action = "read"
+					} else {
+						action = "list"
+					}
+				}
+				if action == "read" {
+					target := strings.ToLower(strings.TrimSpace(strArg(args, "name")))
+					if target == "" {
+						return core.ErrorResult(fmt.Errorf("name is required for action=read"))
+					}
+					for _, sk := range skills {
+						if strings.ToLower(sk.Name) == target {
+							raw, err := os.ReadFile(sk.Path)
+							if err != nil {
+								return core.ErrorResult(err)
+							}
+							content := string(raw)
+							truncated := false
+							if len(content) > 65536 {
+								content = content[:65536]
+								truncated = true
+							}
+							return core.JSONResult(map[string]any{
+								"ok":        true,
+								"skill":     sk,
+								"content":   content,
+								"truncated": truncated,
+							})
+						}
+					}
+					return core.ErrorResult(fmt.Errorf("skill not found: %s", strArg(args, "name")))
+				}
+
+				includeDisabled := boolArg(args, "includeDisabled", false)
+				query := strings.ToLower(strings.TrimSpace(strArg(args, "query")))
+				sourceFilter := strings.ToLower(strings.TrimSpace(strArg(args, "source")))
+				filtered := make([]core.DiscoveredSkill, 0, len(skills))
+				for _, sk := range skills {
+					if !includeDisabled && sk.Disabled {
+						continue
+					}
+					if sourceFilter != "" && strings.ToLower(sk.Source) != sourceFilter {
+						continue
+					}
+					if query != "" {
+						hay := strings.ToLower(sk.Name + " " + sk.Description + " " + sk.Source)
+						if !strings.Contains(hay, query) {
+							continue
+						}
+					}
+					filtered = append(filtered, sk)
+				}
+				return core.JSONResult(map[string]any{
+					"ok":              true,
+					"primarySkillDir": primaryDir,
+					"total":           len(filtered),
+					"skills":          filtered,
+					"sources":         sources,
+				})
+			},
+		},
 	}
 }
 

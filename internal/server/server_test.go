@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -445,6 +447,129 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 		if !strings.Contains(envText, want) {
 			t.Fatalf("expected .env to contain %q, got:\n%s", want, envText)
 		}
+	}
+}
+
+func TestFileShareUploadAndLocalSkills(t *testing.T) {
+	tmpSkills := t.TempDir()
+	skillDir := filepath.Join(tmpSkills, "demo-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillContent := "---\nname: demo-skill\ndescription: A demo skill for testing\n---\n# Demo Skill\nHello from skill.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRIMARY_SKILL_DIR", tmpSkills)
+
+	srv, tmp, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	// Login for admin APIs
+	req := httptest.NewRequest(http.MethodPost, "/api/ui/login", strings.NewReader(`{"key":"`+secret+`"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	cookie := rec.Result().Cookies()[0]
+
+	// 1. Multipart upload to authorized dir
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("dir", tmp)
+	fw, err := mw.CreateFormFile("file", "uploaded.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("uploaded payload 123"))
+	_ = mw.Close()
+
+	req = httptest.NewRequest(http.MethodPost, "/api/ui/admin/files/upload", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "uploaded.txt") {
+		t.Fatalf("upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	uploadedPath := filepath.Join(tmp, "uploaded.txt")
+
+	// 2. Direct admin download
+	req = httptest.NewRequest(http.MethodGet, "/api/ui/admin/files/download?path="+url.QueryEscape(uploadedPath), nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "uploaded payload 123" {
+		t.Fatalf("admin download failed: %d %q", rec.Code, rec.Body.String())
+	}
+
+	// 3. share_file MCP tool create_link -> /f/<token>/<filename> -> revoke -> 404
+	callMCP := func(tool string, args map[string]any) map[string]any {
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      42,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": tool, "arguments": args},
+		})
+		r := httptest.NewRequest(http.MethodPost, "/mcp?secret-key="+secret, bytes.NewReader(payload))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out
+	}
+
+	shareResp := callMCP("share_file", map[string]any{"action": "create_link", "path": uploadedPath, "ttlMinutes": 10})
+	resultObj := shareResp["result"].(map[string]any)
+	if isErr, _ := resultObj["isError"].(bool); isErr {
+		t.Fatalf("share_file create_link failed: %v", resultObj)
+	}
+	contentArr := resultObj["content"].([]any)
+	var sharePayload struct {
+		OK    bool           `json:"ok"`
+		Share core.FileShare `json:"share"`
+	}
+	if err := json.Unmarshal([]byte(contentArr[0].(map[string]any)["text"].(string)), &sharePayload); err != nil {
+		t.Fatalf("parse share_file result: %v", err)
+	}
+	if sharePayload.Share.Token == "" {
+		t.Fatalf("expected non-empty share token")
+	}
+
+	// Unauthenticated GET /f/<token>/uploaded.txt should succeed
+	req = httptest.NewRequest(http.MethodGet, "/f/"+sharePayload.Share.Token+"/uploaded.txt", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "uploaded payload 123" {
+		t.Fatalf("shared download failed: %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Revoke & confirm 404
+	callMCP("share_file", map[string]any{"action": "revoke", "token": sharePayload.Share.Token})
+	req = httptest.NewRequest(http.MethodGet, "/f/"+sharePayload.Share.Token+"/uploaded.txt", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after revoke, got %d", rec.Code)
+	}
+
+	// 4. local_skills MCP tool (list & read) + admin skills endpoints
+	listSkills := callMCP("local_skills", map[string]any{"action": "list", "query": "demo-skill"})
+	if isErr, _ := listSkills["result"].(map[string]any)["isError"].(bool); isErr {
+		t.Fatalf("local_skills list failed: %v", listSkills)
+	}
+	readSkill := callMCP("local_skills", map[string]any{"action": "read", "name": "demo-skill"})
+	readText := readSkill["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(readText, "Hello from skill.") {
+		t.Fatalf("expected skill content in local_skills read, got: %s", readText)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/ui/admin/skills/read?name=demo-skill", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello from skill.") {
+		t.Fatalf("admin skills/read failed: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

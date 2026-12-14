@@ -316,7 +316,43 @@ body{
 .preset-icon:hover{background:var(--surface-2)}
 .preset-icon.active{border-color:var(--focus);box-shadow:0 0 0 2px var(--ring)}
 .preset-icon img{width:20px;height:20px;border-radius:4px}
-.skill-scroll{max-height:340px;overflow:auto}
+.skill-scroll{max-height:520px;overflow:auto}
+.chip-bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.chip{
+  display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;
+  border:1px solid var(--border);background:var(--bg);color:var(--text-2);
+  font:500 12px var(--sans);cursor:pointer;transition:all .12s;
+}
+.chip:hover{background:var(--surface-2);color:var(--text)}
+.chip.active{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.mcp-card{
+  padding:12px 14px;border:1px solid var(--border);border-left:3px solid var(--border-strong);
+  border-radius:var(--radius-sm);margin-bottom:10px;background:var(--surface);transition:border-color .15s;
+}
+.mcp-card.st-connected{border-left-color:var(--ok)}
+.mcp-card.st-error{border-left-color:var(--err)}
+.mcp-card.st-connecting{border-left-color:var(--warn)}
+.mcp-card.st-disabled{border-left-color:var(--text-3);opacity:.82}
+.dropzone{
+  border:1.5px dashed var(--border-strong);border-radius:var(--radius-sm);
+  padding:24px 16px;text-align:center;background:var(--bg);cursor:pointer;
+  transition:border-color .15s,background .15s;
+}
+.dropzone:hover,.dropzone.dragover{border-color:var(--focus);background:var(--surface-2)}
+.file-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:9px 10px;border-bottom:1px solid var(--border);font-size:13px;
+}
+.file-row:last-child{border-bottom:0}
+.file-row:hover{background:var(--surface-2)}
+.file-main{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+.file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-meta{font-size:12px;color:var(--text-3);flex:none;white-space:nowrap}
+.skill-preview-pre{
+  margin:0;padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);
+  background:var(--bg);font:12.5px/1.6 var(--mono);white-space:pre-wrap;word-break:break-word;
+  max-height:60vh;overflow:auto;
+}
 
 /* Audit Table */
 .toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
@@ -428,6 +464,11 @@ tr:hover td{background:var(--surface-2)}
         <span>公网隧道</span>
         <span class="nav-badge" id="navTunnelBadge">本地</span>
       </button>
+      <button class="nav-btn" data-sec="files">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span>文件传输</span>
+        <span class="nav-badge tnum" id="navFilesCount">0</span>
+      </button>
       <div class="nav-group">安全与边界</div>
       <button class="nav-btn" data-sec="roots">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
@@ -496,6 +537,7 @@ tr:hover td{background:var(--surface-2)}
     <div class="mobile-nav" id="mobileNav">
       <button class="nav-btn active" data-sec="overview">概览</button>
       <button class="nav-btn" data-sec="tunnel">公网隧道</button>
+      <button class="nav-btn" data-sec="files">文件传输</button>
       <button class="nav-btn" data-sec="roots">目录</button>
       <button class="nav-btn" data-sec="permissions">权限</button>
       <button class="nav-btn" data-sec="settings">安全</button>
@@ -760,6 +802,71 @@ tr:hover td{background:var(--surface-2)}
         </div>
       </section>
 
+      <!-- 3.3 File Transfer & Share Links -->
+      <section class="section" id="sec-files">
+        <div class="sec-head">
+          <div>
+            <h2>文件传输</h2>
+            <p>向本机授权目录上传文件、直接浏览下载，或为任意授权文件生成限时临时下载链接（/f/&lt;token&gt;）供手机或远程设备下载。</p>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn sm" onclick="loadFileDir(fileState.path)">刷新目录</button>
+            <button type="button" class="btn sm" onclick="loadFileShares()">刷新分享链接</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>上传文件到本机</h3>
+            <span class="sub mono" id="fileUploadTargetLabel">未选择目标目录</span>
+          </div>
+          <div class="card-b">
+            <div class="dropzone" id="fileDropzone" onclick="document.getElementById('fileUploadInput').click()">
+              <input id="fileUploadInput" type="file" multiple style="display:none" onchange="handleFileUploadSelection(this.files)" />
+              <div style="font-size:14px;font-weight:500;margin-bottom:4px">点击选择文件或拖拽到此处上传</div>
+              <div style="font-size:12.5px;color:var(--text-3)">将上传至当前浏览目录（单次最大 256 MB，需开启文件写入权限）</div>
+            </div>
+            <div id="fileUploadStatus" class="row-desc" style="margin-top:8px;display:none"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>本机授权文件浏览</h3>
+            <div class="btn-group">
+              <select id="fileShareTtl" class="input" style="height:28px;width:auto;font-size:12px;padding:0 8px" title="临时链接有效期">
+                <option value="30">链接有效 30 分钟</option>
+                <option value="120">链接有效 2 小时</option>
+                <option value="1440">链接有效 24 小时</option>
+              </select>
+              <button type="button" class="btn sm" onclick="loadFileDir('')">授权根目录</button>
+              <button type="button" class="btn sm" id="fileUpBtn" onclick="loadFileDir(fileState.parent)" disabled>↑ 返回上级</button>
+            </div>
+          </div>
+          <div class="card-b">
+            <div class="toolbar" style="margin-bottom:10px">
+              <div class="endpoint-box" style="flex:1;min-width:200px;padding:5px 10px">
+                <div class="endpoint-text" id="fileCurrentPath">已授权根目录</div>
+              </div>
+              <input id="fileFilterInput" class="input" type="text" placeholder="筛选当前目录文件..." oninput="renderFileEntries()" style="max-width:220px" />
+            </div>
+            <div style="border:1px solid var(--border);border-radius:var(--radius-sm);max-height:380px;overflow:auto" id="fileBrowserList">
+              <div class="empty">切换到此页面自动加载...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>有效临时下载链接</h3>
+            <span class="sub tnum" id="fileSharesCountLabel">0 个有效链接</span>
+          </div>
+          <div class="card-b" id="fileSharesList">
+            <div class="empty" style="padding:20px">暂无有效分享链接</div>
+          </div>
+        </div>
+      </section>
+
       <!-- 3.4 External Local MCP Aggregation -->
       <section class="section" id="sec-mcp">
         <div class="sec-head">
@@ -772,6 +879,25 @@ tr:hover td{background:var(--surface-2)}
             <button class="btn sm" onclick="openMcpImportModal()">粘贴 JSON 导入</button>
             <button class="btn sm" onclick="openMcpDiscoverModal()">扫描本机客户端</button>
             <button class="btn sm" onclick="reconnectMcp('')">全部重连</button>
+          </div>
+        </div>
+
+        <div class="metrics" style="margin-bottom:14px">
+          <div class="metric">
+            <div class="metric-k"><span>已配置服务</span></div>
+            <div class="metric-v tnum" id="mcpMetricTotal">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k"><span>已连接</span></div>
+            <div class="metric-v tnum" id="mcpMetricConn" style="color:var(--ok)">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k"><span>已暴露工具</span></div>
+            <div class="metric-v tnum" id="mcpMetricTools">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k"><span>异常服务</span></div>
+            <div class="metric-v tnum" id="mcpMetricErr">0</div>
           </div>
         </div>
 
@@ -803,7 +929,49 @@ tr:hover td{background:var(--surface-2)}
         <div class="sec-head">
           <div>
             <h2>技能与规则</h2>
-            <p>管理本机发现的 Agent Skills、Mesh 跨工具同步，以及全局 GUIDE.md 行为规则。</p>
+            <p>自动识别本机 Claude / Codex / Cursor / CC-Switch / Magpie / Gemini 等生态的本地 Skills，支持预览、置顶、启停及 GUIDE.md 管理。</p>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn sm primary" id="skillRescanBtn" onclick="rescanSkills()">重新扫描本机 Skills</button>
+          </div>
+        </div>
+
+        <div class="metrics" style="margin-bottom:14px">
+          <div class="metric">
+            <div class="metric-k"><span>本机技能总数</span></div>
+            <div class="metric-v tnum" id="skillMetricTotal">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k"><span>已启用</span></div>
+            <div class="metric-v tnum" id="skillMetricEnabled" style="color:var(--ok)">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k"><span>已置顶</span></div>
+            <div class="metric-v tnum" id="skillMetricPinned">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-k"><span>来源目录</span></div>
+            <div class="metric-v tnum" id="skillMetricSources">0</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>本地 Skills</h3>
+            <span class="sub tnum" id="skillsCountLabel">0 项</span>
+          </div>
+          <div class="card-b">
+            <div class="toolbar">
+              <input id="skillSearch" class="input" type="text" placeholder="按名称、描述或来源筛选技能..." oninput="renderSkills()" />
+              <div class="tabs" id="skillStatusTabs">
+                <button type="button" class="tab active" data-st="all" id="skillTabAll" onclick="setSkillStatusFilter('all')">全部</button>
+                <button type="button" class="tab" data-st="enabled" id="skillTabEnabled" onclick="setSkillStatusFilter('enabled')">已启用</button>
+                <button type="button" class="tab" data-st="pinned" id="skillTabPinned" onclick="setSkillStatusFilter('pinned')">已置顶</button>
+                <button type="button" class="tab" data-st="disabled" id="skillTabDisabled" onclick="setSkillStatusFilter('disabled')">已禁用</button>
+              </div>
+            </div>
+            <div class="chip-bar" id="skillSourceChips"></div>
+            <div class="skill-scroll" id="skillsList"></div>
           </div>
         </div>
 
@@ -818,19 +986,6 @@ tr:hover td{background:var(--surface-2)}
               <button class="btn" onclick="runMesh('uninstall')">卸载 Mesh 技能</button>
             </div>
             <div id="meshResultText" class="row-desc" style="margin-top:10px"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">
-            <h3>本地 Skills</h3>
-            <span class="sub tnum" id="skillsCountLabel">0 项</span>
-          </div>
-          <div class="card-b">
-            <div class="toolbar">
-              <input id="skillSearch" class="input" type="text" placeholder="按名称筛选技能..." oninput="renderSkills()" />
-            </div>
-            <div class="skill-scroll" id="skillsList"></div>
           </div>
         </div>
 
@@ -1173,6 +1328,25 @@ tr:hover td{background:var(--surface-2)}
   </div>
 </div>
 
+<!-- Skill Preview Modal -->
+<div class="modal-backdrop" id="skillPreviewModal" role="dialog" aria-modal="true">
+  <div class="modal wide">
+    <div class="modal-b">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <h3 id="skillPreviewTitle" style="margin:0">Skill 内容</h3>
+        <span class="tag mono" id="skillPreviewSource">-</span>
+      </div>
+      <div class="mono" id="skillPreviewPath" style="font-size:12px;color:var(--text-3);margin-bottom:10px;word-break:break-all">-</div>
+      <pre class="skill-preview-pre" id="skillPreviewBody">加载中...</pre>
+    </div>
+    <div class="modal-f">
+      <button type="button" class="btn" onclick="copyText(skillState.previewPath || '', '已复制 SKILL.md 路径', this)">复制路径</button>
+      <button type="button" class="btn" onclick="openPreviewSkillDir()">打开目录</button>
+      <button type="button" class="btn primary" onclick="closeSkillPreviewModal()">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- MCP Local Client Discovery Modal -->
 <div class="modal-backdrop" id="mcpDiscoverModal" role="dialog" aria-modal="true">
   <div class="modal wide">
@@ -1246,6 +1420,7 @@ const permGroups = {
 const sectionTitles = {
   overview: '概览与接入',
   tunnel: '公网隧道',
+  files: '文件传输',
   permissions: '权限控制',
   roots: '授权目录',
   mcp: '外部 MCP 聚合',
@@ -1741,41 +1916,244 @@ function renderSettings() {
   }
 }
 
+const skillState = { status: 'all', source: 'all', list: [], previewName: '', previewPath: '' };
+
+function setSkillStatusFilter(st) {
+  skillState.status = st || 'all';
+  document.querySelectorAll('#skillStatusTabs .tab').forEach(t => t.classList.toggle('active', t.dataset.st === skillState.status));
+  renderSkills();
+}
+
+function setSkillSourceFilter(src) {
+  skillState.source = src || 'all';
+  renderSkills();
+}
+
 function renderSkills() {
   const d = state.data;
   if (!d) return;
   const all = Array.isArray(d.skills) ? d.skills : [];
+  const sources = Array.isArray(d.skillSources) ? d.skillSources : [];
+  skillState.list = all;
+
+  const disabled = new Set((d.disabledSkills || []).map(x => String(x).toLowerCase()));
+  const pinned = new Set((d.pinnedSkills || []).map(x => String(x).toLowerCase()));
+
+  let enabledCnt = 0, pinnedCnt = 0, disabledCnt = 0;
+  all.forEach(s => {
+    const key = String(s.name || '').toLowerCase();
+    if (disabled.has(key) || s.disabled) disabledCnt++;
+    else enabledCnt++;
+    if (pinned.has(key) || s.pinned) pinnedCnt++;
+  });
+
   document.getElementById('navSkillCount').textContent = String(all.length);
   document.getElementById('skillsCountLabel').textContent = all.length + ' 项技能';
+  const mTot = document.getElementById('skillMetricTotal');
+  const mEn = document.getElementById('skillMetricEnabled');
+  const mPin = document.getElementById('skillMetricPinned');
+  const mSrc = document.getElementById('skillMetricSources');
+  if (mTot) mTot.textContent = String(all.length);
+  if (mEn) mEn.textContent = String(enabledCnt);
+  if (mPin) mPin.textContent = String(pinnedCnt);
+  if (mSrc) mSrc.textContent = String(sources.length);
+
+  const tAll = document.getElementById('skillTabAll');
+  const tEn = document.getElementById('skillTabEnabled');
+  const tPin = document.getElementById('skillTabPinned');
+  const tDis = document.getElementById('skillTabDisabled');
+  if (tAll) tAll.textContent = '全部 (' + all.length + ')';
+  if (tEn) tEn.textContent = '已启用 (' + enabledCnt + ')';
+  if (tPin) tPin.textContent = '已置顶 (' + pinnedCnt + ')';
+  if (tDis) tDis.textContent = '已禁用 (' + disabledCnt + ')';
+
   document.getElementById('guidePathLabel').textContent = d.guidePath || 'GUIDE.md';
   const ge = document.getElementById('guideEditor');
   if (document.activeElement !== ge && !state._guideDirty) {
     ge.value = d.guideContent || '';
   }
 
-  const disabled = new Set((d.disabledSkills || []).map(x => String(x)));
-  const pinned = new Set((d.pinnedSkills || []).map(x => String(x)));
+  const chipsEl = document.getElementById('skillSourceChips');
+  if (chipsEl) {
+    if (sources.length > 0) {
+      let chipsHtml = '<button type="button" class="chip' + (skillState.source === 'all' ? ' active' : '') + '" onclick="setSkillSourceFilter(\'all\')">全部来源 <span class="tnum">' + all.length + '</span></button>';
+      sources.forEach((src, sIdx) => {
+        const active = skillState.source === src.id;
+        chipsHtml += '<button type="button" class="chip' + (active ? ' active' : '') + '" title="' + esc(src.dir || '') + '" onclick="setSkillSourceByIdx(' + sIdx + ')">' + esc(src.label || src.id) + ' <span class="tnum">' + (src.count || 0) + '</span></button>';
+      });
+      chipsEl.innerHTML = chipsHtml;
+      chipsEl.style.display = '';
+    } else {
+      chipsEl.innerHTML = '';
+      chipsEl.style.display = 'none';
+    }
+  }
+
   const q = (document.getElementById('skillSearch')?.value || '').trim().toLowerCase();
-  const filtered = all.filter(s => !q || String(s.name || '').toLowerCase().includes(q) || String(s.description || '').toLowerCase().includes(q));
-  if (!filtered.length) {
-    document.getElementById('skillsList').innerHTML = '<div class="empty" style="padding:20px">未发现匹配的技能</div>';
+  const rows = all.map((s, idx) => ({ s, idx })).filter(({ s }) => {
+    const key = String(s.name || '').toLowerCase();
+    const isOff = disabled.has(key) || !!s.disabled;
+    const isPin = pinned.has(key) || !!s.pinned;
+    if (skillState.status === 'enabled' && isOff) return false;
+    if (skillState.status === 'disabled' && !isOff) return false;
+    if (skillState.status === 'pinned' && !isPin) return false;
+    if (skillState.source !== 'all' && String(s.source || '') !== skillState.source) return false;
+    if (q) {
+      const hay = (String(s.name || '') + ' ' + String(s.description || '') + ' ' + String(s.source || '') + ' ' + String(s.path || '')).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!rows.length) {
+    document.getElementById('skillsList').innerHTML = '<div class="empty" style="padding:24px">未发现匹配的技能，可点击右上角「重新扫描本机 Skills」刷新。</div>';
     return;
   }
-  document.getElementById('skillsList').innerHTML = filtered.map(s => {
+  document.getElementById('skillsList').innerHTML = rows.map(({ s, idx }) => {
     const name = String(s.name || '');
-    const isOff = disabled.has(name);
-    const isPin = pinned.has(name);
-    return '<div class="row">' +
-      '<div style="min-width:0">' +
-        '<div class="row-title"><span class="mono">' + esc(name) + '</span>' + (isPin ? '<span class="tag ok">已置顶</span>' : '') + '</div>' +
+    const key = name.toLowerCase();
+    const isOff = disabled.has(key) || !!s.disabled;
+    const isPin = pinned.has(key) || !!s.pinned;
+    return '<div class="row" style="' + (isOff ? 'opacity:0.72' : '') + '">' +
+      '<div style="min-width:0;flex:1">' +
+        '<div class="row-title">' +
+          '<span class="mono">' + esc(name) + '</span>' +
+          (s.source ? '<span class="tag">' + esc(s.source) + '</span>' : '') +
+          (isPin ? '<span class="tag ok">已置顶</span>' : '') +
+          (isOff ? '<span class="tag">已禁用</span>' : '') +
+        '</div>' +
         '<div class="row-desc">' + esc(s.description || s.path || '') + '</div>' +
+        (s.path ? '<div class="mono" style="font-size:11.5px;color:var(--text-3);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(s.path) + '">' + esc(s.path) + '</div>' : '') +
       '</div>' +
       '<div class="btn-group" style="flex:none">' +
-        '<button class="btn sm' + (isPin ? ' primary' : '') + '" onclick="toggleSkillPin(' + JSON.stringify(name) + ')">' + (isPin ? '取消置顶' : '置顶') + '</button>' +
-        '<button type="button" class="switch" role="switch" aria-checked="' + (!isOff ? 'true' : 'false') + '" onclick="toggleSkillEnable(' + JSON.stringify(name) + ')"></button>' +
+        '<button type="button" class="btn sm" onclick="openSkillPreview(' + idx + ')">预览</button>' +
+        '<button type="button" class="btn sm" onclick="openSkillDirByIdx(' + idx + ')" title="在系统文件管理器中打开">目录</button>' +
+        '<button type="button" class="btn sm' + (isPin ? ' primary' : '') + '" onclick="toggleSkillPinByIdx(' + idx + ')">' + (isPin ? '取消置顶' : '置顶') + '</button>' +
+        '<button type="button" class="switch" role="switch" aria-checked="' + (!isOff ? 'true' : 'false') + '" onclick="toggleSkillEnableByIdx(' + idx + ')"></button>' +
       '</div>' +
     '</div>';
   }).join('');
+}
+
+function setSkillSourceByIdx(sIdx) {
+  const sources = Array.isArray(state.data?.skillSources) ? state.data.skillSources : [];
+  const src = sources[sIdx];
+  if (!src) return;
+  skillState.source = (skillState.source === src.id) ? 'all' : src.id;
+  renderSkills();
+}
+
+async function rescanSkills() {
+  const btn = document.getElementById('skillRescanBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/ui/admin/skills/list');
+    if (res && state.data) {
+      state.data.skills = res.skills || [];
+      state.data.skillSources = res.sources || [];
+      renderSkills();
+      toast('扫描完成，共发现 ' + (res.skills || []).length + ' 项本机 Skills');
+    }
+  } catch (err) {
+    toast(err.message || '扫描失败', true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function openSkillPreview(idx) {
+  const sk = skillState.list[idx];
+  if (!sk) return;
+  skillState.previewName = sk.name || '';
+  skillState.previewPath = sk.path || '';
+  document.getElementById('skillPreviewTitle').textContent = sk.name || 'Skill 内容';
+  document.getElementById('skillPreviewSource').textContent = sk.source || 'local';
+  document.getElementById('skillPreviewPath').textContent = sk.path || '';
+  document.getElementById('skillPreviewBody').textContent = '正在加载 SKILL.md...';
+  document.getElementById('skillPreviewModal').classList.add('open');
+  try {
+    const res = await api('/api/ui/admin/skills/read?name=' + encodeURIComponent(sk.name));
+    if (res) {
+      document.getElementById('skillPreviewBody').textContent = res.content || '(空文件)';
+    }
+  } catch (err) {
+    document.getElementById('skillPreviewBody').textContent = '读取失败：' + (err.message || '未知错误');
+  }
+}
+
+function closeSkillPreviewModal() {
+  document.getElementById('skillPreviewModal')?.classList.remove('open');
+}
+
+async function openPreviewSkillDir() {
+  if (!skillState.previewName) return;
+  try {
+    await api('/api/ui/admin/skills/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: skillState.previewName })
+    });
+  } catch (err) { toast(err.message || '打开目录失败', true); }
+}
+
+async function openSkillDirByIdx(idx) {
+  const sk = skillState.list[idx];
+  if (!sk) return;
+  try {
+    await api('/api/ui/admin/skills/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: sk.name })
+    });
+  } catch (err) { toast(err.message || '打开目录失败', true); }
+}
+
+async function toggleSkillEnableByIdx(idx) {
+  const sk = skillState.list[idx];
+  if (!sk) return;
+  const name = sk.name;
+  const disabled = new Set(state.data?.disabledSkills || []);
+  let found = null;
+  disabled.forEach(x => { if (String(x).toLowerCase() === name.toLowerCase()) found = x; });
+  if (found !== null) disabled.delete(found); else disabled.add(name);
+  try {
+    const res = await api('/api/ui/admin/skills', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ disabledSkills: Array.from(disabled), pinnedSkills: state.data?.pinnedSkills || [] })
+    });
+    if (state.data) {
+      state.data.disabledSkills = Array.from(disabled);
+      if (res && res.skills) state.data.skills = res.skills;
+      if (res && res.sources) state.data.skillSources = res.sources;
+      renderSkills();
+    }
+    toast(found !== null ? ('已启用技能 ' + name) : ('已禁用技能 ' + name));
+  } catch (err) { toast(err.message || '更新失败', true); }
+}
+
+async function toggleSkillPinByIdx(idx) {
+  const sk = skillState.list[idx];
+  if (!sk) return;
+  const name = sk.name;
+  const pinned = new Set(state.data?.pinnedSkills || []);
+  let found = null;
+  pinned.forEach(x => { if (String(x).toLowerCase() === name.toLowerCase()) found = x; });
+  if (found !== null) pinned.delete(found); else pinned.add(name);
+  try {
+    const res = await api('/api/ui/admin/skills', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ disabledSkills: state.data?.disabledSkills || [], pinnedSkills: Array.from(pinned) })
+    });
+    if (state.data) {
+      state.data.pinnedSkills = Array.from(pinned);
+      if (res && res.skills) state.data.skills = res.skills;
+      if (res && res.sources) state.data.skillSources = res.sources;
+      renderSkills();
+    }
+    toast(found !== null ? '已取消置顶' : ('已置顶 ' + name));
+  } catch (err) { toast(err.message || '更新失败', true); }
 }
 
 document.getElementById('guideEditor').addEventListener('input', () => {
@@ -1804,34 +2182,6 @@ async function saveGuide() {
   } catch (err) {
     toast(err.message || '保存失败', true);
   }
-}
-
-async function toggleSkillEnable(name) {
-  const disabled = new Set(state.data?.disabledSkills || []);
-  if (disabled.has(name)) disabled.delete(name); else disabled.add(name);
-  try {
-    await api('/api/ui/admin/skills', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ disabledSkills: Array.from(disabled), pinnedSkills: state.data?.pinnedSkills || [] })
-    });
-    await loadAll(false);
-    toast(disabled.has(name) ? '已禁用技能 ' + name : '已启用技能 ' + name);
-  } catch (err) { toast(err.message || '更新失败', true); }
-}
-
-async function toggleSkillPin(name) {
-  const pinned = new Set(state.data?.pinnedSkills || []);
-  if (pinned.has(name)) pinned.delete(name); else pinned.add(name);
-  try {
-    await api('/api/ui/admin/skills', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ disabledSkills: state.data?.disabledSkills || [], pinnedSkills: Array.from(pinned) })
-    });
-    await loadAll(false);
-    toast(pinned.has(name) ? '已置顶 ' + name : '已取消置顶');
-  } catch (err) { toast(err.message || '更新失败', true); }
 }
 
 async function runMesh(action) {
@@ -2065,6 +2415,7 @@ async function loadAll(showToast) {
     renderSkills();
     renderSettings();
     renderLogs();
+    updateFileSharesFromState(data.fileShares);
     updateMcpNavBadge(data.upstreamMcp);
     loadMcpServers();
     if (showToast) toast('已刷新状态');
@@ -2576,10 +2927,208 @@ function closeModal() {
   closeMcpModal();
   closeMcpImportModal();
   closeMcpDiscoverModal();
+  closeSkillPreviewModal();
 }
 
+/* ===== File Transfer & Temporary Share Links ===== */
+const fileState = { loaded: false, path: '', parent: '', entries: [], shares: [] };
+
+function formatBytes(n) {
+  const v = Number(n || 0);
+  if (v < 1024) return v + ' B';
+  if (v < 1048576) return (v / 1024).toFixed(1) + ' KB';
+  if (v < 1073741824) return (v / 1048576).toFixed(1) + ' MB';
+  return (v / 1073741824).toFixed(2) + ' GB';
+}
+
+function updateFileSharesFromState(shares) {
+  fileState.shares = Array.isArray(shares) ? shares : [];
+  const badge = document.getElementById('navFilesCount');
+  if (badge) badge.textContent = String(fileState.shares.length);
+  renderFileShares();
+}
+
+async function loadFileDir(targetPath) {
+  const listEl = document.getElementById('fileBrowserList');
+  if (listEl) listEl.innerHTML = '<div class="empty" style="padding:20px"><span class="spin"></span> 正在加载目录...</div>';
+  try {
+    const res = await api('/api/ui/admin/files/list?path=' + encodeURIComponent(targetPath || ''));
+    if (!res) return;
+    fileState.loaded = true;
+    fileState.path = res.path || '';
+    fileState.parent = res.parent || '';
+    fileState.entries = Array.isArray(res.entries) ? res.entries : [];
+    document.getElementById('fileCurrentPath').textContent = fileState.path || '已授权根目录';
+    document.getElementById('fileUpBtn').disabled = !fileState.path;
+    const defaultDir = fileState.path || (Array.isArray(res.allowedRoots) && res.allowedRoots[0]) || '';
+    document.getElementById('fileUploadTargetLabel').textContent = defaultDir ? ('目标目录：' + defaultDir) : '未配置授权目录';
+    const filterEl = document.getElementById('fileFilterInput');
+    if (filterEl) filterEl.value = '';
+    renderFileEntries();
+  } catch (err) {
+    if (listEl) listEl.innerHTML = '<div class="empty" style="padding:20px;color:var(--err)">' + esc(err.message || '读取失败') + '</div>';
+  }
+}
+
+function renderFileEntries() {
+  const listEl = document.getElementById('fileBrowserList');
+  if (!listEl) return;
+  const q = (document.getElementById('fileFilterInput')?.value || '').trim().toLowerCase();
+  const rows = fileState.entries.map((e, idx) => ({ e, idx })).filter(({ e }) => !q || String(e.name || '').toLowerCase().includes(q));
+  if (!rows.length) {
+    listEl.innerHTML = '<div class="empty" style="padding:20px">' + (q ? '没有匹配的文件' : '当前目录为空') + '</div>';
+    return;
+  }
+  listEl.innerHTML = rows.map(({ e, idx }) => {
+    if (e.isDir) {
+      return '<div class="file-row" style="cursor:pointer" onclick="openFileDirByIdx(' + idx + ')">' +
+        '<div class="file-main">' +
+          '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex:none;color:var(--focus)"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>' +
+          '<span class="file-name mono">' + esc(e.name) + '</span>' +
+        '</div>' +
+        '<span class="file-meta">目录 →</span>' +
+      '</div>';
+    }
+    return '<div class="file-row">' +
+      '<div class="file-main">' +
+        '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex:none;color:var(--text-3)"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>' +
+        '<span class="file-name mono" title="' + esc(e.path) + '">' + esc(e.name) + '</span>' +
+      '</div>' +
+      '<span class="file-meta mono tnum">' + formatBytes(e.size) + '</span>' +
+      '<div class="btn-group" style="flex:none">' +
+        '<button type="button" class="btn sm" onclick="downloadFileByIdx(' + idx + ')">下载</button>' +
+        '<button type="button" class="btn sm primary" onclick="shareFileByIdx(' + idx + ', this)">生成链接</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+function openFileDirByIdx(idx) {
+  const e = fileState.entries[idx];
+  if (e && e.isDir) loadFileDir(e.path);
+}
+
+function downloadFileByIdx(idx) {
+  const e = fileState.entries[idx];
+  if (!e || e.isDir) return;
+  window.open('/api/ui/admin/files/download?path=' + encodeURIComponent(e.path), '_blank');
+}
+
+async function shareFileByIdx(idx, btnEl) {
+  const e = fileState.entries[idx];
+  if (!e || e.isDir) return;
+  const ttl = Number(document.getElementById('fileShareTtl')?.value || 30);
+  try {
+    const res = await api('/api/ui/admin/files/share', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: e.path, ttlMinutes: ttl, maxDownloads: 0 })
+    });
+    if (res && res.shares) updateFileSharesFromState(res.shares);
+    const url = res?.share?.url || '';
+    if (url) copyText(url, '已生成并复制临时下载链接', btnEl);
+    else toast('已生成临时下载链接');
+  } catch (err) {
+    toast(err.message || '生成链接失败', true);
+  }
+}
+
+async function loadFileShares() {
+  try {
+    const res = await api('/api/ui/admin/files/shares');
+    if (res) updateFileSharesFromState(res.shares || []);
+  } catch (_) {}
+}
+
+function renderFileShares() {
+  const el = document.getElementById('fileSharesList');
+  const lbl = document.getElementById('fileSharesCountLabel');
+  const list = fileState.shares || [];
+  if (lbl) lbl.textContent = list.length + ' 个有效链接';
+  if (!el) return;
+  if (!list.length) {
+    el.innerHTML = '<div class="empty" style="padding:20px">暂无有效临时下载链接。在上方文件列表中点击「生成链接」或通过 MCP 工具 share_file 创建。</div>';
+    return;
+  }
+  el.innerHTML = list.map((s, idx) =>
+    '<div class="row">' +
+      '<div style="min-width:0;flex:1">' +
+        '<div class="row-title">' +
+          '<span class="mono">' + esc(s.fileName) + '</span>' +
+          '<span class="tag tnum">' + formatBytes(s.size) + '</span>' +
+          '<span class="tag tnum">已下载 ' + (s.downloads || 0) + (s.maxDownloads ? ('/' + s.maxDownloads) : '') + '</span>' +
+        '</div>' +
+        '<div class="row-desc mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(s.url) + '">' + esc(s.url) + '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-3);margin-top:2px">到期：' + esc(formatTime(s.expiresAt)) + '</div>' +
+      '</div>' +
+      '<div class="btn-group" style="flex:none">' +
+        '<button type="button" class="btn sm primary" onclick="copyShareUrlByIdx(' + idx + ', this)">复制链接</button>' +
+        '<a class="btn sm" href="' + esc(s.url) + '" target="_blank" rel="noopener">下载</a>' +
+        '<button type="button" class="btn sm danger" onclick="revokeFileShareByIdx(' + idx + ')">撤销</button>' +
+      '</div>' +
+    '</div>'
+  ).join('');
+}
+
+function copyShareUrlByIdx(idx, btnEl) {
+  const s = fileState.shares[idx];
+  if (s && s.url) copyText(s.url, '已复制临时下载链接', btnEl);
+}
+
+async function revokeFileShareByIdx(idx) {
+  const s = fileState.shares[idx];
+  if (!s) return;
+  try {
+    const res = await api('/api/ui/admin/files/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: s.token })
+    });
+    if (res && res.shares) updateFileSharesFromState(res.shares);
+    toast('已撤销分享链接');
+  } catch (err) {
+    toast(err.message || '撤销失败', true);
+  }
+}
+
+async function handleFileUploadSelection(fileList) {
+  if (!fileList || !fileList.length) return;
+  const targetDir = fileState.path || (state.data?.allowedRoots || [])[0] || '';
+  if (!targetDir) { toast('请先配置至少一个授权目录', true); return; }
+  const statusEl = document.getElementById('fileUploadStatus');
+  if (statusEl) {
+    statusEl.style.display = '';
+    statusEl.innerHTML = '<span class="spin"></span> 正在上传 ' + fileList.length + ' 个文件至 <span class="mono">' + esc(targetDir) + '</span>...';
+  }
+  const fd = new FormData();
+  fd.append('dir', targetDir);
+  for (let i = 0; i < fileList.length; i++) fd.append('file', fileList[i]);
+  try {
+    const res = await api('/api/ui/admin/files/upload', { method: 'POST', body: fd });
+    const n = (res?.uploaded || []).length;
+    if (statusEl) statusEl.textContent = '上传成功：' + n + ' 个文件已保存至 ' + (res?.dir || targetDir);
+    toast('成功上传 ' + n + ' 个文件');
+    document.getElementById('fileUploadInput').value = '';
+    loadFileDir(res?.dir || targetDir);
+  } catch (err) {
+    if (statusEl) statusEl.textContent = '上传失败：' + (err.message || '未知错误');
+    toast(err.message || '上传失败', true);
+  }
+}
+
+(function initFileDropzone() {
+  const dz = document.getElementById('fileDropzone');
+  if (!dz) return;
+  ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('dragover'); }));
+  ['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('dragover'); }));
+  dz.addEventListener('drop', e => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length) handleFileUploadSelection(files);
+  });
+})();
+
 /* ===== External Local MCP Management ===== */
-const mcpState = { servers: [], expanded: {}, errExpanded: {}, discovered: [], filter: 'all', pollTimer: null };
+const mcpState = { servers: [], expanded: {}, errExpanded: {}, toolQuery: {}, discovered: [], filter: 'all', pollTimer: null };
 
 function updateMcpNavBadge(summary) {
   const el = document.getElementById('navMcpCount');
@@ -2626,6 +3175,18 @@ function renderMcpServers() {
   const connCnt = list.filter(s => s.status === 'connected').length;
   const errCnt = list.filter(s => s.status === 'error').length;
   const offCnt = list.filter(s => s.status === 'disabled').length;
+  const exposedTools = list.reduce((acc, s) => acc + (s.status === 'connected' ? Number(s.enabledToolCount || 0) : 0), 0);
+  const mTot = document.getElementById('mcpMetricTotal');
+  const mConn = document.getElementById('mcpMetricConn');
+  const mTools = document.getElementById('mcpMetricTools');
+  const mErr = document.getElementById('mcpMetricErr');
+  if (mTot) mTot.textContent = String(list.length);
+  if (mConn) mConn.textContent = String(connCnt);
+  if (mTools) mTools.textContent = String(exposedTools);
+  if (mErr) {
+    mErr.textContent = String(errCnt);
+    mErr.style.color = errCnt > 0 ? 'var(--err)' : '';
+  }
   const tAll = document.getElementById('mcpTabAll');
   const tConn = document.getElementById('mcpTabConn');
   const tErr = document.getElementById('mcpTabErr');
@@ -2673,9 +3234,19 @@ function renderMcpServers() {
 
     let toolsHtml = '';
     if (isExp && tools.length > 0) {
+      const tq = (mcpState.toolQuery[name] || '').trim().toLowerCase();
+      const filteredTools = tools.map((t, tIdx) => ({ t, tIdx })).filter(({ t }) =>
+        !tq || String(t.prefixedName || '').toLowerCase().includes(tq) || String(t.description || '').toLowerCase().includes(tq)
+      );
       toolsHtml = '<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg)">' +
-        '<div style="font-size:12px;color:var(--text-3);margin-bottom:8px">工具白名单（勾选以向远程客户端暴露，取消勾选可减少工具数）：</div>' +
-        tools.map((t, tIdx) =>
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
+          '<input id="mcpToolSearch_' + idx + '" class="input" type="text" value="' + esc(mcpState.toolQuery[name] || '') + '" placeholder="筛选工具名或描述..." oninput="setMcpToolQuery(' + idx + ',this.value)" style="height:28px;max-width:240px;font-size:12px" />' +
+          '<div class="btn-group">' +
+            '<button type="button" class="btn sm" style="height:26px;font-size:11.5px" onclick="setAllMcpTools(' + idx + ',true)">全选</button>' +
+            '<button type="button" class="btn sm" style="height:26px;font-size:11.5px" onclick="setAllMcpTools(' + idx + ',false)">全不选</button>' +
+          '</div>' +
+        '</div>' +
+        (filteredTools.length ? filteredTools.map(({ t, tIdx }) =>
           '<label style="display:flex;align-items:flex-start;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);cursor:pointer">' +
             '<input type="checkbox" ' + (t.enabled ? 'checked' : '') + ' onchange="toggleMcpTool(' + idx + ',' + tIdx + ',this.checked)" style="margin-top:3px" />' +
             '<div style="min-width:0">' +
@@ -2683,7 +3254,7 @@ function renderMcpServers() {
               (t.description ? '<div style="font-size:12px;color:var(--text-3)">' + esc(t.description) + '</div>' : '') +
             '</div>' +
           '</label>'
-        ).join('') +
+        ).join('') : '<div class="empty" style="padding:12px">无匹配工具</div>') +
       '</div>';
     }
 
@@ -2691,16 +3262,20 @@ function renderMcpServers() {
     let errHtml = '';
     if (st === 'error' && fullErr.trim()) {
       const firstLine = fullErr.trim().split(/\r?\n/)[0];
+      const isCmdMissing = /not found|executable|找不到|no such file/i.test(fullErr);
       errHtml = '<div style="margin-top:8px;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:12px">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
           '<span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">' + esc(firstLine) + '</span>' +
-          '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="toggleMcpErr(' + idx + ')">' + (isErrExp ? '收起' : '详情') + '</button>' +
+          '<div class="btn-group" style="flex:none">' +
+            (isCmdMissing ? '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="openMcpModal(' + idx + ')">修改命令</button>' : '') +
+            '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="toggleMcpErr(' + idx + ')">' + (isErrExp ? '收起' : '详情') + '</button>' +
+          '</div>' +
         '</div>' +
         (isErrExp ? '<pre class="mono" style="margin:6px 0 0;white-space:pre-wrap;word-break:break-all;max-height:160px;overflow:auto">' + esc(fullErr.trim()) + '</pre>' : '') +
       '</div>';
     }
 
-    return '<div style="padding:12px 14px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:10px;background:var(--surface)">' +
+    return '<div class="mcp-card st-' + esc(st) + '">' +
       '<div class="row" style="padding:0;border:0">' +
         '<div style="min-width:0;flex:1">' +
           '<div class="row-title">' +
@@ -2731,6 +3306,36 @@ function toggleMcpErr(idx) {
   const name = item.config.name;
   mcpState.errExpanded[name] = !mcpState.errExpanded[name];
   renderMcpServers();
+}
+
+function setMcpToolQuery(idx, val) {
+  const item = mcpState.servers[idx];
+  if (!item || !item.config) return;
+  mcpState.toolQuery[item.config.name] = val || '';
+  renderMcpServers();
+  const el = document.getElementById('mcpToolSearch_' + idx);
+  if (el) {
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }
+}
+
+async function setAllMcpTools(idx, enableAll) {
+  const item = mcpState.servers[idx];
+  if (!item || !item.config) return;
+  const tools = Array.isArray(item.tools) ? item.tools : [];
+  const disabledTools = enableAll ? [] : tools.map(t => t.name);
+  try {
+    await api('/api/ui/admin/mcp/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: item.config.name, disabledTools })
+    });
+    await loadMcpServers();
+    toast(enableAll ? ('已全选 ' + item.config.name + ' 的工具') : ('已取消勾选 ' + item.config.name + ' 的全部工具'));
+  } catch (err) {
+    toast(err.message || '批量更新工具失败', true);
+  }
 }
 
 async function disableAllErrorMcp() {
@@ -3047,6 +3652,7 @@ async function submitMcpDiscover() {
 document.getElementById('mcpEditModal')?.addEventListener('click', (e) => { if (e.target.id === 'mcpEditModal') closeMcpModal(); });
 document.getElementById('mcpImportModal')?.addEventListener('click', (e) => { if (e.target.id === 'mcpImportModal') closeMcpImportModal(); });
 document.getElementById('mcpDiscoverModal')?.addEventListener('click', (e) => { if (e.target.id === 'mcpDiscoverModal') closeMcpDiscoverModal(); });
+document.getElementById('skillPreviewModal')?.addEventListener('click', (e) => { if (e.target.id === 'skillPreviewModal') closeSkillPreviewModal(); });
 document.getElementById('confirmModal').addEventListener('click', (e) => {
   if (e.target.id === 'confirmModal') closeModal();
 });
@@ -3056,7 +3662,11 @@ document.addEventListener('keydown', (e) => {
     const tag = (document.activeElement?.tagName || '').toLowerCase();
     if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
       const activeSec = document.querySelector('.section.active')?.id;
-      const target = activeSec === 'sec-skills' ? document.getElementById('skillSearch') : (activeSec === 'sec-logs' ? document.getElementById('logSearch') : null);
+      const target = activeSec === 'sec-skills' ? document.getElementById('skillSearch')
+        : activeSec === 'sec-mcp' ? document.getElementById('mcpSearch')
+        : activeSec === 'sec-files' ? document.getElementById('fileFilterInput')
+        : activeSec === 'sec-logs' ? document.getElementById('logSearch')
+        : null;
       if (target) { e.preventDefault(); target.focus(); target.select(); }
     }
   }
@@ -3082,6 +3692,10 @@ function switchSection(sec, skipHash) {
   document.querySelectorAll('.section').forEach(el => el.classList.toggle('active', el.id === 'sec-' + sec));
   document.querySelectorAll('.nav-btn[data-sec]').forEach(el => el.classList.toggle('active', el.dataset.sec === sec));
   document.getElementById('topTitle').textContent = sectionTitles[sec] || '控制台';
+  if (sec === 'files' && !fileState.loaded) {
+    loadFileDir('');
+    loadFileShares();
+  }
   if (!skipHash && location.hash !== '#' + sec) {
     history.replaceState(null, '', '#' + sec);
   }

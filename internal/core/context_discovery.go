@@ -82,8 +82,14 @@ func parseSkillFrontmatter(raw string) (name, desc string) {
 	return name, desc
 }
 
-// DiscoverSkills scans primary and standard skill directories for SKILL.md files.
+// DiscoverSkills scans primary, standard agent ecosystems, CC-Switch, and Magpie skill directories (including symlinks & 2-level nested skills).
 func DiscoverSkills(s ConfigState) (primaryDir string, skills []DiscoveredSkill) {
+	primaryDir, skills, _ = DiscoverSkillsDetailed(s)
+	return primaryDir, skills
+}
+
+// DiscoverSkillsDetailed returns discovered skills along with per-source directory stats.
+func DiscoverSkillsDetailed(s ConfigState) (primaryDir string, skills []DiscoveredSkill, sources []SkillCandidateDir) {
 	home, _ := os.UserHomeDir()
 	disabledSet := make(map[string]struct{}, len(s.DisabledSkills))
 	for _, d := range s.DisabledSkills {
@@ -94,13 +100,29 @@ func DiscoverSkills(s ConfigState) (primaryDir string, skills []DiscoveredSkill)
 		pinnedSet[strings.ToLower(p)] = struct{}{}
 	}
 
-	var scanDirs []struct {
-		source string
-		dir    string
+	type scanItem struct {
+		id    string
+		label string
+		dir   string
 	}
+	var scanDirs []scanItem
+	seenDirs := make(map[string]struct{})
+	addScanDir := func(id, label, dir string) {
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		key := strings.ToLower(clean)
+		if _, dup := seenDirs[key]; dup {
+			return
+		}
+		seenDirs[key] = struct{}{}
+		scanDirs = append(scanDirs, scanItem{id: id, label: label, dir: clean})
+	}
+
 	if s.PrimarySkillDir != "" {
 		primaryDir = s.PrimarySkillDir
-		scanDirs = append(scanDirs, struct{ source, dir string }{"primary", s.PrimarySkillDir})
+		addScanDir("primary", "Primary", s.PrimarySkillDir)
 	}
 	for _, entry := range ToolCatalog {
 		dir := ResolveCatalogSkillDir(entry, home)
@@ -109,43 +131,91 @@ func DiscoverSkills(s ConfigState) (primaryDir string, skills []DiscoveredSkill)
 				primaryDir = dir
 			}
 		}
-		scanDirs = append(scanDirs, struct{ source, dir string }{entry.ID, dir})
+		addScanDir(entry.ID, entry.Label, dir)
+	}
+	if home != "" {
+		addScanDir("cc-switch", "CC-Switch", filepath.Join(home, ".cc-switch", "skills"))
+		addScanDir("cc-switch-plus", "CC-Switch Plus", filepath.Join(home, ".cc-switch-plus", "skills"))
+		addScanDir("magpie", "Magpie", filepath.Join(home, ".config", "magpie", "skills"))
+		addScanDir("magpie-home", "Magpie", filepath.Join(home, ".magpie", "skills"))
+		addScanDir("gemini", "Gemini", filepath.Join(home, ".gemini", "skills"))
 	}
 
 	seen := make(map[string]struct{})
+	trySkillDir := func(srcID, skillDir string) bool {
+		skillFile := filepath.Join(skillDir, "SKILL.md")
+		b, err := os.ReadFile(skillFile)
+		if err != nil {
+			return false
+		}
+		name, desc := parseSkillFrontmatter(string(b))
+		if name == "" {
+			name = filepath.Base(skillDir)
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			return true
+		}
+		seen[key] = struct{}{}
+		_, isDisabled := disabledSet[key]
+		_, isPinned := pinnedSet[key]
+		skills = append(skills, DiscoveredSkill{
+			Name:        name,
+			Description: desc,
+			Path:        skillFile,
+			Dir:         skillDir,
+			Source:      srcID,
+			Disabled:    isDisabled,
+			Pinned:      isPinned,
+		})
+		return true
+	}
+
 	for _, item := range scanDirs {
 		entries, err := os.ReadDir(item.dir)
 		if err != nil {
 			continue
 		}
+		foundInDir := 0
 		for _, e := range entries {
-			if !e.IsDir() {
+			if strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			skillFile := filepath.Join(item.dir, e.Name(), "SKILL.md")
-			b, err := os.ReadFile(skillFile)
+			child := filepath.Join(item.dir, e.Name())
+			// Follow symlinks/junctions via os.Stat instead of e.IsDir().
+			st, err := os.Stat(child)
+			if err != nil || !st.IsDir() {
+				continue
+			}
+			if trySkillDir(item.id, child) {
+				foundInDir++
+				continue
+			}
+			// Also check one nested level (e.g., skills/<group>/<skill>/SKILL.md)
+			subEntries, err := os.ReadDir(child)
 			if err != nil {
 				continue
 			}
-			name, desc := parseSkillFrontmatter(string(b))
-			if name == "" {
-				name = e.Name()
+			for _, se := range subEntries {
+				if strings.HasPrefix(se.Name(), ".") {
+					continue
+				}
+				subChild := filepath.Join(child, se.Name())
+				sst, err := os.Stat(subChild)
+				if err != nil || !sst.IsDir() {
+					continue
+				}
+				if trySkillDir(item.id, subChild) {
+					foundInDir++
+				}
 			}
-			key := strings.ToLower(name)
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-			_, isDisabled := disabledSet[key]
-			_, isPinned := pinnedSet[key]
-			skills = append(skills, DiscoveredSkill{
-				Name:        name,
-				Description: desc,
-				Path:        skillFile,
-				Dir:         filepath.Join(item.dir, e.Name()),
-				Source:      item.source,
-				Disabled:    isDisabled,
-				Pinned:      isPinned,
+		}
+		if foundInDir > 0 {
+			sources = append(sources, SkillCandidateDir{
+				ID:    item.id,
+				Label: item.label,
+				Dir:   item.dir,
+				Count: foundInDir,
 			})
 		}
 	}
@@ -155,7 +225,7 @@ func DiscoverSkills(s ConfigState) (primaryDir string, skills []DiscoveredSkill)
 		}
 		return strings.ToLower(skills[i].Name) < strings.ToLower(skills[j].Name)
 	})
-	return primaryDir, skills
+	return primaryDir, skills, sources
 }
 
 // BuildServerInstructions generates the MCP initialize instructions string with GUIDE rules and skills.

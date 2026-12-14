@@ -31,6 +31,7 @@ type Server struct {
 	Sessions  *sessions.Index
 	Hub       *agents.Hub
 	Proxy     *core.PortProxy
+	Shares    *core.FileShareManager
 	Tunnel    *core.TunnelManager
 	Upstreams *mcpclient.Manager
 	Registry  *tools.Registry
@@ -49,6 +50,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 		Auth:       core.NewAuthService(cfg),
 		Sessions:   sessions.NewIndex(cfg.State().ArtifactDir),
 		Proxy:      core.NewPortProxy(cfg),
+		Shares:     core.NewFileShareManager(cfg),
 		Tunnel:     core.NewTunnelManager(cfg),
 		sseClients: make(map[*sseClient]struct{}),
 	}
@@ -56,10 +58,10 @@ func New(cfg *core.RuntimeConfig) *Server {
 	s.Upstreams = mcpclient.NewManager(cfg, func() {
 		s.BroadcastToolsListChanged()
 	})
-	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, s.Upstreams, func() {
+	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, s.Shares, s.Upstreams, func() {
 		s.BroadcastToolsListChanged()
 	})
-	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, s.Upstreams, func() {
+	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, s.Shares, s.Upstreams, func() {
 		s.BroadcastToolsListChanged()
 	})
 	s.Upstreams.StartAll()
@@ -154,6 +156,13 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	// Exposed port proxy (/p/ and /r/)
 	if strings.HasPrefix(p, "/p/") || strings.HasPrefix(p, "/r/") {
 		if s.Proxy.HandleHTTP(w, r) {
+			return
+		}
+	}
+
+	// Temporary shared file download links (/f/<token>/<filename>)
+	if strings.HasPrefix(p, "/f/") {
+		if s.Shares.HandleHTTP(w, r) {
 			return
 		}
 	}

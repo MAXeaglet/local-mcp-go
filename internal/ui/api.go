@@ -41,11 +41,12 @@ var wsUpgrader = websocket.Upgrader{
 
 // Router handles Remote Workbench UI, /admin console, /assets/*, /api/ui/*, and /api/ui/ws.
 type adminSlowSnapshot struct {
-	engines   any
-	skills    any
-	autostart any
-	quota     any
-	updatedAt time.Time
+	engines      any
+	skills       any
+	skillSources any
+	autostart    any
+	quota        any
+	updatedAt    time.Time
 }
 
 type Router struct {
@@ -54,6 +55,7 @@ type Router struct {
 	audit          *core.AuditLogger
 	hub            *agents.Hub
 	tunnel         *core.TunnelManager
+	shares         *core.FileShareManager
 	upstreams      *mcpclient.Manager
 	attachments    *AttachmentStore
 	shells         *ShellManager
@@ -75,6 +77,7 @@ func NewRouter(
 	audit *core.AuditLogger,
 	hub *agents.Hub,
 	tunnel *core.TunnelManager,
+	shares *core.FileShareManager,
 	upstreams *mcpclient.Manager,
 	onToolsChanged func(),
 ) *Router {
@@ -84,6 +87,7 @@ func NewRouter(
 		audit:          audit,
 		hub:            hub,
 		tunnel:         tunnel,
+		shares:         shares,
 		upstreams:      upstreams,
 		attachments:    NewAttachmentStore(cfg.State().ArtifactDir),
 		shells:         NewShellManager(cfg),
@@ -114,17 +118,18 @@ func (u *Router) refreshAdminSlowCache() {
 
 	s := u.config.State()
 	engines := agents.DetectEngines(nil)
-	_, skills := core.DiscoverSkills(s)
+	_, skills, skillSources := core.DiscoverSkillsDetailed(s)
 	autostart := core.AutostartStatus()
 	quota := u.hub.QuotaOverview()
 
 	u.slowMu.Lock()
 	u.slowCache = adminSlowSnapshot{
-		engines:   engines,
-		skills:    skills,
-		autostart: autostart,
-		quota:     quota,
-		updatedAt: time.Now(),
+		engines:      engines,
+		skills:       skills,
+		skillSources: skillSources,
+		autostart:    autostart,
+		quota:        quota,
+		updatedAt:    time.Now(),
 	}
 	u.slowMu.Unlock()
 }
@@ -959,8 +964,10 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"quota":          slow.quota,
 			"autostart":      slow.autostart,
 			"skills":         slow.skills,
+			"skillSources":   slow.skillSources,
 			"disabledSkills": s.DisabledSkills,
 			"pinnedSkills":   s.PinnedSkills,
+			"fileShares":     u.shares.List(),
 			"guidePath":      s.GuideFilePath,
 			"guideContent":   guideContent,
 			"iconPreset":     s.CustomIconPath,
@@ -1245,7 +1252,305 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 		_ = u.config.PersistToEnv()
-		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true}, nil)
+		_, skills, sources := core.DiscoverSkillsDetailed(u.config.State())
+		u.slowMu.Lock()
+		u.slowCache.skills = skills
+		u.slowCache.skillSources = sources
+		u.slowMu.Unlock()
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "skills": skills, "sources": sources}, nil)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/skills/list":
+		primaryDir, skills, sources := core.DiscoverSkillsDetailed(s)
+		u.slowMu.Lock()
+		u.slowCache.skills = skills
+		u.slowCache.skillSources = sources
+		u.slowMu.Unlock()
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"primarySkillDir": primaryDir,
+			"skills":          skills,
+			"sources":         sources,
+		}, nil)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/skills/read":
+		target := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("name")))
+		if target == "" {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少 skill name"}, nil)
+			return
+		}
+		_, skills, _ := core.DiscoverSkillsDetailed(s)
+		for _, sk := range skills {
+			if strings.ToLower(sk.Name) == target {
+				raw, err := os.ReadFile(sk.Path)
+				if err != nil {
+					core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
+					return
+				}
+				content := string(raw)
+				truncated := false
+				if len(content) > 131072 {
+					content = content[:131072]
+					truncated = true
+				}
+				core.SendJSON(w, http.StatusOK, map[string]any{
+					"ok":        true,
+					"skill":     sk,
+					"content":   content,
+					"truncated": truncated,
+				}, nil)
+				return
+			}
+		}
+		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "未找到该 Skill"}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/skills/open":
+		if !s.AllowOpen {
+			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "已禁止打开本地目录 (ALLOW_OPEN=0)"}, nil)
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		target := strings.ToLower(strings.TrimSpace(req.Name))
+		_, skills, _ := core.DiscoverSkillsDetailed(s)
+		for _, sk := range skills {
+			if strings.ToLower(sk.Name) == target {
+				if err := tools.OpenInOS(sk.Dir); err != nil {
+					core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
+					return
+				}
+				core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": sk.Dir}, nil)
+				return
+			}
+		}
+		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "未找到该 Skill"}, nil)
+
+	// File Transfer & Share Link APIs
+	case r.Method == http.MethodGet && p == "/api/ui/admin/files/list":
+		rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+		if rawPath == "" {
+			items := make([]map[string]any, 0, len(s.AllowedRoots))
+			for _, root := range s.AllowedRoots {
+				items = append(items, map[string]any{
+					"name":  root,
+					"path":  root,
+					"isDir": true,
+					"size":  int64(0),
+				})
+			}
+			core.SendJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"path":         "",
+				"parent":       "",
+				"allowedRoots": s.AllowedRoots,
+				"entries":      items,
+			}, nil)
+			return
+		}
+		resolved, err := u.config.ResolveAllowedPath(rawPath, true, "read")
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		dirEntries, err := os.ReadDir(resolved)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "读取目录失败: " + err.Error()}, nil)
+			return
+		}
+		type fileItem struct {
+			Name  string `json:"name"`
+			Path  string `json:"path"`
+			IsDir bool   `json:"isDir"`
+			Size  int64  `json:"size"`
+			Mtime string `json:"mtime"`
+		}
+		items := make([]fileItem, 0, len(dirEntries))
+		for _, e := range dirEntries {
+			full := filepath.Join(resolved, e.Name())
+			info, err := e.Info()
+			isDir := e.IsDir()
+			var sz int64
+			var mt string
+			if err == nil {
+				if info.Mode()&os.ModeSymlink != 0 {
+					if st, stErr := os.Stat(full); stErr == nil {
+						info = st
+						isDir = st.IsDir()
+					}
+				}
+				sz = info.Size()
+				mt = info.ModTime().UTC().Format(time.RFC3339)
+			}
+			items = append(items, fileItem{
+				Name:  e.Name(),
+				Path:  full,
+				IsDir: isDir,
+				Size:  sz,
+				Mtime: mt,
+			})
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].IsDir != items[j].IsDir {
+				return items[i].IsDir
+			}
+			return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+		})
+		parent := filepath.Dir(resolved)
+		if parent == resolved {
+			parent = ""
+		} else if _, pErr := u.config.ResolveAllowedPath(parent, true, "read"); pErr != nil {
+			parent = ""
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"path":         resolved,
+			"parent":       parent,
+			"allowedRoots": s.AllowedRoots,
+			"entries":      items,
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/files/upload":
+		if !s.AllowWrites {
+			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "文件写入已被禁止 (ALLOW_WRITES=0)"}, nil)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "解析上传数据失败: " + err.Error()}, nil)
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		targetDir := strings.TrimSpace(r.FormValue("dir"))
+		if targetDir == "" && len(s.AllowedRoots) > 0 {
+			targetDir = s.AllowedRoots[0]
+		}
+		resolvedDir, err := u.config.ResolveAllowedPath(targetDir, true, "write")
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		files := r.MultipartForm.File["file"]
+		if len(files) == 0 {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "未收到上传文件"}, nil)
+			return
+		}
+		uploaded := make([]map[string]any, 0, len(files))
+		for _, hdr := range files {
+			base := filepath.Base(strings.ReplaceAll(hdr.Filename, "\\", "/"))
+			if base == "" || base == "." || base == ".." {
+				continue
+			}
+			dstPath := filepath.Join(resolvedDir, base)
+			if _, err := u.config.ResolveAllowedPath(dstPath, false, "write"); err != nil {
+				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+				return
+			}
+			src, err := hdr.Open()
+			if err != nil {
+				core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
+				return
+			}
+			dst, err := os.Create(dstPath)
+			if err != nil {
+				_ = src.Close()
+				core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
+				return
+			}
+			written, copyErr := io.Copy(dst, src)
+			_ = src.Close()
+			closeErr := dst.Close()
+			if copyErr != nil || closeErr != nil {
+				if copyErr == nil {
+					copyErr = closeErr
+				}
+				core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": copyErr.Error()}, nil)
+				return
+			}
+			uploaded = append(uploaded, map[string]any{
+				"name": base,
+				"path": dstPath,
+				"size": written,
+			})
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"dir":      resolvedDir,
+			"uploaded": uploaded,
+		}, nil)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/files/download":
+		rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+		resolved, err := u.config.ResolveAllowedPath(rawPath, true, "read")
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		f, err := os.Open(resolved)
+		if err != nil {
+			core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || info.IsDir() {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无法直接下载目录"}, nil)
+			return
+		}
+		fileName := filepath.Base(resolved)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
+			strings.ReplaceAll(fileName, `"`, `_`), url.PathEscape(fileName)))
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeContent(w, r, fileName, info.ModTime(), f)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/files/shares":
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"shares": u.shares.List(),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/files/share":
+		var req struct {
+			Path         string `json:"path"`
+			TTLMinutes   int    `json:"ttlMinutes"`
+			MaxDownloads int    `json:"maxDownloads"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		share, err := u.shares.CreateDownloadLink(strings.TrimSpace(req.Path), req.TTLMinutes, req.MaxDownloads)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"share":  share,
+			"shares": u.shares.List(),
+		}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/files/revoke":
+		var req struct {
+			Token string `json:"token"`
+		}
+		if err := readJSONBody(r, &req); err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		revoked := u.shares.Revoke(strings.TrimSpace(req.Token))
+		core.SendJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"revoked": revoked,
+			"shares":  u.shares.List(),
+		}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/collab":
 		var req struct {

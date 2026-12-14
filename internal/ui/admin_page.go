@@ -2602,9 +2602,9 @@ function renderMcpServers() {
     if (isExp && tools.length > 0) {
       toolsHtml = '<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg)">' +
         '<div style="font-size:12px;color:var(--text-3);margin-bottom:8px">工具白名单（勾选以向远程客户端暴露，取消勾选可减少工具数）：</div>' +
-        tools.map(t =>
+        tools.map((t, tIdx) =>
           '<label style="display:flex;align-items:flex-start;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);cursor:pointer">' +
-            '<input type="checkbox" ' + (t.enabled ? 'checked' : '') + ' onchange="toggleMcpTool(' + idx + ',' + JSON.stringify(t.name) + ',this.checked)" style="margin-top:3px" />' +
+            '<input type="checkbox" ' + (t.enabled ? 'checked' : '') + ' onchange="toggleMcpTool(' + idx + ',' + tIdx + ',this.checked)" style="margin-top:3px" />' +
             '<div style="min-width:0">' +
               '<div class="mono" style="font-size:12.5px">' + esc(t.prefixedName) + '</div>' +
               (t.description ? '<div style="font-size:12px;color:var(--text-3)">' + esc(t.description) + '</div>' : '') +
@@ -2633,11 +2633,11 @@ function renderMcpServers() {
           '<div class="row-desc mono" style="word-break:break-all">' + esc(target) + '</div>' +
         '</div>' +
         '<div class="btn-group" style="flex:none">' +
-          (tools.length > 0 ? '<button class="btn sm" onclick="toggleMcpExpand(' + JSON.stringify(name) + ')">' + (isExp ? '收起工具' : '工具 (' + tools.length + ')') + '</button>' : '') +
-          '<button class="btn sm" onclick="reconnectMcp(' + JSON.stringify(name) + ')">重连</button>' +
-          '<button class="btn sm" onclick="openMcpModal(' + idx + ')">编辑</button>' +
-          '<button class="btn sm danger" onclick="confirmDeleteMcp(' + JSON.stringify(name) + ')">删除</button>' +
-          '<button type="button" class="switch" role="switch" aria-checked="' + (cfg.enabled ? 'true' : 'false') + '" onclick="toggleMcpServer(' + JSON.stringify(name) + ',' + (!cfg.enabled) + ')"></button>' +
+          (tools.length > 0 ? '<button type="button" class="btn sm" onclick="toggleMcpExpand(' + idx + ')">' + (isExp ? '收起工具' : '工具 (' + tools.length + ')') + '</button>' : '') +
+          '<button type="button" class="btn sm" onclick="reconnectMcpByIdx(' + idx + ')">重连</button>' +
+          '<button type="button" class="btn sm" onclick="openMcpModal(' + idx + ')">编辑</button>' +
+          '<button type="button" class="btn sm danger" onclick="confirmDeleteMcp(' + idx + ')">删除</button>' +
+          '<button type="button" class="switch" role="switch" aria-checked="' + (cfg.enabled ? 'true' : 'false') + '" onclick="toggleMcpServer(' + idx + ')"></button>' +
         '</div>' +
       '</div>' +
       errHtml +
@@ -2646,7 +2646,10 @@ function renderMcpServers() {
   }).join('');
 }
 
-function toggleMcpExpand(name) {
+function toggleMcpExpand(idx) {
+  const item = mcpState.servers[idx];
+  if (!item || !item.config) return;
+  const name = item.config.name;
   mcpState.expanded[name] = !mcpState.expanded[name];
   renderMcpServers();
 }
@@ -2737,7 +2740,11 @@ async function saveMcpForm() {
   }
 }
 
-async function toggleMcpServer(name, enabled) {
+async function toggleMcpServer(idx) {
+  const item = mcpState.servers[idx];
+  if (!item || !item.config) return;
+  const name = item.config.name;
+  const enabled = !item.config.enabled;
   try {
     await api('/api/ui/admin/mcp/toggle', {
       method: 'POST',
@@ -2751,10 +2758,13 @@ async function toggleMcpServer(name, enabled) {
   }
 }
 
-async function toggleMcpTool(serverIdx, toolName, enabled) {
+async function toggleMcpTool(serverIdx, toolIdx, enabled) {
   const item = mcpState.servers[serverIdx];
-  if (!item) return;
-  const cfg = item.config || {};
+  if (!item || !item.config) return;
+  const tool = (item.tools || [])[toolIdx];
+  if (!tool) return;
+  const toolName = tool.name;
+  const cfg = item.config;
   const disabled = new Set(cfg.disabledTools || []);
   if (enabled) disabled.delete(toolName); else disabled.add(toolName);
   try {
@@ -2768,6 +2778,12 @@ async function toggleMcpTool(serverIdx, toolName, enabled) {
   } catch (err) {
     toast(err.message || '更新工具状态失败', true);
   }
+}
+
+function reconnectMcpByIdx(idx) {
+  const item = mcpState.servers[idx];
+  if (!item || !item.config) return;
+  reconnectMcp(item.config.name);
 }
 
 async function reconnectMcp(name) {
@@ -2788,7 +2804,10 @@ async function reconnectMcp(name) {
   }
 }
 
-function confirmDeleteMcp(name) {
+function confirmDeleteMcp(idx) {
+  const item = mcpState.servers[idx];
+  if (!item || !item.config) return;
+  const name = item.config.name;
   openConfirm('移除外部 MCP？', '将停止并移除外部 MCP 服务「' + name + '」（不会删除你的本地程序文件）。', async () => {
     try {
       await api('/api/ui/admin/mcp/delete', {

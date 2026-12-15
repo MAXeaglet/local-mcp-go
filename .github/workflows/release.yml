@@ -21,13 +21,13 @@ jobs:
       - name: Run tests
         run: go test -count=1 ./...
 
-      - name: Build 6-platform binaries and archives
+      - name: Build platform binaries and archives
         run: bash scripts/build-all.sh
 
       - name: Build Linux .deb packages (amd64 & arm64)
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          VER="${VER:-0.2.16-go}"
+          VER="${VER:-0.2.17-go}"
           for arch in amd64 arm64; do
             PKG_DIR="$(mktemp -d)"
             mkdir -p "${PKG_DIR}/DEBIAN" "${PKG_DIR}/usr/bin" "${PKG_DIR}/usr/share/applications" "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps"
@@ -84,7 +84,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           VERSION="${VERSION#v}"
-          VERSION="${VERSION:-0.2.16-go}"
+          VERSION="${VERSION:-0.2.17-go}"
           VERSION="${VERSION}" bash scripts/build-dmg.sh
 
       - uses: actions/upload-artifact@v4
@@ -94,8 +94,50 @@ jobs:
             dist/localmcp-darwin-*.dmg
             dist/localmcp-darwin-*.zip
 
+  build-android:
+    needs: [build-core]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-core
+          path: dist
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK platform 36
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.5"
+
+      - name: Copy Go core binary and icon into Android project
+        run: |
+          install -Dm755 dist/localmcp-android-arm64 android/app/src/main/jniLibs/arm64-v8a/liblocalmcp.so
+          install -Dm644 internal/ui/public/favicon.png android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+
+      - name: Build Android APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Collect APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk dist/localmcp-android-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist/localmcp-android-arm64.apk
+
   publish:
-    needs: [build-core, build-macos]
+    needs: [build-core, build-macos, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -107,6 +149,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: dist-macos
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-android
           path: dist
 
       - name: Clean superseded macOS .command zip and regenerate SHA-256 checksums

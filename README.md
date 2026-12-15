@@ -1,64 +1,155 @@
 # LocalMCP Go
 
-`LocalMCP Go` 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（v0.2.10）的纯 Go 单二进制重写版本，完整保留核心 MCP 协议、工具体系与多引擎编排能力，并以**轻量原生系统托盘 + 浏览器管理控制台 (`/admin`)** 替代重型 Electron 桌面端。
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Zero CGo](https://img.shields.io/badge/CGo-0%20%7C%201%20External%20Dep-2ea44f)](#核心特点)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue)](#快速安装)
+[![License](https://img.shields.io/badge/License-Apache%202.0-orange)](./LICENSE)
 
-## 核心特性
+**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把一台本地电脑变成可安全授权、随时随地接入的 **MCP 能力网关与多智能体编排中枢**——以约 **8–9 MB、零 CGo、仅 1 个外部依赖** 的原生可执行文件，替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
 
-- **零依赖单二进制（Pure Go / 无 CGo）**：纯 Go SQLite（`modernc.org/sqlite`）与 Win32 托盘/键鼠控制，无 WebRTC/前端重型依赖。
-- **完整 MCP Streamable HTTP & 本地 stdio 协议**：支持 `/mcp`（POST JSON-RPC 2.0 单请求/批处理、GET SSE `notifications/tools/list_changed`、DELETE）、标准本地 `stdio` 模式（`localmcp stdio`）、OAuth 2.1（`/oauth/register`、`/oauth/authorize`、`/oauth/token` + PKCE S256）、`secret-key` 与 30 天 HttpOnly HMAC 滑动会话 Cookie。
-- **全部 30 个内置 MCP 工具（按 OS 自动裁剪）**：
-  - 文件与搜索：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows Everything IPC / macOS Spotlight / 并发过滤遍历）
-  - 系统与诊断：`computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell`、`run_applescript`、`take_screenshot`、`open_target`、`expose_port`（`/p/` & `/r/` 端口穿透）
-  - 桌面控制：`get_cursor_position`、`move_mouse`、`mouse_click`、`press_keys`、`type_text`、`desktop_inspect`、`desktop_act`
-  - 多智能体调度：`agent_list`、`agent_project`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`
-- **多引擎会话索引与编排**：自动发现 Claude Code、Codex（JSONL + SQLite）、OpenCode（SQLite/JSON）、Gemini、DSH、ZCode、WorkBuddy、Antigravity、Pi、Accio、Factory、Hermes、OpenClaw 等本地会话与项目。
-- **浏览器管理控制台 (`/admin`)**：支持 MCP 接入地址与密钥管理、公网隧道在线切换、文件上传/下载与临时分享链接、授权目录与权限开关、外部 MCP 聚合与技能管理、审计日志查看。
-- **隧道与系统服务**：支持 `auto`、`local`、`tunnl_gg`、`localhost_run`、`cloudflare_quick`、`cloudflare_auth`、`frp_custom`、`tailscale_funnel`，支持 `mesh install/uninstall` 与 `service install/uninstall`。
+---
+
+## 核心特点
+
+### 1. 极致轻量：单二进制、零 CGo、超低内存常驻
+- **极简依赖**：全项目零 CGo，整个 `go.mod` 仅依赖 `golang.org/x/sys`，甚至移除了 `modernc.org/sqlite`，改用自研的零依赖纯 Go 只读 SQLite 读取器读取本地会话与工具索引。
+- **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）6 平台单文件二进制仅约 **7.9–8.9 MB**（压缩包约 **3.2–3.6 MB**），无需 Node.js、Python 或 Electron 运行时。
+- **激进的内存优化**：内置低内存配置（`GOGC=20`、`GOMEMLIMIT=4 MiB`、有界缓存通道与主动内存回收，并在 Windows 上释放 Go FIPS DRBG 预留页），作为后台常驻服务几乎无资源感知。
+
+### 2. 双协议接入 + 上游 MCP 聚合网关
+- **远程 Streamable HTTP + 本地 `stdio` 双模式**：
+  - `/mcp` 完整支持 MCP Streamable HTTP（POST JSON-RPC 2.0 单请求/批处理、GET SSE `notifications/tools/list_changed` 动态推送、DELETE 会话清理），配合 OAuth 2.1（PKCE S256）、`secret-key` 与 30 天 HttpOnly HMAC 滑动会话 Cookie。
+  - `localmcp stdio` 支持标准输入输出模式，可直接由 Claude Desktop、Cursor、Codex 等本地客户端拉起使用。
+- **上游 MCP 自动发现与聚合**：自动扫描本机 AI 客户端及配置管理工具（如 Claude、Cursor、VS Code、CC-Switch / CC-Switch Plus、Magpie 等）的 MCP 服务配置，支持 `stdio` / `http` / `sse` 三种传输协议、启动前连通性预检、借助 Everything / Spotlight 索引自动定位非 `PATH` 可执行文件，并在 `/admin` 中一键批量启停与前缀隔离。
+
+### 3. 不打扰桌面的后台执行与无焦点 UI 操控
+- **独立隐藏桌面执行（Windows）**：Shell 命令与交互式 Agent 引擎运行于专用的隐藏 Windows 桌面（`LocalMCPHidden`），避免命令行窗口反复弹出闪烁或抢占焦点。
+- **后台无障碍 UI 操控**：`desktop_inspect` 与 `desktop_act` 直接通过系统无障碍树检查与操作桌面应用，在不打断当前前台工作的前提下完成桌面自动化；同时提供 Windows 原生键鼠控制、跨平台截屏、PowerShell 与 AppleScript 支持。
+
+### 4. 开箱即用的极速搜索、文件传输与代码诊断
+- **极速本地检索**：`search_files` 优先调用 Windows Everything IPC / macOS Spotlight，并辅以并发目录过滤遍历（默认自动跳过构建产物、缓存与 worktree）。
+- **原生 MCP 文件传输与校验**：`transfer_file` 支持通过 MCP 原生 blob 直接读取图片/音频/文件、分块读写及 SHA-256 校验和验证，同时可在 `/admin` 生成临时文件分享链接。
+- **内置代码诊断**：`code_diagnostics` 一键汇总 `tsc`、ESLint、`ruff` 与 `go vet` 诊断结果。
+
+### 5. 多引擎会话编排与 28 款 Agent 技能网格
+- **跨引擎会话与项目索引**：自动发现并索引 Claude Code、Codex（JSONL + SQLite）、OpenCode、Gemini、DSH、ZCode、WorkBuddy、Antigravity、Pi、Accio、Factory、Hermes、OpenClaw 等本地会话与项目，通过 `agent_*` 工具实现多智能体注册、任务派发、结果回收与通知协作。
+- **技能发现与一键 Mesh**：通过 `local_skills` 按需发现与启用跨生态本地 `SKILL.md`；执行 `localmcp mesh install` 可将协同技能一键分发至 28 款主流 AI 编程工具。
+
+### 6. 轻量原生托盘、`/admin` 控制台与 8 种内网穿透
+- **极简 Web 控制台 (`/admin`)**：单页集中管理 MCP 接入地址与密钥、公网隧道切换、授权根目录与安全权限开关（只读 / 全控 / 控制 PIN）、文件上传下载与临时分享、上游 MCP 聚合、技能开关及审计日志。
+- **8 种隧道模式与端口穿透**：内置 `auto`、`local`、`tunnl_gg`、`localhost_run`、`cloudflare_quick`、`cloudflare_auth`、`frp_custom`、`tailscale_funnel`，自动检测或按需下载隧道客户端并清理孤儿进程；支持通过 `expose_port` 将本机服务以 `/p/` 或 `/r/` 临时暴露。
+- **系统集成与在线更新**：提供 `service install/uninstall` 开机自启与 `update` 从 GitHub Releases 在线自更新。
+
+---
+
+## 架构演进对比
+
+| 维度 | 传统桌面端方案 | LocalMCP Go |
+| :--- | :--- | :--- |
+| 运行时与依赖 | Electron + Node.js + 原生插件 | 纯 Go 单二进制，零 CGo，仅 `golang.org/x/sys` |
+| SQLite 读取 | 依赖 CGo 或重型纯 Go 驱动 | 内置零依赖纯 Go 只读 SQLite 读取器 |
+| 二进制体积 | 数十至上百 MB | 约 8–9 MB（压缩包 ~3.5 MB） |
+| 桌面界面 | Electron 独立窗口 | 轻量原生系统托盘 + 内置浏览器 `/admin` 控制台 |
+| 内存控制 | 常规进程常驻 | `GOGC=20` / `GOMEMLIMIT=4 MiB` + 主动内存回收 |
+| 执行体验 | 容易弹窗或抢占焦点 | Windows 隐藏桌面执行 + 无障碍树后台操控 |
+
+---
+
+## 内置 MCP 工具一览
+
+内置 **31 个** MCP 工具，会依据当前操作系统（Windows / macOS / Linux）与权限开关自动裁剪，并可无缝叠加已启用的上游聚合 MCP 工具：
+
+| 分类 | 工具列表 |
+| :--- | :--- |
+| **文件与检索** | `list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`、`local_skills` |
+| **系统与命令** | `computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell` *(Win)*、`run_applescript` *(macOS)*、`take_screenshot`、`open_target`、`expose_port` |
+| **桌面自动化** | `desktop_inspect`、`desktop_act`、`get_cursor_position` *(Win)*、`move_mouse` *(Win)*、`mouse_click` *(Win)*、`press_keys` *(Win)*、`type_text` *(Win)* |
+| **多智能体编排** | `agent_list`、`agent_project`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify` |
+
+---
 
 ## 快速安装
 
 ### macOS & Linux 一键安装（推荐）
 
-自动检测系统与架构（`arm64` / `amd64`）、下载安装包、赋可执行权限、解除 macOS Gatekeeper 隔离属性，并注册应用快捷方式与命令行 `localmcp`：
+自动识别系统与架构（`arm64` / `amd64`）、下载对应安装包、赋予可执行权限、解除 macOS Gatekeeper 隔离属性，并注册应用入口与 `localmcp` 命令：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/install.sh | bash
 ```
 
-- **macOS**：从 GitHub Releases 下载 `localmcp-darwin-arm64.dmg`（Apple Silicon）或 `localmcp-darwin-amd64.dmg`（Intel），将 `LocalMCP.app` 拖入「应用程序」即可双击运行（自动启动本地服务并打开浏览器 `/admin` 控制台）。通过一键脚本安装时会自动写入 `/Applications/LocalMCP.app` 并链接命令行 `localmcp`。
-- **Linux**：从 GitHub Releases 下载 `localmcp-linux-amd64.AppImage`（或 `arm64`）赋可执行权限后跨发行版双击即用；Debian/Ubuntu 也可直接下载 `.deb` 双击安装（或 `sudo dpkg -i localmcp_*.deb`）；一键脚本会安装到 `~/.local/bin/localmcp` 并注册 `.desktop` 应用菜单。
-- **Windows**：从 GitHub Releases 下载 `localmcp-windows-amd64.exe`（或 `arm64`）双击直接运行。
+### 各平台双击即用安装包
 
-## 编译与运行
+从 [GitHub Releases](https://github.com/x500x/local-mcp-go/releases) 下载对应平台产物：
+
+- **Windows**：下载 `localmcp-windows-amd64.exe`（或 `arm64`），双击直接运行，自动启动系统托盘并打开 `/admin` 控制台。
+- **macOS**：下载 `localmcp-darwin-arm64.dmg`（Apple Silicon）或 `localmcp-darwin-amd64.dmg`（Intel），将 `LocalMCP.app` 拖入「应用程序」即可双击静默启动并打开 `/admin` 控制台（另提供 `.zip`）。
+- **Linux**：下载跨发行版单文件 `localmcp-linux-amd64.AppImage`（或 `arm64`）赋予可执行权限即可运行；Debian / Ubuntu 也可直接安装 `localmcp_*.deb`（`sudo dpkg -i localmcp_*.deb`）。
+
+---
+
+## 使用方式
+
+### 1. 启动 HTTP 服务或系统托盘
 
 ```powershell
-# 编译单二进制（国内网络建议设置 GOPROXY）
+# 启动轻量系统托盘并自动打开浏览器管理控制台 (/admin)
+localmcp tray --full-control --root E:\work
+
+# 以本地模式启动 HTTP MCP 服务（仅监听 127.0.0.1:8787）
+localmcp start --local-only --full-control --root E:\work
+
+# 只读安全模式启动（禁用写入、Shell 与桌面操控工具）
+localmcp start --read-only --root E:\work
+
+# 指定公网隧道模式（支持 auto / tunnl_gg / localhost_run / cloudflare_quick / cloudflare_auth / frp_custom / tailscale_funnel）
+localmcp start --tunnel cloudflare_quick --full-control --root E:\work
+```
+
+### 2. 以本地 `stdio` 模式接入 AI 客户端
+
+无需启动 HTTP 服务，直接在 Claude Desktop、Cursor、Codex 等客户端的 MCP 配置中拉起：
+
+```json
+{
+  "mcpServers": {
+    "localmcp": {
+      "command": "localmcp",
+      "args": ["stdio", "--full-control", "--root", "E:\\work"]
+    }
+  }
+}
+```
+
+### 3. 常用管理命令
+
+```bash
+localmcp status               # 查看运行状态
+localmcp url                  # 输出当前 MCP 接入地址
+localmcp stop                 # 停止后台运行实例
+localmcp update               # 检查并应用 GitHub Releases 在线自更新
+localmcp mesh install         # 向 28 款 AI 编程工具安装 localmcp-mesh 技能
+localmcp mesh uninstall       # 卸载已安装的 mesh 技能
+localmcp service install      # 注册系统登录开机自启服务
+localmcp service uninstall    # 移除开机自启服务
+```
+
+---
+
+## 从源码构建与测试
+
+要求 **Go 1.26+**，由于零 CGo，可在任意平台直接交叉编译全部 6 个目标平台：
+
+```powershell
+# 编译单二进制（国内网络建议配置 GOPROXY）
 $env:GOPROXY = "https://goproxy.cn,direct"
 go build -o localmcp.exe ./cmd/localmcp
 
-# 启动（全权限 + 本地模式）
-.\localmcp.exe start --local-only --full-control --root E:\work
-
-# 以标准本地 stdio MCP 服务运行（供 Claude Desktop / Cursor / Codex 直接拉起）
-.\localmcp.exe stdio --full-control --root E:\work
-
-# 启动轻量系统托盘并自动打开浏览器管理控制台 (/admin)
-.\localmcp.exe tray --full-control --root E:\work
-
-# 其他 CLI 命令
-.\localmcp.exe status
-.\localmcp.exe url
-.\localmcp.exe stop
-.\localmcp.exe mesh install
-.\localmcp.exe service install
+# 运行单元测试
+go test -v ./...
 ```
 
-## 跨平台构建与打包
-
-项目为零 CGo 纯 Go 实现，可直接交叉编译 Windows / Linux / macOS（`amd64` & `arm64`）6 平台单文件二进制。推送 `v*` 标签将由 `.github/workflows/release.yml` 自动发布完整双击即用产物：
-- **Windows**：`localmcp-windows-{amd64,arm64}.exe`
-- **macOS**：`localmcp-darwin-{arm64,amd64}.dmg` 与 `.zip`（内置签名 `LocalMCP.app`，默认 ad-hoc 签名，配置 `MAC_CERTIFICATE_P12` 等 Secret 后自动切换 Developer ID 签名与 Apple 公证）
-- **Linux**：`localmcp-linux-{amd64,arm64}.AppImage`、`localmcp_*.deb` 与 `.tar.gz`
+### 跨平台一键打包
 
 ```powershell
 # Windows PowerShell
@@ -70,18 +161,19 @@ go build -o localmcp.exe ./cmd/localmcp
 ./scripts/build-all.sh
 ```
 
-## 运行测试
+推送 `v*` 标签后，`.github/workflows/release.yml` 会自动构建并发布全平台产物与 SHA-256 校验文件（`checksums.txt`）：
+- **Windows**：`localmcp-windows-{amd64,arm64}.exe`
+- **macOS**：`localmcp-darwin-{arm64,amd64}.dmg` 与 `.zip`（默认 ad-hoc 签名，配置 `MAC_CERTIFICATE_P12` 等 Secret 后自动启用 Developer ID 签名与 Apple 公证）
+- **Linux**：`localmcp-linux-{amd64,arm64}.AppImage`、`localmcp_*.deb` 与 `.tar.gz`
 
-```powershell
-go test -v ./...
-```
+---
 
 ## License
 
 本项目基于 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（Copyright 2026 Tong Li / QuietPhoenix `@ssesweb`）以 Go 语言重写与二次开发，继续遵循 **Apache License, Version 2.0** 开源发布，完整保留上游 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE) 文件。
 
 依据 Apache License 2.0 第 4(b) 条，本派生版本的主要变更包括：
-- 使用纯 Go（零 CGo）重构后端服务、CLI、MCP 工具集与多引擎会话索引；
-- 以轻量原生系统托盘与极简 Web 管理控制台（`/admin`）替代原 Electron 桌面端；
-- 新增 Windows/macOS/Linux 跨平台桌面控制与 6 平台单二进制交叉编译支持；
-- 优化公网隧道客户端自动检测/按需下载、引擎并行探测缓存、会话增量磁盘缓存及 HTTP Gzip 压缩。
+- 使用纯 Go（零 CGo、仅 `golang.org/x/sys` 单外部依赖）重写后端服务、CLI、MCP 工具集与多引擎会话索引，并以自研零依赖只读 SQLite 读取器替代外部 SQLite 驱动；
+- 以轻量原生系统托盘与极简 Web 管理控制台（`/admin`）替代原 Electron 桌面端，并移除内置远程工作台与 WebRTC P2P 栈；
+- 新增本地 `stdio` 模式、上游本地/远程 MCP 自动发现与聚合网关、按需技能启用与临时文件分享链接；
+- 新增 Windows 独立隐藏桌面执行、无焦点干扰的无障碍桌面操控、深度低内存运行配置及 6 平台单二进制 / `.dmg` / `.AppImage` / `.deb` 打包支持。

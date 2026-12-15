@@ -571,6 +571,9 @@ tr:hover td{background:var(--surface-2)}
       </div>
       <div class="topbar-right">
         <span class="tag hide-sm" id="saveStatusTag" title="所有修改会自动持久化到 .env，按 Ctrl+S 可立即强制保存">自动保存</span>
+        <button class="btn sm" id="topToggleWindowBtn" style="display:none" onclick="toggleHideWindow()" title="隐藏或显示 Windows 运行窗口">
+          <span id="topToggleWindowText">隐藏窗口</span>
+        </button>
         <button class="btn icon sm mobile-only" id="mobileThemeBtn" onclick="cycleTheme()" title="切换浅色 / 深色主题">◐</button>
         <button class="btn sm hide-sm" onclick="reloadCfg()" title="从磁盘 .env 重新加载配置">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
@@ -1980,6 +1983,10 @@ function renderSettings() {
   if (hwRow) hwRow.style.display = d.platform === 'win32' ? '' : 'none';
   const hwSw = document.getElementById('hideWindowSwitch');
   if (hwSw) hwSw.setAttribute('aria-checked', d.hideWindow ? 'true' : 'false');
+  const topWinBtn = document.getElementById('topToggleWindowBtn');
+  if (topWinBtn) topWinBtn.style.display = d.platform === 'win32' ? '' : 'none';
+  const topWinTxt = document.getElementById('topToggleWindowText');
+  if (topWinTxt) topWinTxt.textContent = d.hideWindow ? '显示窗口' : '隐藏窗口';
   const skDisp = document.getElementById('secretKeyDisplay');
   if (skDisp) skDisp.textContent = state.revealed ? (d.secretKey || '') : '••••••••••••••••••••••••';
   const pinTag = document.getElementById('pinStatusTag');

@@ -86,6 +86,12 @@ type notifyIconDataW struct {
 	uCallbackMessage uint32
 	hIcon            uintptr
 	szTip            [128]uint16
+	dwState          uint32
+	dwStateMask      uint32
+	szInfo           [256]uint16
+	uVersion         uint32
+	szInfoTitle      [64]uint16
+	dwInfoFlags      uint32
 }
 
 type point struct{ X, Y int32 }
@@ -232,6 +238,7 @@ func showMenu(hwnd uintptr, cfg Config) {
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	procSetForegroundWnd.Call(hwnd)
 	procTrackPopupMenu.Call(menu, tpmBottomAlign|tpmRightButton, uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
+	procPostMessageW.Call(hwnd, 0, 0, 0)
 }
 
 func copyToClipboard(text string) {

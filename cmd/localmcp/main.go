@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -47,7 +48,8 @@ Options:
   --full-control              Enable write, shell, screenshot, open, gui, and agent tools
   --local-only                Loopback only (alias for --tunnel local)
   --tunnel MODE               auto|local|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom|tailscale_funnel
-  --tray                      Run lightweight system tray icon
+  --tray                      Run lightweight system tray icon (default: enabled on Windows)
+  --no-tray                   Disable system tray icon
   --hide-window               Hide the Windows console window while running
   --open-admin                Open browser management console (/admin) on startup (default: enabled)
   --no-open                   Do not automatically open browser on startup
@@ -122,6 +124,7 @@ func main() {
 	localOnly := fs.Bool("local-only", false, "")
 	tunnelMode := fs.String("tunnel", "", "")
 	enableTray := fs.Bool("tray", false, "")
+	noTray := fs.Bool("no-tray", false, "")
 	hideWindowFlag := fs.Bool("hide-window", false, "")
 	openAdmin := fs.Bool("open-admin", false, "")
 	noOpen := fs.Bool("no-open", false, "")
@@ -307,6 +310,9 @@ func main() {
 	if cmd == "tray" {
 		*enableTray = true
 		*openAdmin = true
+	}
+	if runtime.GOOS == "windows" && (cmd == "start" || cmd == "tray") && !*noTray {
+		*enableTray = true
 	}
 
 	overrides := make(map[string]string)
@@ -540,6 +546,9 @@ func main() {
 			childArgs := []string{cmd, "--no-open"}
 			if *enableTray && cmd != "tray" {
 				childArgs = append(childArgs, "--tray")
+			}
+			if *noTray {
+				childArgs = append(childArgs, "--no-tray")
 			}
 			if *foregroundFlag {
 				childArgs = append(childArgs, "--foreground")

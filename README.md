@@ -4,6 +4,7 @@
 [![Zero CGo](https://img.shields.io/badge/CGo-0%20%7C%201%20External%20Dep-2ea44f)](#核心特点)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue)](#快速安装)
 [![License](https://img.shields.io/badge/License-Apache%202.0-orange)](./LICENSE)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white)](https://linux.do/)
 
 **LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把一台本地电脑变成可安全授权、随时随地接入的 **MCP 能力网关与多智能体编排中枢**——以约 **8–9 MB、零 CGo、仅 1 个外部依赖** 的原生可执行文件，替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
 
@@ -177,3 +178,9 @@ go test -v ./...
 - 以轻量原生系统托盘与极简 Web 管理控制台（`/admin`）替代原 Electron 桌面端，并移除内置远程工作台与 WebRTC P2P 栈；
 - 新增本地 `stdio` 模式、上游本地/远程 MCP 自动发现与聚合网关、按需技能启用与临时文件分享链接；
 - 新增 Windows 独立隐藏桌面执行、无焦点干扰的无障碍桌面操控、深度低内存运行配置及 6 平台单二进制 / `.dmg` / `.AppImage` / `.deb` 打包支持。
+
+---
+
+## 友情链接
+
+- [LINUX DO](https://linux.do/) — Where possible begins. 真诚、友善、团结、专业，共建你我引以为荣之社区。

@@ -48,6 +48,7 @@ Options:
   --local-only                Loopback only (alias for --tunnel local)
   --tunnel MODE               auto|local|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom|tailscale_funnel
   --tray                      Run lightweight system tray icon
+  --hide-window               Hide the Windows console window while running
   --open-admin                Open browser management console (/admin) on startup (default: enabled)
   --no-open                   Do not automatically open browser on startup
   --cf-token TOKEN            Cloudflare Tunnel token
@@ -121,6 +122,7 @@ func main() {
 	localOnly := fs.Bool("local-only", false, "")
 	tunnelMode := fs.String("tunnel", "", "")
 	enableTray := fs.Bool("tray", false, "")
+	hideWindowFlag := fs.Bool("hide-window", false, "")
 	openAdmin := fs.Bool("open-admin", false, "")
 	noOpen := fs.Bool("no-open", false, "")
 	cfToken := fs.String("cf-token", "", "")
@@ -289,7 +291,7 @@ func main() {
 			}
 			childArgs = append(childArgs, a)
 		}
-		childArgs = append(childArgs, "--foreground", "--no-open")
+		childArgs = append(childArgs, "--foreground", "--no-open", "--hide-window")
 		c := core.HideWindow(exec.Command(exe, childArgs...))
 		c.Dir = workDir
 		c.Env = os.Environ()
@@ -441,10 +443,6 @@ func main() {
 
 	st = cfg.State()
 	localBase := fmt.Sprintf("http://%s:%d", st.Host, st.Port)
-	mcpURL := fmt.Sprintf("%s%s?secret-key=%s", localBase, st.McpPath, st.SecretKey)
-	if st.PublicMcpURL != "" {
-		mcpURL = fmt.Sprintf("%s?secret-key=%s", st.PublicMcpURL, st.SecretKey)
-	}
 	adminURL := localBase + "/admin?secret-key=" + st.SecretKey
 
 	_ = cli.WriteRuntimeState(workDir, cli.RuntimeState{
@@ -461,10 +459,30 @@ func main() {
 	})
 	defer cli.ClearRuntimeState(workDir)
 
-	fmt.Printf("LocalMCP Go v%s listening on %s\n", st.Version, localBase)
-	fmt.Printf("  Device ID:        %s\n", st.DeviceID)
-	fmt.Printf("  MCP Endpoint:     %s\n", mcpURL)
-	fmt.Printf("  Admin Console:    %s\n", adminURL)
+	printBanner := func() {
+		cs := cfg.State()
+		base := fmt.Sprintf("http://%s:%d", cs.Host, cs.Port)
+		curMcpURL := fmt.Sprintf("%s%s?secret-key=%s", base, cs.McpPath, cs.SecretKey)
+		if cs.PublicMcpURL != "" {
+			curMcpURL = fmt.Sprintf("%s?secret-key=%s", cs.PublicMcpURL, cs.SecretKey)
+		}
+		curAdminURL := base + "/admin?secret-key=" + cs.SecretKey
+		fmt.Printf("LocalMCP Go v%s listening on %s\n", cs.Version, base)
+		fmt.Printf("  Device ID:        %s\n", cs.DeviceID)
+		fmt.Printf("  MCP Endpoint:     %s\n", curMcpURL)
+		fmt.Printf("  Admin Console:    %s\n", curAdminURL)
+	}
+	printBanner()
+
+	core.SetWindowVisibilityHook(func(hidden bool) {
+		visible, allocated := core.SetConsoleWindowVisible(!hidden)
+		if visible && allocated {
+			printBanner()
+		}
+	})
+	if *hideWindowFlag || st.HideWindow {
+		core.SetConsoleWindowVisible(false)
+	}
 
 	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen)
 	if shouldOpen {
@@ -491,6 +509,18 @@ func main() {
 				}
 				return fmt.Sprintf("%s%s?secret-key=%s", localBase, cs.McpPath, cs.SecretKey)
 			},
+			IsWindowVisible: core.IsConsoleWindowVisible,
+			OnToggleWindow: func() {
+				nextHidden := core.IsConsoleWindowVisible()
+				visible, allocated := core.SetConsoleWindowVisible(!nextHidden)
+				if visible && allocated {
+					printBanner()
+				}
+				cfg.UpdateState(func(s *core.ConfigState) {
+					s.HideWindow = nextHidden
+				})
+				_ = cfg.PersistToEnv()
+			},
 			OnQuit: cancel,
 		})
 	} else {
@@ -514,20 +544,22 @@ func main() {
 			if *foregroundFlag {
 				childArgs = append(childArgs, "--foreground")
 			}
+			if *hideWindowFlag {
+				childArgs = append(childArgs, "--hide-window")
+			}
 			if prof != "" {
 				childArgs = append(childArgs, "--profile", prof)
 			}
 			if *langFlag != "" {
 				childArgs = append(childArgs, "--lang", *langFlag)
 			}
-			c := core.HideWindow(exec.Command(exe, childArgs...))
-			c.Dir = workDir
-			c.Env = origEnv
-			if err := c.Start(); err != nil {
+			hideOnRestart := cfg.State().HideWindow || *hideWindowFlag
+			pid, err := core.StartRestartProcess(exe, childArgs, workDir, origEnv, hideOnRestart)
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "[local-mcp-go] Restart failed:", err)
 				os.Exit(1)
 			}
-			fmt.Printf("[local-mcp-go] Restarted with new process (PID %d)\n", c.Process.Pid)
+			fmt.Printf("[local-mcp-go] Restarted with new process (PID %d)\n", pid)
 		}
 	}
 }

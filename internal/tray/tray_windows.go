@@ -57,9 +57,10 @@ const (
 	tpmRightButton = 0x0002
 	idiApplication = 32512
 
-	cmdOpenAdmin  = 1001
-	cmdCopyMcpURL = 1002
-	cmdQuit       = 1003
+	cmdOpenAdmin    = 1001
+	cmdCopyMcpURL   = 1002
+	cmdQuit         = 1003
+	cmdToggleWindow = 1004
 )
 
 type wndClassExW struct {
@@ -102,6 +103,8 @@ type Config struct {
 	Tooltip         string
 	AdminURL        func() string
 	ConnectorMcpURL func() string
+	IsWindowVisible func() bool
+	OnToggleWindow  func()
 	OnQuit          func()
 }
 
@@ -123,7 +126,7 @@ func Run(ctx context.Context, cfg Config) {
 					_ = tools.OpenInOS(cfg.AdminURL())
 				}
 			case wmRButtonUp:
-				showMenu(h)
+				showMenu(h, cfg)
 			}
 			return 0
 		case wmCommand:
@@ -135,6 +138,10 @@ func Run(ctx context.Context, cfg Config) {
 			case cmdCopyMcpURL:
 				if cfg.ConnectorMcpURL != nil {
 					copyToClipboard(cfg.ConnectorMcpURL())
+				}
+			case cmdToggleWindow:
+				if cfg.OnToggleWindow != nil {
+					cfg.OnToggleWindow()
 				}
 			case cmdQuit:
 				if cfg.OnQuit != nil {
@@ -198,7 +205,7 @@ func Run(ctx context.Context, cfg Config) {
 	}
 }
 
-func showMenu(hwnd uintptr) {
+func showMenu(hwnd uintptr, cfg Config) {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
 		return
@@ -211,6 +218,13 @@ func showMenu(hwnd uintptr) {
 	}
 	addItem(cmdOpenAdmin, "打开管理控制台 (/admin)")
 	addItem(cmdCopyMcpURL, "复制 MCP 连接地址")
+	if cfg.OnToggleWindow != nil {
+		label := "隐藏运行窗口"
+		if cfg.IsWindowVisible != nil && !cfg.IsWindowVisible() {
+			label = "显示运行窗口"
+		}
+		addItem(cmdToggleWindow, label)
+	}
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	addItem(cmdQuit, "退出 LocalMCP")
 

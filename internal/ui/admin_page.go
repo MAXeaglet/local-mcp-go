@@ -1100,6 +1100,13 @@ tr:hover td{background:var(--surface-2)}
               </div>
               <button type="button" class="switch" id="autoOpenSwitch" role="switch" aria-checked="true" onclick="toggleAutoOpen()"></button>
             </div>
+            <div class="row" id="hideWindowRow" style="display:none">
+              <div>
+                <div class="row-title">隐藏运行窗口</div>
+                <div class="row-desc">隐藏 Windows 命令行窗口并在后台运行（支持随时切换显示/隐藏，自更新重启时保持该设置）</div>
+              </div>
+              <button type="button" class="switch" id="hideWindowSwitch" role="switch" aria-checked="false" onclick="toggleHideWindow()"></button>
+            </div>
             <div class="row">
               <div style="min-width:0">
                 <div class="row-title">开机自动启动</div>
@@ -1969,6 +1976,10 @@ function renderSettings() {
   if (portEl && document.activeElement !== portEl) portEl.value = d.port || 8787;
   const aoSw = document.getElementById('autoOpenSwitch');
   if (aoSw) aoSw.setAttribute('aria-checked', d.autoOpenBrowser !== false ? 'true' : 'false');
+  const hwRow = document.getElementById('hideWindowRow');
+  if (hwRow) hwRow.style.display = d.platform === 'win32' ? '' : 'none';
+  const hwSw = document.getElementById('hideWindowSwitch');
+  if (hwSw) hwSw.setAttribute('aria-checked', d.hideWindow ? 'true' : 'false');
   const skDisp = document.getElementById('secretKeyDisplay');
   if (skDisp) skDisp.textContent = state.revealed ? (d.secretKey || '') : '••••••••••••••••••••••••';
   const pinTag = document.getElementById('pinStatusTag');
@@ -2969,6 +2980,22 @@ async function toggleAutoOpen() {
     });
     await loadAll(false);
     toast(next ? '已开启启动自动打开浏览器' : '已关闭启动自动打开浏览器');
+  } catch (err) {
+    toast(err.message || '保存失败', true);
+  }
+}
+
+async function toggleHideWindow() {
+  if (!state.data) return;
+  const next = !state.data.hideWindow;
+  try {
+    await api('/api/ui/admin/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hideWindow: next })
+    });
+    await loadAll(false);
+    toast(next ? '已隐藏运行窗口并保存设置' : '已显示运行窗口并保存设置');
   } catch (err) {
     toast(err.message || '保存失败', true);
   }

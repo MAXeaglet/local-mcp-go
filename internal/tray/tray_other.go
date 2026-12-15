@@ -9,6 +9,8 @@ type Config struct {
 	Tooltip         string
 	AdminURL        func() string
 	ConnectorMcpURL func() string
+	IsWindowVisible func() bool
+	OnToggleWindow  func()
 	OnQuit          func()
 }
 

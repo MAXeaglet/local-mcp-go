@@ -350,13 +350,24 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 		t.Fatalf("expected 200 on browse-dirs, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 8. Save port + autoOpenBrowser, tunnel options, and explicit /api/ui/admin/save
+	// 8. Save port + autoOpenBrowser + hideWindow, tunnel options, and explicit /api/ui/admin/save
+	var hookCalled bool
+	var hookHidden bool
+	core.SetWindowVisibilityHook(func(hidden bool) {
+		hookCalled = true
+		hookHidden = hidden
+	})
+	defer core.SetWindowVisibilityHook(nil)
 	w = doPost("/api/ui/admin/config", map[string]any{
 		"port":            3901,
 		"autoOpenBrowser": false,
+		"hideWindow":      true,
 	})
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) {
-		t.Fatalf("expected 200 with savedAt on port/autoOpenBrowser update, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200 with savedAt on port/autoOpenBrowser/hideWindow update, got %d: %s", w.Code, w.Body.String())
+	}
+	if !hookCalled || !hookHidden {
+		t.Fatalf("expected window visibility hook to be invoked with hidden=true, got called=%v hidden=%v", hookCalled, hookHidden)
 	}
 	w = doPost("/api/ui/admin/tunnel/save", map[string]any{
 		"mode":       "cloudflare_auth",
@@ -379,6 +390,7 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 	for _, want := range []string{
 		"PORT=3901",
 		"AUTO_OPEN_BROWSER=0",
+		"HIDE_WINDOW=1",
 		"CF_TUNNEL_HOSTNAME=mcp.example.com",
 		"FRP_SERVER_ADDR=1.2.3.4",
 		"FRP_SERVER_PORT=7000",

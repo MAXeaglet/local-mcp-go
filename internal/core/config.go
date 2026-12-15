@@ -79,6 +79,7 @@ type ConfigState struct {
 	FrpProxyType            string
 	QuickTunnel             bool
 	AutoOpenBrowser         bool
+	HideWindow              bool
 	CFTunnelToken           string
 	CFTunnelHostname        string
 	FRPServerAddr           string
@@ -572,6 +573,10 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 	if strings.TrimSpace(merged["LOCALMCP_NO_OPEN"]) == "1" {
 		autoOpenBrowser = false
 	}
+	hideWindow := false
+	if v, ok := merged["HIDE_WINDOW"]; ok && strings.TrimSpace(v) != "" {
+		hideWindow = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
+	}
 
 	rc := &RuntimeConfig{
 		baseEnv:   baseEnv,
@@ -603,6 +608,7 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 			FrpProxyType:            frpProxyType,
 			QuickTunnel:             connMode != "local" && IsQuickTunnelMode(tunnelMode),
 			AutoOpenBrowser:         autoOpenBrowser,
+			HideWindow:              hideWindow,
 			CFTunnelToken:           strings.TrimSpace(merged["CF_TUNNEL_TOKEN"]),
 			CFTunnelHostname:        strings.TrimSpace(merged["CF_TUNNEL_HOSTNAME"]),
 			FRPServerAddr:           strings.TrimSpace(merged["FRP_SERVER_ADDR"]),
@@ -785,6 +791,9 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	rc.state.QuickTunnel = rc.state.ConnectionMode != "local" && IsQuickTunnelMode(rc.state.TunnelMode)
 	if v, ok := pick("AUTO_OPEN_BROWSER"); ok && strings.TrimSpace(v) != "" {
 		rc.state.AutoOpenBrowser = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
+	}
+	if v, ok := pick("HIDE_WINDOW"); ok && strings.TrimSpace(v) != "" {
+		rc.state.HideWindow = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
 	}
 	if v, ok := pick("CF_TUNNEL_TOKEN"); ok {
 		rc.state.CFTunnelToken = strings.TrimSpace(v)
@@ -1019,6 +1028,7 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	s := rc.state
 	existing["PORT"] = strconv.Itoa(s.Port)
 	existing["AUTO_OPEN_BROWSER"] = boolEnvStr(s.AutoOpenBrowser)
+	existing["HIDE_WINDOW"] = boolEnvStr(s.HideWindow)
 	existing["MCP_SERVER_NAME"] = s.ServerName
 	existing["LOCAL_CONTROL_ROOTS"] = strings.Join(s.AllowedRoots, string(os.PathListSeparator))
 	existing["ALLOW_WRITES"] = boolEnvStr(s.AllowWrites)

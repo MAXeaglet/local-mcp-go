@@ -315,7 +315,8 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"connectionMode":  s.ConnectionMode,
 			"tunnelMode":      s.TunnelMode,
 			"autoOpenBrowser": s.AutoOpenBrowser,
-			"publicMcpUrl":   s.PublicMcpURL,
+			"hideWindow":      s.HideWindow,
+			"publicMcpUrl":    s.PublicMcpURL,
 			"startedAt":      s.StartedAt.Format(time.RFC3339),
 			"uptimeSeconds":  int(time.Since(s.StartedAt).Seconds()),
 			"hasControlPin":  u.config.HasConfiguredControlPin(),
@@ -364,6 +365,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			IconPreset        *string         `json:"iconPreset"`
 			Port              *int            `json:"port"`
 			AutoOpenBrowser   *bool           `json:"autoOpenBrowser"`
+			HideWindow        *bool           `json:"hideWindow"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
@@ -441,6 +443,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			if body.AutoOpenBrowser != nil {
 				st.AutoOpenBrowser = *body.AutoOpenBrowser
 			}
+			if body.HideWindow != nil {
+				st.HideWindow = *body.HideWindow
+			}
 		})
 		if body.SecretKey != nil {
 			u.config.SetSecretKey(nextSecret)
@@ -449,6 +454,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		if err := u.config.PersistToEnv(); err != nil {
 			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
 			return
+		}
+		if body.HideWindow != nil {
+			core.ApplyConsoleWindowHidden(*body.HideWindow)
 		}
 		if u.onToolsChanged != nil {
 			u.onToolsChanged()

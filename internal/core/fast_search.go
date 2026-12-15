@@ -152,11 +152,38 @@ func SearchFiles(ctx context.Context, opts SearchOptions) SearchResult {
 		if nativePaths, ok := QueryEverything(ctx, opts.RootDir, needle, opts.MaxResults*4); ok && len(nativePaths) > 0 {
 			engine = "native-index"
 			for _, p := range nativePaths {
+				if !IsPathInside(opts.RootDir, p) {
+					continue
+				}
+				rel, rerr := filepath.Rel(opts.RootDir, p)
+				if rerr != nil || rel == "." {
+					continue
+				}
 				st, err := os.Stat(p)
 				if err != nil {
 					continue
 				}
 				isDir := st.IsDir()
+				skipSeg := false
+				segs := strings.Split(rel, string(filepath.Separator))
+				for i, seg := range segs {
+					if seg == "" || seg == "." {
+						continue
+					}
+					if IsPrivateRuntimeSegment(seg) || (!opts.IncludeHidden && strings.HasPrefix(seg, ".")) {
+						skipSeg = true
+						break
+					}
+					if i < len(segs)-1 || isDir {
+						if _, ex := excludeSet[strings.ToLower(seg)]; ex {
+							skipSeg = true
+							break
+						}
+					}
+				}
+				if skipSeg {
+					continue
+				}
 				if opts.FileType == "file" && isDir {
 					continue
 				}
@@ -174,12 +201,14 @@ func SearchFiles(ctx context.Context, opts SearchOptions) SearchResult {
 				if !opts.ModifiedBefore.IsZero() && st.ModTime().After(opts.ModifiedBefore) {
 					continue
 				}
+				matched, score := matchName(st.Name(), rel)
+				if !matched {
+					continue
+				}
 				typ := "file"
 				if isDir {
 					typ = "dir"
 				}
-				rel, _ := filepath.Rel(opts.RootDir, p)
-				_, score := matchName(st.Name(), rel)
 				hits = append(hits, SearchHit{
 					Name:  st.Name(),
 					Path:  p,
@@ -208,7 +237,7 @@ func SearchFiles(ctx context.Context, opts SearchOptions) SearchResult {
 				return nil
 			}
 			name := d.Name()
-			if !opts.IncludeHidden && strings.HasPrefix(name, ".") {
+			if IsPrivateRuntimeSegment(name) || (!opts.IncludeHidden && strings.HasPrefix(name, ".")) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}

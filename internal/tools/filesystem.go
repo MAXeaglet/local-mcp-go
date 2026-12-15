@@ -69,6 +69,22 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+func isProtectedRootPath(st core.ConfigState, p string) bool {
+	clean := filepath.Clean(p)
+	if filepath.Dir(clean) == clean {
+		return true
+	}
+	if st.Cwd != "" && core.IsPathInside(clean, st.Cwd) {
+		return true
+	}
+	for _, root := range st.AllowedRoots {
+		if core.IsPathInside(clean, root) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []ToolDef {
 	return []ToolDef{
 		{
@@ -124,6 +140,9 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 					})
 					for _, e := range entries {
 						name := e.Name()
+						if core.IsPrivateRuntimeSegment(name) {
+							continue
+						}
 						if !includeHidden && strings.HasPrefix(name, ".") {
 							continue
 						}
@@ -187,7 +206,11 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				},
 			},
 			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
-				p, err := cfg.ResolveAllowedPath(strArg(args, "path"), true, "read")
+				rawPath := strings.TrimSpace(strArg(args, "path"))
+				if rawPath == "" {
+					return core.ErrorResult(fmt.Errorf("path is required"))
+				}
+				p, err := cfg.ResolveAllowedPath(rawPath, true, "read")
 				if err != nil {
 					return core.ErrorResult(err)
 				}
@@ -209,7 +232,13 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 						return core.ErrorResult(err)
 					}
 					defer f.Close()
-					st, _ := f.Stat()
+					st, err := f.Stat()
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					if st.IsDir() {
+						return core.ErrorResult(fmt.Errorf("cannot read directory as file: %s", p))
+					}
 					if byteOffset > 0 {
 						_, _ = f.Seek(int64(byteOffset), io.SeekStart)
 					}
@@ -242,6 +271,9 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				st, err := f.Stat()
 				if err != nil {
 					return core.ErrorResult(err)
+				}
+				if st.IsDir() {
+					return core.ErrorResult(fmt.Errorf("cannot read directory as file: %s", p))
 				}
 				startLine := intArg(args, "startLine", 0)
 				endLine := intArg(args, "endLine", 0)
@@ -329,7 +361,11 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
 					return core.ErrorResult(err)
 				}
-				p, err := cfg.ResolveAllowedPath(strArg(args, "path"), false, "write")
+				rawPath := strings.TrimSpace(strArg(args, "path"))
+				if rawPath == "" {
+					return core.ErrorResult(fmt.Errorf("path is required"))
+				}
+				p, err := cfg.ResolveAllowedPath(rawPath, false, "write")
 				if err != nil {
 					return core.ErrorResult(err)
 				}
@@ -424,7 +460,11 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
 					return core.ErrorResult(err)
 				}
-				p, err := cfg.ResolveAllowedPath(strArg(args, "path"), true, "write")
+				rawPath := strings.TrimSpace(strArg(args, "path"))
+				if rawPath == "" {
+					return core.ErrorResult(fmt.Errorf("path is required"))
+				}
+				p, err := cfg.ResolveAllowedPath(rawPath, true, "write")
 				if err != nil {
 					return core.ErrorResult(err)
 				}
@@ -439,7 +479,7 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 					for i, item := range editsRaw {
 						m, ok := item.(map[string]any)
 						if !ok {
-							continue
+							return core.ErrorResult(fmt.Errorf("edits[%d] must be an object", i))
 						}
 						oldStr := strArg(m, "old_string")
 						newStr := strArg(m, "new_string")
@@ -492,7 +532,16 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 					if strings.Contains(text, "\r\n") {
 						eol = "\r\n"
 					}
-					lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+					norm := strings.ReplaceAll(text, "\r\n", "\n")
+					hasTrailingNL := strings.HasSuffix(norm, "\n")
+					var lines []string
+					if norm != "" {
+						body := norm
+						if hasTrailingNL {
+							body = strings.TrimSuffix(norm, "\n")
+						}
+						lines = strings.Split(body, "\n")
+					}
 					endLine := intArg(args, "endLine", startLine)
 					if startLine > len(lines)+1 {
 						return core.ErrorResult(fmt.Errorf("startLine %d out of range (%d lines)", startLine, len(lines)))
@@ -510,6 +559,9 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 						next = append(next, lines[startLine-1:]...)
 					}
 					text = strings.Join(next, eol)
+					if hasTrailingNL {
+						text += eol
+					}
 					totalReplacements = 1
 				} else {
 					return core.ErrorResult(fmt.Errorf("provide old_string/new_string, edits[], or startLine/endLine + content"))
@@ -674,7 +726,11 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 	if isRead {
 		mode = "read"
 	}
-	p, err := cfg.ResolveAllowedPath(strArg(args, "path"), mustExist, mode)
+	rawPath := strings.TrimSpace(strArg(args, "path"))
+	if rawPath == "" {
+		return core.ErrorResult(fmt.Errorf("path is required"))
+	}
+	p, err := cfg.ResolveAllowedPath(rawPath, mustExist, mode)
 	if err != nil {
 		return core.ErrorResult(err)
 	}
@@ -747,8 +803,17 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 			return core.ErrorResult(err)
 		}
 		defer f.Close()
-		st, _ := f.Stat()
+		st, err := f.Stat()
+		if err != nil {
+			return core.ErrorResult(err)
+		}
+		if st.IsDir() {
+			return core.ErrorResult(fmt.Errorf("cannot read directory as file: %s", p))
+		}
 		off := int64(intArg(args, "offset", 0))
+		if off < 0 {
+			off = 0
+		}
 		length := intArg(args, "length", 262144)
 		if length > 1048576 {
 			length = 1048576
@@ -805,7 +870,23 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 		return core.JSONResult(map[string]any{"ok": true, "path": p, "offset": off, "bytesWritten": n})
 
 	case "copy", "move":
-		dst, err := cfg.ResolveAllowedPath(strArg(args, "destination"), false, "write")
+		rawDst := strings.TrimSpace(strArg(args, "destination"))
+		if rawDst == "" {
+			return core.ErrorResult(fmt.Errorf("destination is required"))
+		}
+		if action == "move" && isProtectedRootPath(cfg.State(), p) {
+			return core.ErrorResult(fmt.Errorf("refusing to move protected root directory: %s", p))
+		}
+		if action == "copy" {
+			st, err := os.Stat(p)
+			if err != nil {
+				return core.ErrorResult(err)
+			}
+			if st.IsDir() {
+				return core.ErrorResult(fmt.Errorf("cannot copy directory as single file: %s", p))
+			}
+		}
+		dst, err := cfg.ResolveAllowedPath(rawDst, false, "write")
 		if err != nil {
 			return core.ErrorResult(err)
 		}
@@ -831,6 +912,9 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 		return core.JSONResult(map[string]any{"ok": true, "action": action, "source": p, "destination": dst})
 
 	case "delete":
+		if isProtectedRootPath(cfg.State(), p) {
+			return core.ErrorResult(fmt.Errorf("refusing to delete protected root directory: %s", p))
+		}
 		var derr error
 		if boolArg(args, "recursive", false) {
 			derr = os.RemoveAll(p)
@@ -897,65 +981,144 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 	return core.ErrorResult(fmt.Errorf("unsupported action: %s", action))
 }
 
+func parseDiffHeaderPath(line, marker, stripPrefix string) string {
+	s := strings.TrimPrefix(line, marker)
+	if idx := strings.IndexByte(s, '\t'); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	if s == "/dev/null" || s == "dev/null" {
+		return "/dev/null"
+	}
+	return strings.TrimPrefix(s, stripPrefix)
+}
+
+func parseHunkHeaderCounts(line string) (oldCount, newCount int, ok bool) {
+	if !strings.HasPrefix(line, "@@") {
+		return 0, 0, false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(line, "@@"))
+	end := strings.Index(rest, "@@")
+	if end <= 0 {
+		return 0, 0, false
+	}
+	fields := strings.Fields(rest[:end])
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "-") || !strings.HasPrefix(fields[1], "+") {
+		return 0, 0, false
+	}
+	parseSpan := func(tok string) (int, bool) {
+		tok = tok[1:]
+		if idx := strings.IndexByte(tok, ','); idx >= 0 {
+			n, err := strconv.Atoi(tok[idx+1:])
+			return n, err == nil && n >= 0
+		}
+		_, err := strconv.Atoi(tok)
+		return 1, err == nil
+	}
+	oc, ok1 := parseSpan(fields[0])
+	nc, ok2 := parseSpan(fields[1])
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	return oc, nc, true
+}
+
 func applyPatchText(cfg *core.RuntimeConfig, cwd, patch string, dryRun bool) (map[string]any, error) {
-	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
+	normPatch := strings.TrimSuffix(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
+	if strings.TrimSpace(normPatch) == "" {
+		return nil, fmt.Errorf("patch is empty")
+	}
+	lines := strings.Split(normPatch, "\n")
+
+	type patchMutation struct {
+		op      string // "write" or "delete"
+		path    string
+		content []byte
+	}
+	var mutations []patchMutation
+	staged := make(map[string]*string)
 	applied := []string{}
+
+	stageOp := func(op, rawPath string, hunkLines []string) error {
+		if op == "" || rawPath == "" {
+			return nil
+		}
+		full := rawPath
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(cwd, full)
+		}
+		resolved, err := cfg.ResolveAllowedPath(full, false, "write")
+		if err != nil {
+			return err
+		}
+		prevStaged, hasStaged := staged[resolved]
+		if op != "add" && (!hasStaged || prevStaged == nil) {
+			if hasStaged && prevStaged == nil {
+				return fmt.Errorf("%s was deleted earlier in patch", rawPath)
+			}
+			if _, serr := os.Stat(resolved); serr != nil {
+				return serr
+			}
+		}
+
+		switch op {
+		case "add":
+			var content []string
+			noEOFNL := false
+			for _, l := range hunkLines {
+				if strings.HasPrefix(l, "+") {
+					content = append(content, l[1:])
+				} else if strings.HasPrefix(l, `\`) {
+					noEOFNL = true
+				}
+			}
+			out := strings.Join(content, "\n")
+			if len(content) > 0 && !noEOFNL {
+				out += "\n"
+			}
+			staged[resolved] = &out
+			mutations = append(mutations, patchMutation{op: "write", path: resolved, content: []byte(out)})
+		case "delete":
+			if isProtectedRootPath(cfg.State(), resolved) {
+				return fmt.Errorf("refusing to delete protected root directory: %s", resolved)
+			}
+			staged[resolved] = nil
+			mutations = append(mutations, patchMutation{op: "delete", path: resolved})
+		case "update":
+			var orig string
+			if hasStaged && prevStaged != nil {
+				orig = *prevStaged
+			} else {
+				raw, rerr := os.ReadFile(resolved)
+				if rerr != nil {
+					return rerr
+				}
+				orig = string(raw)
+			}
+			updated, uerr := applyUnifiedHunks(orig, hunkLines)
+			if uerr != nil {
+				return fmt.Errorf("%s: %w", rawPath, uerr)
+			}
+			staged[resolved] = &updated
+			mutations = append(mutations, patchMutation{op: "write", path: resolved, content: []byte(updated)})
+		}
+		applied = append(applied, resolved)
+		return nil
+	}
 
 	if strings.Contains(patch, "*** Begin Patch") {
 		var curOp, curPath string
 		var hunkLines []string
 		flush := func() error {
-			if curOp == "" || curPath == "" {
-				return nil
-			}
-			full := curPath
-			if !filepath.IsAbs(full) {
-				full = filepath.Join(cwd, full)
-			}
-			resolved, err := cfg.ResolveAllowedPath(full, curOp != "add", "write")
-			if err != nil {
+			if err := stageOp(curOp, curPath, hunkLines); err != nil {
 				return err
 			}
-			switch curOp {
-			case "add":
-				var content []string
-				for _, l := range hunkLines {
-					if strings.HasPrefix(l, "+") {
-						content = append(content, l[1:])
-					}
-				}
-				if !dryRun {
-					_ = os.MkdirAll(filepath.Dir(resolved), 0o755)
-					if err := os.WriteFile(resolved, []byte(strings.Join(content, "\n")), 0o644); err != nil {
-						return err
-					}
-				}
-			case "delete":
-				if !dryRun {
-					if err := os.Remove(resolved); err != nil {
-						return err
-					}
-				}
-			case "update":
-				raw, err := os.ReadFile(resolved)
-				if err != nil {
-					return err
-				}
-				updated, err := applyUnifiedHunks(string(raw), hunkLines)
-				if err != nil {
-					return fmt.Errorf("%s: %w", curPath, err)
-				}
-				if !dryRun {
-					if err := os.WriteFile(resolved, []byte(updated), 0o644); err != nil {
-						return err
-					}
-				}
-			}
-			applied = append(applied, resolved)
 			curOp, curPath, hunkLines = "", "", nil
 			return nil
 		}
-
 		for _, line := range lines {
 			switch {
 			case strings.HasPrefix(line, "*** Begin Patch"):
@@ -991,57 +1154,109 @@ func applyPatchText(cfg *core.RuntimeConfig, cwd, patch string, dryRun bool) (ma
 		if err := flush(); err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "dryRun": dryRun, "files": applied}, nil
-	}
-
-	// Standard unified diff
-	var curFile string
-	var hunkLines []string
-	flushDiff := func() error {
-		if curFile == "" || len(hunkLines) == 0 {
-			return nil
-		}
-		full := curFile
-		if !filepath.IsAbs(full) {
-			full = filepath.Join(cwd, full)
-		}
-		resolved, err := cfg.ResolveAllowedPath(full, true, "write")
-		if err != nil {
-			return err
-		}
-		raw, err := os.ReadFile(resolved)
-		if err != nil {
-			return err
-		}
-		updated, err := applyUnifiedHunks(string(raw), hunkLines)
-		if err != nil {
-			return err
-		}
-		if !dryRun {
-			if err := os.WriteFile(resolved, []byte(updated), 0o644); err != nil {
+	} else {
+		var curOp, curFile string
+		var hunkLines []string
+		inHunk := false
+		remOld, remNew, counted := 0, 0, false
+		flushDiff := func() error {
+			if curOp == "" || curFile == "" {
+				return nil
+			}
+			if curOp == "update" && len(hunkLines) == 0 {
+				return fmt.Errorf("no hunks found for %s", curFile)
+			}
+			if err := stageOp(curOp, curFile, hunkLines); err != nil {
 				return err
 			}
+			curOp, curFile, hunkLines = "", "", nil
+			inHunk, remOld, remNew, counted = false, 0, 0, false
+			return nil
 		}
-		applied = append(applied, resolved)
-		curFile, hunkLines = "", nil
-		return nil
-	}
-	for _, l := range lines {
-		if strings.HasPrefix(l, "+++ ") {
-			if err := flushDiff(); err != nil {
-				return nil, err
+
+		for i := 0; i < len(lines); i++ {
+			l := lines[i]
+			inActiveCountedHunk := counted && (remOld > 0 || remNew > 0)
+			if !inActiveCountedHunk {
+				if strings.HasPrefix(l, "diff --git ") {
+					if err := flushDiff(); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				if strings.HasPrefix(l, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ") {
+					if err := flushDiff(); err != nil {
+						return nil, err
+					}
+					oldPath := parseDiffHeaderPath(l, "--- ", "a/")
+					newPath := parseDiffHeaderPath(lines[i+1], "+++ ", "b/")
+					i++
+					if oldPath == "/dev/null" && newPath != "/dev/null" {
+						curOp, curFile = "add", newPath
+					} else if newPath == "/dev/null" && oldPath != "/dev/null" {
+						curOp, curFile = "delete", oldPath
+					} else {
+						curOp, curFile = "update", newPath
+					}
+					continue
+				}
+				if !inHunk && strings.HasPrefix(l, "+++ ") {
+					if err := flushDiff(); err != nil {
+						return nil, err
+					}
+					curOp = "update"
+					curFile = parseDiffHeaderPath(l, "+++ ", "b/")
+					continue
+				}
 			}
-			f := strings.TrimSpace(strings.TrimPrefix(l, "+++ "))
-			f = strings.TrimPrefix(f, "b/")
-			curFile = f
-		} else if strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "diff --git") {
-			continue
-		} else if curFile != "" {
-			hunkLines = append(hunkLines, l)
+			if curOp != "" {
+				if !inActiveCountedHunk && strings.HasPrefix(l, "@@") {
+					inHunk = true
+					remOld, remNew, counted = parseHunkHeaderCounts(l)
+					hunkLines = append(hunkLines, l)
+					continue
+				}
+				if inHunk {
+					hunkLines = append(hunkLines, l)
+					if counted {
+						switch {
+						case strings.HasPrefix(l, `\`) && strings.Contains(l, "No newline"):
+						case strings.HasPrefix(l, "-"):
+							remOld--
+						case strings.HasPrefix(l, "+"):
+							remNew--
+						default:
+							remOld--
+							remNew--
+						}
+					}
+				}
+			}
+		}
+		if err := flushDiff(); err != nil {
+			return nil, err
 		}
 	}
-	if err := flushDiff(); err != nil {
-		return nil, err
+
+	if len(mutations) == 0 {
+		return nil, fmt.Errorf("no valid patch operations found")
+	}
+	if !dryRun {
+		for _, m := range mutations {
+			switch m.op {
+			case "write":
+				if err := os.MkdirAll(filepath.Dir(m.path), 0o755); err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(m.path, m.content, 0o644); err != nil {
+					return nil, err
+				}
+			case "delete":
+				if err := os.Remove(m.path); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	return map[string]any{"ok": true, "dryRun": dryRun, "files": applied}, nil
 }
@@ -1051,49 +1266,163 @@ func applyUnifiedHunks(orig string, hunkLines []string) (string, error) {
 	if strings.Contains(orig, "\r\n") {
 		eol = "\r\n"
 	}
-	text := strings.ReplaceAll(orig, "\r\n", "\n")
-	var oldBlock, newBlock []string
+	norm := strings.ReplaceAll(orig, "\r\n", "\n")
+	hasTrailingNL := strings.HasSuffix(norm, "\n")
+	var fileLines []string
+	if norm != "" {
+		body := norm
+		if hasTrailingNL {
+			body = strings.TrimSuffix(norm, "\n")
+		}
+		fileLines = strings.Split(body, "\n")
+	}
+
+	type hunkLine struct {
+		kind byte
+		text string
+		bare bool
+	}
+	var cur []hunkLine
+	started := true
+	for _, l := range hunkLines {
+		if strings.HasPrefix(l, "@@") {
+			started = false
+			break
+		}
+	}
+
+	searchFrom := 0
+	noNewlineEOF := false
+	var lastKind byte
+
+	matchAt := func(hay, needle []string, from int) int {
+		for pass := 0; pass < 2; pass++ {
+			start, end := from, len(hay)-len(needle)
+			if pass == 1 {
+				start, end = 0, min(from-1, len(hay)-len(needle))
+			}
+			for i := start; i <= end; i++ {
+				ok := true
+				for j := range needle {
+					if hay[i+j] != needle[j] {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					return i
+				}
+			}
+		}
+		return -1
+	}
+
+	buildBlocks := func(items []hunkLine) (oldBlock, newBlock []string) {
+		for _, it := range items {
+			switch it.kind {
+			case ' ':
+				oldBlock = append(oldBlock, it.text)
+				newBlock = append(newBlock, it.text)
+			case '-':
+				oldBlock = append(oldBlock, it.text)
+			case '+':
+				newBlock = append(newBlock, it.text)
+			}
+		}
+		return oldBlock, newBlock
+	}
+
 	applyOne := func() error {
-		if len(oldBlock) == 0 && len(newBlock) == 0 {
+		if len(cur) == 0 {
 			return nil
 		}
-		oldStr := strings.Join(oldBlock, "\n")
-		newStr := strings.Join(newBlock, "\n")
-		if oldStr == "" {
-			if text != "" && !strings.HasSuffix(text, "\n") {
-				text += "\n"
-			}
-			text += newStr
-		} else {
-			if !strings.Contains(text, oldStr) {
-				return fmt.Errorf("patch hunk context not found")
-			}
-			text = strings.Replace(text, oldStr, newStr, 1)
+		oldBlock, newBlock := buildBlocks(cur)
+		if len(oldBlock) == 0 && len(newBlock) == 0 {
+			cur = nil
+			return nil
 		}
-		oldBlock, newBlock = nil, nil
+		if len(oldBlock) == 0 {
+			if len(fileLines) == 0 && !noNewlineEOF {
+				hasTrailingNL = true
+			}
+			fileLines = append(fileLines, newBlock...)
+			searchFrom = len(fileLines)
+			cur = nil
+			noNewlineEOF = false
+			return nil
+		}
+		pos := matchAt(fileLines, oldBlock, searchFrom)
+		if pos < 0 {
+			trimmed := cur
+			for len(trimmed) > 0 && trimmed[len(trimmed)-1].bare {
+				trimmed = trimmed[:len(trimmed)-1]
+			}
+			if len(trimmed) != len(cur) && len(trimmed) > 0 {
+				oldBlock, newBlock = buildBlocks(trimmed)
+				if len(oldBlock) > 0 {
+					pos = matchAt(fileLines, oldBlock, searchFrom)
+				}
+			}
+		}
+		if pos < 0 {
+			return fmt.Errorf("patch hunk context not found")
+		}
+		atEOF := pos+len(oldBlock) == len(fileLines)
+		next := make([]string, 0, len(fileLines)-len(oldBlock)+len(newBlock))
+		next = append(next, fileLines[:pos]...)
+		next = append(next, newBlock...)
+		next = append(next, fileLines[pos+len(oldBlock):]...)
+		fileLines = next
+		searchFrom = pos + len(newBlock)
+		if atEOF && noNewlineEOF {
+			hasTrailingNL = false
+		}
+		cur = nil
+		noNewlineEOF = false
 		return nil
 	}
+
 	for _, l := range hunkLines {
 		if strings.HasPrefix(l, "@@") {
 			if err := applyOne(); err != nil {
 				return "", err
 			}
+			started = true
+			lastKind = 0
+			continue
+		}
+		if !started {
+			continue
+		}
+		if strings.HasPrefix(l, `\`) && strings.Contains(l, "No newline") {
+			if lastKind == '+' || lastKind == ' ' {
+				noNewlineEOF = true
+			}
 			continue
 		}
 		if strings.HasPrefix(l, " ") {
-			oldBlock = append(oldBlock, l[1:])
-			newBlock = append(newBlock, l[1:])
+			cur = append(cur, hunkLine{kind: ' ', text: l[1:]})
+			lastKind = ' '
 		} else if strings.HasPrefix(l, "-") {
-			oldBlock = append(oldBlock, l[1:])
+			cur = append(cur, hunkLine{kind: '-', text: l[1:]})
+			lastKind = '-'
 		} else if strings.HasPrefix(l, "+") {
-			newBlock = append(newBlock, l[1:])
+			cur = append(cur, hunkLine{kind: '+', text: l[1:]})
+			lastKind = '+'
+		} else if l == "" {
+			cur = append(cur, hunkLine{kind: ' ', text: "", bare: true})
+			lastKind = ' '
 		}
 	}
 	if err := applyOne(); err != nil {
 		return "", err
 	}
-	if eol == "\r\n" {
-		text = strings.ReplaceAll(text, "\n", "\r\n")
+	if len(fileLines) == 0 {
+		return "", nil
 	}
-	return text, nil
+	out := strings.Join(fileLines, eol)
+	if hasTrailingNL {
+		out += eol
+	}
+	return out, nil
 }

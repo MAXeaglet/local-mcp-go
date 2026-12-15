@@ -113,12 +113,11 @@ func (idx *Index) Rename(sessionKey, title string) error {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		delete(idx.customTitle, sessionKey)
+		idx.cachedAt = time.Time{}
 	} else {
 		idx.customTitle[sessionKey] = title
-	}
-	for i := range idx.cached {
-		if idx.cached[i].ID == sessionKey {
-			if title != "" {
+		for i := range idx.cached {
+			if idx.cached[i].ID == sessionKey {
 				idx.cached[i].Title = title
 			}
 		}

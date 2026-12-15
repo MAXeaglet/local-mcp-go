@@ -129,6 +129,15 @@ func (p *PortProxy) HandleHTTP(w http.ResponseWriter, r *http.Request) bool {
 		tok = trimmed[:idx]
 		rest = trimmed[idx:]
 	}
+	rawRest := ""
+	if r.URL.RawPath != "" {
+		escTrimmed := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/p/"), "/r/")
+		if idx := strings.IndexByte(escTrimmed, '/'); idx >= 0 {
+			rawRest = escTrimmed[idx:]
+		} else {
+			rawRest = "/"
+		}
+	}
 
 	p.mu.RLock()
 	exp, ok := p.exposures[tok]
@@ -152,6 +161,7 @@ func (p *PortProxy) HandleHTTP(w http.ResponseWriter, r *http.Request) bool {
 	proxy.Director = func(req *http.Request) {
 		origDirector(req)
 		req.URL.Path = rest
+		req.URL.RawPath = rawRest
 		req.Host = target.Host
 	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, err error) {

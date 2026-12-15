@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Version is the Go LocalMCP version (synced with upstream local-mcp 0.2.10).
@@ -124,11 +126,44 @@ type SecretRotationEvent struct {
 type RuntimeConfig struct {
 	mu                sync.RWMutex
 	baseEnv           map[string]string
+	overrides         map[string]string
 	state             ConfigState
 	lastEnvMtime      time.Time
 	lastEnvSize       int64
 	lastReloadCheckAt time.Time
 	secretListeners   []func(SecretRotationEvent)
+}
+
+// IsPrivateRuntimeSegment reports whether a single file or directory name is a private LocalMCP runtime path.
+func IsPrivateRuntimeSegment(name string) bool {
+	return privatePathSegmentRe.MatchString(name)
+}
+
+// TruncateUTF8Bytes truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func TruncateUTF8Bytes(s string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s, false
+	}
+	cut := maxBytes
+	for cut > 0 && cut > maxBytes-4 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	if cut == 0 && !utf8.RuneStart(s[0]) {
+		cut = maxBytes
+	}
+	return s[:cut], true
+}
+
+// TrimUTF8TailBytes keeps at most the trailing maxBytes of s, advancing past any partial leading UTF-8 rune.
+func TrimUTF8TailBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }
 
 // PlatformLabel returns a human-readable OS label.
@@ -224,11 +259,32 @@ func ParseDotEnv(path string) (map[string]string, error) {
 		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
 			quote := val[0]
 			val = val[1 : len(val)-1]
-			if quote == '"' {
-				val = strings.ReplaceAll(val, `\n`, "\n")
-				val = strings.ReplaceAll(val, `\r`, "\r")
-				val = strings.ReplaceAll(val, `\"`, `"`)
-				val = strings.ReplaceAll(val, `\\`, `\`)
+			if quote == '"' && strings.IndexByte(val, '\\') >= 0 {
+				var ub strings.Builder
+				ub.Grow(len(val))
+				for i := 0; i < len(val); i++ {
+					if val[i] == '\\' && i+1 < len(val) {
+						i++
+						switch val[i] {
+						case 'n':
+							ub.WriteByte('\n')
+						case 'r':
+							ub.WriteByte('\r')
+						case 't':
+							ub.WriteByte('\t')
+						case '"':
+							ub.WriteByte('"')
+						case '\\':
+							ub.WriteByte('\\')
+						default:
+							ub.WriteByte('\\')
+							ub.WriteByte(val[i])
+						}
+					} else {
+						ub.WriteByte(val[i])
+					}
+				}
+				val = ub.String()
 			}
 		}
 		res[key] = val
@@ -241,12 +297,20 @@ func WriteDotEnv(path string, values map[string]string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 	var sb strings.Builder
-	for k, v := range values {
+	for _, k := range keys {
+		v := values[k]
 		if strings.ContainsAny(v, " \t\r\n#\"'") {
 			escaped := strings.ReplaceAll(v, `\`, `\\`)
 			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+			escaped = strings.ReplaceAll(escaped, "\r", `\r`)
 			escaped = strings.ReplaceAll(escaped, "\n", `\n`)
+			escaped = strings.ReplaceAll(escaped, "\t", `\t`)
 			sb.WriteString(fmt.Sprintf("%s=\"%s\"\n", k, escaped))
 		} else {
 			sb.WriteString(fmt.Sprintf("%s=%s\n", k, v))
@@ -267,9 +331,7 @@ func WriteDotEnv(path string, values map[string]string) error {
 func resolveServerName(rawValue, goos string) string {
 	custom := strings.TrimSpace(rawValue)
 	if custom != "" {
-		if len(custom) > 80 {
-			return custom[:80]
-		}
+		custom, _ = TruncateUTF8Bytes(custom, 80)
 		return custom
 	}
 	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
@@ -389,6 +451,12 @@ func parseIntEnv(raw string, fallback int) int {
 
 // NewRuntimeConfig initializes RuntimeConfig from cwd and environment/.env.
 func NewRuntimeConfig(cwd string) *RuntimeConfig {
+	return NewRuntimeConfigWithOverrides(cwd, nil)
+}
+
+// NewRuntimeConfigWithOverrides initializes RuntimeConfig with explicit CLI flag overrides
+// that take precedence over .env and OS environment variables until modified via PersistToEnv.
+func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *RuntimeConfig {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -396,6 +464,13 @@ func NewRuntimeConfig(cwd string) *RuntimeConfig {
 	for _, kv := range os.Environ() {
 		if idx := strings.IndexByte(kv, '='); idx > 0 {
 			baseEnv[kv[:idx]] = kv[idx+1:]
+		}
+	}
+	var ovCopy map[string]string
+	if len(overrides) > 0 {
+		ovCopy = make(map[string]string, len(overrides))
+		for k, v := range overrides {
+			ovCopy[k] = v
 		}
 	}
 
@@ -415,6 +490,9 @@ func NewRuntimeConfig(cwd string) *RuntimeConfig {
 		}
 	}
 	for k, v := range baseEnv {
+		merged[k] = v
+	}
+	for k, v := range ovCopy {
 		merged[k] = v
 	}
 
@@ -496,7 +574,8 @@ func NewRuntimeConfig(cwd string) *RuntimeConfig {
 	}
 
 	rc := &RuntimeConfig{
-		baseEnv: baseEnv,
+		baseEnv:   baseEnv,
+		overrides: ovCopy,
 		state: ConfigState{
 			Cwd:                     cwd,
 			Platform:                NodePlatform(runtime.GOOS),
@@ -651,6 +730,9 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	rc.lastEnvSize = st.Size()
 
 	pick := func(key string) (string, bool) {
+		if v, ok := rc.overrides[key]; ok {
+			return v, true
+		}
 		if v, ok := parsed[key]; ok {
 			return v, true
 		}
@@ -1005,6 +1087,7 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	if err := WriteDotEnv(envPath, existing); err != nil {
 		return err
 	}
+	rc.overrides = nil
 	if st, err := os.Stat(envPath); err == nil {
 		rc.lastEnvMtime = st.ModTime()
 		rc.lastEnvSize = st.Size()

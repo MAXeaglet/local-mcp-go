@@ -590,15 +590,48 @@ func parseCreateTableColumns(createSQL string) (cols []string, rowIDCol int) {
 	}
 	parts = append(parts, body[start:])
 
+	isWithoutRowID := strings.Contains(strings.ToUpper(clean[closeIdx+1:]), "WITHOUT ROWID")
+	var tablePKCol string
 	hasTablePK := false
 	for _, raw := range parts {
 		def := strings.TrimSpace(raw)
-		if def == "" {
+		if def == "" || def[0] == '"' || def[0] == '`' || def[0] == '[' {
 			continue
 		}
 		upper := strings.ToUpper(def)
-		if strings.HasPrefix(upper, "PRIMARY ") || strings.HasPrefix(upper, "PRIMARY(") {
+		isConstraint := strings.HasPrefix(upper, "CONSTRAINT ")
+		if strings.HasPrefix(upper, "PRIMARY ") || strings.HasPrefix(upper, "PRIMARY(") || (isConstraint && strings.Contains(upper, "PRIMARY ")) {
 			hasTablePK = true
+			pOpen := strings.IndexByte(def, '(')
+			pClose := strings.LastIndexByte(def, ')')
+			if pOpen >= 0 && pClose > pOpen {
+				inner := strings.TrimSpace(def[pOpen+1 : pClose])
+				if !strings.Contains(inner, ",") {
+					pkTokens := strings.Fields(inner)
+					hasDesc := false
+					for _, t := range pkTokens[1:] {
+						if strings.EqualFold(t, "DESC") {
+							hasDesc = true
+						}
+					}
+					if len(pkTokens) > 0 && !hasDesc {
+						colTok := pkTokens[0]
+						if len(colTok) >= 2 && (colTok[0] == '"' || colTok[0] == '`' || colTok[0] == '[') {
+							endQ := colTok[0]
+							if endQ == '[' {
+								endQ = ']'
+							}
+							colTok = strings.TrimSuffix(colTok[1:], string(endQ))
+							if endQ != ']' {
+								colTok = strings.ReplaceAll(colTok, string([]byte{endQ, endQ}), string(endQ))
+							}
+						}
+						tablePKCol = strings.ToLower(colTok)
+					}
+				} else {
+					tablePKCol = ""
+				}
+			}
 		}
 	}
 
@@ -654,14 +687,23 @@ func parseCreateTableColumns(createSQL string) (cols []string, rowIDCol int) {
 			continue
 		}
 		colIdx := len(cols)
-		cols = append(cols, strings.ToLower(name))
-		if !hasTablePK && rest != "" {
+		lowerName := strings.ToLower(name)
+		cols = append(cols, lowerName)
+		if !isWithoutRowID && rest != "" {
 			tokens := strings.Fields(strings.ToUpper(rest))
-			if len(tokens) >= 3 && tokens[0] == "INTEGER" {
-				for ti := 1; ti+1 < len(tokens); ti++ {
-					if tokens[ti] == "PRIMARY" && strings.HasPrefix(tokens[ti+1], "KEY") {
+			if len(tokens) >= 1 && tokens[0] == "INTEGER" {
+				if hasTablePK {
+					if tablePKCol != "" && lowerName == tablePKCol {
 						rowIDCol = colIdx
-						break
+					}
+				} else if len(tokens) >= 3 {
+					for ti := 1; ti+1 < len(tokens); ti++ {
+						if tokens[ti] == "PRIMARY" && (tokens[ti+1] == "KEY" || strings.HasPrefix(tokens[ti+1], "KEY(")) {
+							if !(ti+2 < len(tokens) && tokens[ti+2] == "DESC") {
+								rowIDCol = colIdx
+							}
+							break
+						}
 					}
 				}
 			}

@@ -771,7 +771,7 @@ func ReadSessionDetail(summary SessionSummary, limit int) SessionDetail {
 		idx++
 		id, _ := m["uuid"].(string)
 		if id == "" {
-			id = summary.SessionID + "-" + string(rune('0'+(idx%10)))
+			id = summary.SessionID + "-" + strconv.Itoa(idx)
 		}
 		detail.Messages = append(detail.Messages, MessageTurn{
 			ID:        id,

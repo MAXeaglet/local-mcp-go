@@ -2,11 +2,17 @@ package core
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 // BuildMinimalSQLiteSingleTableDB builds a valid 2-page (8192-byte) SQLite3 database file
@@ -218,4 +224,163 @@ func fileExistsForTest(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && !st.IsDir()
 }
+
+func TestSQLiteTableLevelIntegerPrimaryKeyAndConfigAuthFixes(t *testing.T) {
+	// 1. SQLite table-level PRIMARY KEY (id) and CONSTRAINT pk PRIMARY KEY (id) on INTEGER columns
+	sqliteBin := `E:\andiod\andriod-sdk\platform-tools\sqlite3.exe`
+	if _, err := os.Stat(sqliteBin); err != nil {
+		if p, lerr := exec.LookPath("sqlite3"); lerr == nil {
+			sqliteBin = p
+		} else {
+			sqliteBin = ""
+		}
+	}
+	if sqliteBin != "" {
+		pkDB := filepath.Join(t.TempDir(), "table_pk.db")
+		sqlScript := "CREATE TABLE t1 (id INTEGER NOT NULL, name TEXT, PRIMARY KEY (id));\n" +
+			"INSERT INTO t1 (id, name) VALUES (101, 'alpha');\n" +
+			"CREATE TABLE t2 (name TEXT, id INTEGER, CONSTRAINT pk_t2 PRIMARY KEY (`id`));\n" +
+			"INSERT INTO t2 (id, name) VALUES (202, 'beta');\n"
+		if out, err := exec.Command(sqliteBin, pkDB, sqlScript).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3 setup failed: %v (%s)", err, string(out))
+		}
+		var rows1, rows2 [][]string
+		if err := QuerySQLiteTable(pkDB, "t1", []string{"id", "name"}, func(vals []string) bool {
+			rows1 = append(rows1, append([]string(nil), vals...))
+			return true
+		}); err != nil {
+			t.Fatalf("QuerySQLiteTable t1: %v", err)
+		}
+		if len(rows1) != 1 || rows1[0][0] != "101" || rows1[0][1] != "alpha" {
+			t.Fatalf("expected rowid alias 101 for table-level PRIMARY KEY (id), got %+v", rows1)
+		}
+		if err := QuerySQLiteTable(pkDB, "t2", []string{"id", "name"}, func(vals []string) bool {
+			rows2 = append(rows2, append([]string(nil), vals...))
+			return true
+		}); err != nil {
+			t.Fatalf("QuerySQLiteTable t2: %v", err)
+		}
+		if len(rows2) != 1 || rows2[0][0] != "202" || rows2[0][1] != "beta" {
+			t.Fatalf("expected rowid alias 202 for CONSTRAINT PRIMARY KEY (id), got %+v", rows2)
+		}
+	}
+
+	// 2. WriteDotEnv / ParseDotEnv round-trip with Windows paths containing spaces + \n / \r / \t segments
+	envPath := filepath.Join(t.TempDir(), ".env")
+	wantRoots := `C:\Program Files\nodejs;E:\My Work\repo\tools`
+	wantMulti := "line1\r\nline2\tend"
+	if err := WriteDotEnv(envPath, map[string]string{
+		"LOCAL_CONTROL_ROOTS": wantRoots,
+		"MULTI_NOTE":          wantMulti,
+	}); err != nil {
+		t.Fatalf("WriteDotEnv: %v", err)
+	}
+	parsed, err := ParseDotEnv(envPath)
+	if err != nil {
+		t.Fatalf("ParseDotEnv: %v", err)
+	}
+	if parsed["LOCAL_CONTROL_ROOTS"] != wantRoots {
+		t.Fatalf("ParseDotEnv corrupted Windows path: got %q, want %q", parsed["LOCAL_CONTROL_ROOTS"], wantRoots)
+	}
+	if parsed["MULTI_NOTE"] != wantMulti {
+		t.Fatalf("ParseDotEnv multiline mismatch: got %q, want %q", parsed["MULTI_NOTE"], wantMulti)
+	}
+
+	// 3. UTF-8 boundary-safe head/tail truncation
+	zh := "中文测试字符串用于检查UTF8截断边界安全性"
+	for limit := 1; limit <= len(zh); limit++ {
+		head, _ := TruncateUTF8Bytes(zh, limit)
+		if !utf8.ValidString(head) || len(head) > limit {
+			t.Fatalf("TruncateUTF8Bytes(%d) invalid UTF-8 or length: %q", limit, head)
+		}
+		tail := TrimUTF8TailBytes(zh, limit)
+		if !utf8.ValidString(tail) || len(tail) > limit {
+			t.Fatalf("TrimUTF8TailBytes(%d) invalid UTF-8 or length: %q", limit, tail)
+		}
+	}
+
+	// 4. Explicit CLI overrides survive Reload(true)
+	cfgDir := t.TempDir()
+	_ = WriteDotEnv(filepath.Join(cfgDir, ".env"), map[string]string{
+		"ALLOW_WRITES": "1",
+		"ALLOW_SHELL":  "1",
+		"SECRET_KEY":   "test-auth-secret-999",
+	})
+	rc := NewRuntimeConfigWithOverrides(cfgDir, map[string]string{
+		"ALLOW_WRITES": "0",
+		"ALLOW_SHELL":  "0",
+	})
+	if rc.State().AllowWrites || rc.State().AllowShell {
+		t.Fatalf("expected CLI overrides to disable writes and shell initially")
+	}
+	rc.Reload(true)
+	if rc.State().AllowWrites || rc.State().AllowShell {
+		t.Fatalf("expected CLI overrides to survive Reload(true), got writes=%v shell=%v", rc.State().AllowWrites, rc.State().AllowShell)
+	}
+
+	// 5. AuthService: one-time WS ticket, lockout expiry reset, and OAuth redirect_uri validation
+	auth := NewAuthService(rc)
+	ticket := auth.IssueWSTicket()
+	if !auth.ConsumeWSTicket(ticket) {
+		t.Fatalf("expected first ConsumeWSTicket to succeed")
+	}
+	if auth.ConsumeWSTicket(ticket) {
+		t.Fatalf("expected replayed ConsumeWSTicket to be rejected")
+	}
+
+	ip := "203.0.113.77"
+	for i := 0; i < maxLoginFailures; i++ {
+		auth.RecordLoginResult(ip, false)
+	}
+	if ok, _ := auth.CheckLoginRateLimit(ip); ok {
+		t.Fatalf("expected IP to be locked after %d failures", maxLoginFailures)
+	}
+	// Simulate lockout expiry
+	auth.mu.Lock()
+	auth.failByIP[ip].LockedUntil = time.Now().Add(-time.Second)
+	auth.mu.Unlock()
+	auth.RecordLoginResult(ip, false) // 1 failure after lockout expired must reset counter to 1, not immediately re-lock
+	if ok, _ := auth.CheckLoginRateLimit(ip); !ok {
+		t.Fatalf("expected single failure after lockout expiry not to immediately re-lock IP")
+	}
+
+	// Register OAuth client and verify unregistered / javascript: redirect_uri is rejected
+	regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"client_name":"TestClient","redirect_uris":["https://good.example.com/cb"]}`))
+	regRec := httptest.NewRecorder()
+	auth.HandleRegister(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("HandleRegister failed: %d %s", regRec.Code, regRec.Body.String())
+	}
+	var regOut struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(regRec.Body.Bytes(), &regOut)
+
+	evilForm := url.Values{
+		"client_id":    {regOut.ClientID},
+		"redirect_uri": {"https://evil.example.com/steal"},
+		"secret_key":   {"test-auth-secret-999"},
+	}
+	authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(evilForm.Encode()))
+	authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	authRec := httptest.NewRecorder()
+	auth.HandleAuthorize(authRec, authReq)
+	if authRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unregistered redirect_uri, got %d", authRec.Code)
+	}
+
+	jsForm := url.Values{
+		"client_id":    {"unregistered-client"},
+		"redirect_uri": {"javascript:alert(1)"},
+		"secret_key":   {"test-auth-secret-999"},
+	}
+	jsReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(jsForm.Encode()))
+	jsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	jsRec := httptest.NewRecorder()
+	auth.HandleAuthorize(jsRec, jsReq)
+	if jsRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for javascript: redirect_uri, got %d", jsRec.Code)
+	}
+}
+
 

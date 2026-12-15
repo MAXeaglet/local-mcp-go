@@ -1590,7 +1590,8 @@ function buildSnippet(type) {
     const exe = d.executablePath || 'localmcp';
     const args = ['stdio', '--full-control'];
     if (Array.isArray(d.allowedRoots) && d.allowedRoots.length) {
-      args.push('--root', d.allowedRoots[0]);
+      const sep = d.platform === 'win32' ? ';' : ':';
+      args.push('--root', d.allowedRoots.join(sep));
     }
     return JSON.stringify({ mcpServers: { [slug]: { command: exe, args } } }, null, 2);
   }
@@ -2516,9 +2517,26 @@ function confirmRestartServer() {
 
 function waitForServerBackOnline() {
   let tries = 0;
+  const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  const curPort = Number(location.port || (location.protocol === 'https:' ? 443 : 80));
+  const targetPort = Number(state.data?.port || curPort);
+  const movedOrigin = isLocalHost && targetPort > 0 && targetPort !== curPort
+    ? location.protocol + '//' + location.hostname + ':' + targetPort
+    : '';
   const timer = setInterval(async () => {
     tries++;
     if (tries > 40) { clearInterval(timer); return; }
+    if (movedOrigin) {
+      try {
+        const r = await fetch(movedOrigin + '/health', { cache: 'no-store', mode: 'no-cors' });
+        if (r.ok || r.type === 'opaque') {
+          clearInterval(timer);
+          toast('服务已在端口 ' + targetPort + ' 重启上线，正在跳转');
+          setTimeout(() => { location.href = movedOrigin + location.pathname + (location.hash || ''); }, 400);
+          return;
+        }
+      } catch (_) {}
+    }
     try {
       const r = await fetch('/health', { cache: 'no-store' });
       if (r.ok) {

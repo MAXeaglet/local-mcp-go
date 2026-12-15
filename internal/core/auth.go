@@ -409,6 +409,9 @@ func (a *AuthService) RecordLoginResult(ip string, success bool) {
 	if !ok {
 		st = &ipFailState{}
 		a.failByIP[ip] = st
+	} else if !st.LockedUntil.IsZero() && !time.Now().Before(st.LockedUntil) {
+		st.Count = 0
+		st.LockedUntil = time.Time{}
 	}
 	st.Count++
 	if st.Count >= maxLoginFailures {
@@ -433,7 +436,7 @@ func (a *AuthService) IssueWSTicket() string {
 	return tok
 }
 
-// ConsumeWSTicket validates a WS ticket.
+// ConsumeWSTicket validates and consumes a one-time WS ticket.
 func (a *AuthService) ConsumeWSTicket(tok string) bool {
 	if tok == "" {
 		return false
@@ -441,8 +444,8 @@ func (a *AuthService) ConsumeWSTicket(tok string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	v, ok := a.wsTickets[tok]
+	delete(a.wsTickets, tok)
 	if !ok || time.Now().After(v.ExpiresAt) {
-		delete(a.wsTickets, tok)
 		return false
 	}
 	return true
@@ -613,23 +616,52 @@ func (a *AuthService) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		}
 		a.RecordLoginResult(ip, true)
 
+		redir, err := url.Parse(strings.TrimSpace(redirectURI))
+		scheme := ""
+		if err == nil {
+			scheme = strings.ToLower(redir.Scheme)
+		}
+		if err != nil || scheme == "" || scheme == "javascript" || scheme == "data" || scheme == "vbscript" {
+			SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_redirect_uri"}, nil)
+			return
+		}
+		if clientID != "" {
+			a.mu.RLock()
+			regClient, registered := a.clients[clientID]
+			a.mu.RUnlock()
+			if registered {
+				matchedURI := false
+				for _, allowedURI := range regClient.RedirectURIs {
+					if allowedURI == redirectURI {
+						matchedURI = true
+						break
+					}
+				}
+				if !matchedURI {
+					SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_redirect_uri"}, nil)
+					return
+				}
+			}
+		}
+
 		code := randomBase64URL(24)
+		now := time.Now()
 		a.mu.Lock()
+		for k, v := range a.codes {
+			if now.After(v.ExpiresAt) {
+				delete(a.codes, k)
+			}
+		}
 		a.codes[code] = oauthCode{
 			Code:                code,
 			ClientID:            clientID,
 			RedirectURI:         redirectURI,
 			CodeChallenge:       codeChallenge,
 			CodeChallengeMethod: codeChallengeMethod,
-			ExpiresAt:           time.Now().Add(5 * time.Minute),
+			ExpiresAt:           now.Add(5 * time.Minute),
 		}
 		a.mu.Unlock()
 
-		redir, err := url.Parse(redirectURI)
-		if err != nil {
-			SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_redirect_uri"}, nil)
-			return
-		}
 		rq := redir.Query()
 		rq.Set("code", code)
 		if state != "" {

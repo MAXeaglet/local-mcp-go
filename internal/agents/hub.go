@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/sessions"
@@ -211,9 +212,22 @@ func (h *Hub) ListOverview(engineFilter, projectFilter string, limit int) map[st
 
 // QuotaOverview returns engine availability & quota metrics for /__local_admin/quota and /admin.
 func (h *Hub) QuotaOverview() map[string]any {
+	h.mu.RLock()
+	totalTasks := len(h.tasks)
+	runningTasks := 0
+	for _, t := range h.tasks {
+		if t.Status == "running" || t.Status == "queued" {
+			runningTasks++
+		}
+	}
+	regAgents := len(h.registeredAgents)
+	h.mu.RUnlock()
 	return map[string]any{
-		"updatedAt": time.Now().UTC().Format(time.RFC3339),
-		"engines":   DetectEngines(h.sessionIndex.CountsByEngine()),
+		"updatedAt":        time.Now().UTC().Format(time.RFC3339),
+		"engines":          DetectEngines(h.sessionIndex.CountsByEngine()),
+		"totalTasks":       totalTasks,
+		"runningTasks":     runningTasks,
+		"registeredAgents": regAgents,
 	}
 }
 
@@ -353,19 +367,13 @@ func (h *Hub) Dispatch(opts DispatchOptions) (*DispatchedTask, error) {
 				return
 			}
 			h.mu.Lock()
-			task.Output += chunk
-			if len(task.Output) > maxTaskOutputBytes {
-				task.Output = task.Output[len(task.Output)-maxTaskOutputBytes:]
-			}
+			task.Output = core.TrimUTF8TailBytes(task.Output+chunk, maxTaskOutputBytes)
 			task.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 			h.mu.Unlock()
 		})
 		h.mu.Lock()
 		if out != "" && task.Output == "" {
-			if len(out) > maxTaskOutputBytes {
-				out = out[len(out)-maxTaskOutputBytes:]
-			}
-			task.Output = out
+			task.Output = core.TrimUTF8TailBytes(out, maxTaskOutputBytes)
 		}
 		task.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		if ctx.Err() == context.Canceled {
@@ -573,9 +581,18 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 	if hidden != nil {
 		_, err = hidden.Wait()
 		close(cancelStop)
-		wg.Wait()
+		wgDone := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(wgDone)
+		}()
+		select {
+		case <-wgDone:
+		case <-time.After(250 * time.Millisecond):
+		}
 		_ = stdout.Close()
 		_ = stderr.Close()
+		<-wgDone
 	} else {
 		wg.Wait()
 		err = cmd.Wait()
@@ -618,12 +635,15 @@ func (h *Hub) GetOrUpdateTask(taskID, action, resultText, message string, output
 
 	out := task.Output
 	if outputCursor > 0 && outputCursor < len(out) {
+		for outputCursor < len(out) && !utf8.RuneStart(out[outputCursor]) {
+			outputCursor++
+		}
 		out = out[outputCursor:]
 	} else if outputCursor >= len(out) {
 		out = ""
 	}
-	if maxChars > 0 && len(out) > maxChars {
-		out = out[:maxChars]
+	if maxChars > 0 {
+		out, _ = core.TruncateUTF8Bytes(out, maxChars)
 	}
 	return map[string]any{
 		"ok":           true,

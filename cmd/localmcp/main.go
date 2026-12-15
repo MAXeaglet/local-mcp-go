@@ -66,6 +66,7 @@ Options:
 func main() {
 	core.ConfigureMemoryProfile()
 	core.CleanupOldBinary()
+	origEnv := os.Environ()
 	args := os.Args[1:]
 	cmd := "start"
 	var flagArgs []string
@@ -77,15 +78,21 @@ func main() {
 			cmd = args[0]
 			flagArgs = args[1:]
 		case "mesh", "service":
-			if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
+			if len(args) > 1 && (args[1] == "install" || args[1] == "uninstall") {
 				cmd = args[0] + " " + args[1]
 				flagArgs = args[2:]
+			} else if len(args) > 1 && (args[1] == "-h" || args[1] == "--help") {
+				printHelp()
+				return
 			} else {
-				cmd = args[0]
-				flagArgs = args[1:]
+				fmt.Fprintf(os.Stderr, "Error: expected '%s install' or '%s uninstall'\n\n", args[0], args[0])
+				printHelp()
+				os.Exit(2)
 			}
 		default:
-			flagArgs = args
+			fmt.Fprintf(os.Stderr, "Error: unknown command %q\n\n", args[0])
+			printHelp()
+			os.Exit(2)
 		}
 	} else {
 		flagArgs = args
@@ -134,10 +141,18 @@ func main() {
 		return
 	}
 
-	workDir, _ := os.Getwd()
+	cwd, _ := os.Getwd()
+	workDir := cwd
+	var cliRoots []string
 	if *root != "" {
-		if abs, err := filepath.Abs(core.ExpandHome(*root)); err == nil {
-			workDir = abs
+		cliRoots = core.NormalizeRoots(cwd, strings.Split(*root, string(os.PathListSeparator)))
+		if len(cliRoots) == 1 {
+			cand := cliRoots[0]
+			_, hasEnv := os.Stat(filepath.Join(cand, ".env"))
+			_, hasArt := os.Stat(filepath.Join(cand, ".mcp-artifacts"))
+			if hasEnv == nil || hasArt == nil {
+				workDir = cand
+			}
 		}
 	}
 
@@ -279,44 +294,73 @@ func main() {
 		*openAdmin = true
 	}
 
+	overrides := make(map[string]string)
 	prof := *profile
 	if prof == "" {
 		prof = *instance
 	}
 	if prof != "" {
-		_ = os.Setenv("LOCALMCP_INSTANCE_ID", prof)
+		overrides["LOCALMCP_INSTANCE_ID"] = prof
 	}
 	if *port > 0 {
-		_ = os.Setenv("PORT", fmt.Sprintf("%d", *port))
+		overrides["PORT"] = fmt.Sprintf("%d", *port)
 	}
-	if *root != "" {
-		_ = os.Setenv("LOCAL_CONTROL_ROOTS", workDir)
+	if len(cliRoots) > 0 {
+		overrides["LOCAL_CONTROL_ROOTS"] = strings.Join(cliRoots, string(os.PathListSeparator))
 	}
 	if sk := strings.TrimSpace(*secretKeyFlag); sk != "" {
-		_ = os.Setenv("SECRET_KEY", sk)
+		overrides["SECRET_KEY"] = sk
 	}
 	if *localOnly || *tunnelMode == "local" {
-		_ = os.Setenv("CONNECTION_MODE", "local")
-		_ = os.Setenv("TUNNEL_MODE", "local")
+		overrides["CONNECTION_MODE"] = "local"
+		overrides["TUNNEL_MODE"] = "local"
 	} else if *tunnelMode != "" {
-		_ = os.Setenv("CONNECTION_MODE", "tunnel")
-		_ = os.Setenv("TUNNEL_MODE", *tunnelMode)
+		overrides["CONNECTION_MODE"] = "tunnel"
+		overrides["TUNNEL_MODE"] = *tunnelMode
+	}
+	if *cfToken != "" {
+		overrides["CF_TUNNEL_TOKEN"] = strings.TrimSpace(*cfToken)
+	}
+	if *cfHost != "" {
+		overrides["CF_TUNNEL_HOSTNAME"] = strings.TrimSpace(*cfHost)
+	}
+	if *frpServer != "" {
+		overrides["FRP_SERVER_ADDR"] = strings.TrimSpace(*frpServer)
+	}
+	if *frpPort != 7000 && *frpPort > 0 {
+		overrides["FRP_SERVER_PORT"] = fmt.Sprintf("%d", *frpPort)
+	}
+	if *frpToken != "" {
+		overrides["FRP_AUTH_TOKEN"] = strings.TrimSpace(*frpToken)
+	}
+	if *frpDomain != "" {
+		overrides["FRP_CUSTOM_DOMAIN"] = strings.TrimSpace(*frpDomain)
+	}
+	if *tsAuthKey != "" {
+		overrides["TS_AUTHKEY"] = strings.TrimSpace(*tsAuthKey)
+	}
+	if *tsHost != "" {
+		overrides["TS_HOSTNAME"] = strings.TrimSpace(*tsHost)
 	}
 	if *readOnly {
-		_ = os.Setenv("ALLOW_WRITES", "0")
-		_ = os.Setenv("ALLOW_SHELL", "0")
-		_ = os.Setenv("ALLOW_GUI", "0")
+		overrides["ALLOW_WRITES"] = "0"
+		overrides["ALLOW_SHELL"] = "0"
+		overrides["ALLOW_UNSAFE_SHELL"] = "0"
+		overrides["ALLOW_OPEN"] = "0"
+		overrides["ALLOW_APPLESCRIPT"] = "0"
+		overrides["ALLOW_GUI"] = "0"
+		overrides["ALLOW_AGENTS"] = "0"
 	} else if *fullControl {
-		_ = os.Setenv("ALLOW_WRITES", "1")
-		_ = os.Setenv("ALLOW_SHELL", "1")
-		_ = os.Setenv("ALLOW_UNSAFE_SHELL", "1")
-		_ = os.Setenv("ALLOW_SCREENSHOT", "1")
-		_ = os.Setenv("ALLOW_OPEN", "1")
-		_ = os.Setenv("ALLOW_GUI", "1")
-		_ = os.Setenv("ALLOW_AGENTS", "1")
+		overrides["ALLOW_WRITES"] = "1"
+		overrides["ALLOW_SHELL"] = "1"
+		overrides["ALLOW_UNSAFE_SHELL"] = "1"
+		overrides["ALLOW_SCREENSHOT"] = "1"
+		overrides["ALLOW_OPEN"] = "1"
+		overrides["ALLOW_GUI"] = "1"
+		overrides["ALLOW_AGENTS"] = "1"
 	}
 
-	cfg := core.NewRuntimeConfig(workDir)
+	cfg := core.NewRuntimeConfigWithOverrides(workDir, overrides)
 
 	// Local stdio MCP server mode (stdin/stdout JSON-RPC 2.0, zero HTTP ports, zero stdout logs)
 	if cmd == "stdio" {
@@ -332,7 +376,7 @@ func main() {
 	}
 
 	// Ensure initial .env exists (or save CLI-provided overrides) so config persists across restarts
-	if _, err := os.Stat(cfg.State().EnvFilePath); os.IsNotExist(err) || *secretKeyFlag != "" || *root != "" || *port > 0 {
+	if _, err := os.Stat(cfg.State().EnvFilePath); os.IsNotExist(err) || len(overrides) > 0 {
 		_ = cfg.PersistToEnv()
 	}
 	srv := server.New(cfg)
@@ -449,20 +493,23 @@ func main() {
 		exe, err := os.Executable()
 		if err == nil && exe != "" {
 			exe = strings.TrimSuffix(exe, ".old")
-			childArgs := make([]string, 0, len(os.Args))
-			hasNoOpen := false
-			for _, a := range os.Args[1:] {
-				if a == "--no-open" || a == "-no-open" {
-					hasNoOpen = true
-				}
-				childArgs = append(childArgs, a)
+			// Re-launch using saved .env state so /admin updates (port, secret key, roots, permissions) take effect.
+			childArgs := []string{cmd, "--no-open"}
+			if *enableTray && cmd != "tray" {
+				childArgs = append(childArgs, "--tray")
 			}
-			if !hasNoOpen {
-				childArgs = append(childArgs, "--no-open")
+			if *foregroundFlag {
+				childArgs = append(childArgs, "--foreground")
+			}
+			if prof != "" {
+				childArgs = append(childArgs, "--profile", prof)
+			}
+			if *langFlag != "" {
+				childArgs = append(childArgs, "--lang", *langFlag)
 			}
 			c := core.HideWindow(exec.Command(exe, childArgs...))
 			c.Dir = workDir
-			c.Env = os.Environ()
+			c.Env = origEnv
 			if err := c.Start(); err != nil {
 				fmt.Fprintln(os.Stderr, "[local-mcp-go] Restart failed:", err)
 				os.Exit(1)

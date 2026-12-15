@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -63,6 +64,7 @@ func NewManager(cfg *core.RuntimeConfig, onToolsChanged func()) *Manager {
 	}
 	if list, err := LoadConfigFile(path); err == nil {
 		for _, sc := range list {
+			sc.Prefix = m.ensureUniquePrefixLocked(sc.Prefix, sc.Name)
 			status := "disabled"
 			if sc.Enabled {
 				status = "connecting"
@@ -139,6 +141,7 @@ func (m *Manager) ReloadFromDisk() error {
 		}
 	}
 	for name, sc := range nextByName {
+		sc.Prefix = m.ensureUniquePrefixLocked(sc.Prefix, name)
 		cur, exists := m.servers[name]
 		if !exists {
 			st := "disabled"
@@ -149,6 +152,13 @@ func (m *Manager) ReloadFromDisk() error {
 			m.servers[name] = &managedServer{cfg: sc, status: st}
 			continue
 		}
+		connChanged := cur.cfg.Transport != sc.Transport ||
+			cur.cfg.Command != sc.Command ||
+			cur.cfg.Cwd != sc.Cwd ||
+			cur.cfg.URL != sc.URL ||
+			!reflect.DeepEqual(cur.cfg.Args, sc.Args) ||
+			!reflect.DeepEqual(cur.cfg.Env, sc.Env) ||
+			!reflect.DeepEqual(cur.cfg.Headers, sc.Headers)
 		cur.cfg = sc
 		if !sc.Enabled {
 			if cur.client != nil {
@@ -158,7 +168,12 @@ func (m *Manager) ReloadFromDisk() error {
 			cur.status = "disabled"
 			cur.tools = nil
 			cur.lastError = ""
-		} else if cur.client == nil || cur.client.IsClosed() {
+		} else if connChanged || cur.client == nil || cur.client.IsClosed() {
+			if cur.client != nil {
+				toClose = append(toClose, cur.client)
+				cur.client = nil
+				cur.tools = nil
+			}
 			cur.status = "connecting"
 			toConnect = append(toConnect, name)
 		}

@@ -3,22 +3,34 @@
 package tools
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
 var (
-	user32           = syscall.NewLazyDLL("user32.dll")
-	procGetCursorPos = user32.NewProc("GetCursorPos")
-	procSetCursorPos = user32.NewProc("SetCursorPos")
-	procMouseEvent   = user32.NewProc("mouse_event")
-	procKeybdEvent   = user32.NewProc("keybd_event")
+	user32               = syscall.NewLazyDLL("user32.dll")
+	winKernel32          = syscall.NewLazyDLL("kernel32.dll")
+	procGetCursorPos     = user32.NewProc("GetCursorPos")
+	procSetCursorPos     = user32.NewProc("SetCursorPos")
+	procMouseEvent       = user32.NewProc("mouse_event")
+	procKeybdEvent       = user32.NewProc("keybd_event")
+	procOpenClipboard    = user32.NewProc("OpenClipboard")
+	procCloseClipboard   = user32.NewProc("CloseClipboard")
+	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
+	procGetClipboardData = user32.NewProc("GetClipboardData")
+	procSetClipboardData = user32.NewProc("SetClipboardData")
+	procGlobalAlloc      = winKernel32.NewProc("GlobalAlloc")
+	procGlobalFree       = winKernel32.NewProc("GlobalFree")
+	procGlobalLock       = winKernel32.NewProc("GlobalLock")
+	procGlobalUnlock     = winKernel32.NewProc("GlobalUnlock")
+	procGlobalSize       = winKernel32.NewProc("GlobalSize")
+	procRtlMoveMemory    = winKernel32.NewProc("RtlMoveMemory")
 )
 
 const (
@@ -29,7 +41,80 @@ const (
 	mouseEventMiddleDown = 0x0020
 	mouseEventMiddleUp   = 0x0040
 	keyEventKeyUp        = 0x0002
+	cfUnicodeText        = 13
+	gmemMoveable         = 0x0002
 )
+
+func openWinClipboard() error {
+	var lastErr error
+	for i := 0; i < 5; i++ {
+		ret, _, err := procOpenClipboard.Call(0)
+		if ret != 0 {
+			return nil
+		}
+		lastErr = err
+		time.Sleep(10 * time.Millisecond)
+	}
+	return fmt.Errorf("OpenClipboard failed: %v", lastErr)
+}
+
+func getWinClipboardText() (string, bool) {
+	if openWinClipboard() != nil {
+		return "", false
+	}
+	defer procCloseClipboard.Call()
+	h, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if h == 0 {
+		return "", false
+	}
+	ptr, _, _ := procGlobalLock.Call(h)
+	if ptr == 0 {
+		return "", false
+	}
+	defer procGlobalUnlock.Call(h)
+	sz, _, _ := procGlobalSize.Call(h)
+	maxUnits := int(sz / 2)
+	if maxUnits <= 0 {
+		return "", true
+	}
+	u16 := make([]uint16, maxUnits)
+	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&u16[0])), ptr, uintptr(maxUnits*2))
+	for i, c := range u16 {
+		if c == 0 {
+			u16 = u16[:i]
+			break
+		}
+	}
+	return string(utf16.Decode(u16)), true
+}
+
+func setWinClipboardText(text string) error {
+	u16 := append(utf16.Encode([]rune(text)), 0)
+	hMem, _, err := procGlobalAlloc.Call(gmemMoveable, uintptr(len(u16)*2))
+	if hMem == 0 {
+		return fmt.Errorf("GlobalAlloc failed: %v", err)
+	}
+	ptr, _, err := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("GlobalLock failed: %v", err)
+	}
+	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)*2))
+	procGlobalUnlock.Call(hMem)
+
+	if oerr := openWinClipboard(); oerr != nil {
+		procGlobalFree.Call(hMem)
+		return oerr
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+	ret, _, err := procSetClipboardData.Call(cfUnicodeText, hMem)
+	if ret == 0 {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("SetClipboardData failed: %v", err)
+	}
+	return nil
+}
 
 type winPoint struct {
 	X int32
@@ -220,22 +305,30 @@ func buildWindowsGuiTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 					return core.ErrorResult(err)
 				}
 				text := strArg(args, "text")
-				// Put UTF-8 text on clipboard via PowerShell and send Ctrl+V
-				escaped := strings.ReplaceAll(text, "'", "''")
-				choice := core.ResolveShell("pwsh", "powershell")
-				exe, argv := core.BuildShellCommand(choice, fmt.Sprintf("Set-Clipboard -Value '%s'", escaped))
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_, stderr, code, _ := runExec(ctx, exe, argv, cfg.State().Cwd)
-				if code != 0 {
-					return core.ErrorResult(fmt.Errorf("Set-Clipboard failed: %s", stderr))
+				restore := boolArg(args, "restoreClipboard", false)
+				var prevText string
+				var hadPrevText bool
+				if restore {
+					prevText, hadPrevText = getWinClipboardText()
+				}
+				if err := setWinClipboardText(text); err != nil {
+					return core.ErrorResult(err)
 				}
 				_, _, _ = procKeybdEvent.Call(0x11, 0, 0, 0)
 				_, _, _ = procKeybdEvent.Call('V', 0, 0, 0)
 				time.Sleep(30 * time.Millisecond)
 				_, _, _ = procKeybdEvent.Call('V', 0, keyEventKeyUp, 0)
 				_, _, _ = procKeybdEvent.Call(0x11, 0, keyEventKeyUp, 0)
-				return core.JSONResult(map[string]any{"ok": true, "chars": len([]rune(text))})
+				if restore {
+					time.Sleep(80 * time.Millisecond)
+					if hadPrevText {
+						_ = setWinClipboardText(prevText)
+					} else if openWinClipboard() == nil {
+						procEmptyClipboard.Call()
+						procCloseClipboard.Call()
+					}
+				}
+				return core.JSONResult(map[string]any{"ok": true, "chars": len([]rune(text)), "restoredClipboard": restore})
 			},
 		},
 	}

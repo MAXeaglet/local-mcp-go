@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +34,7 @@ var (
 	hiddenDesktopOnce    sync.Once
 	hiddenDesktopHandle  uintptr
 	hiddenDesktopNamePtr *uint16
+	hiddenSpawnMu        sync.Mutex
 )
 
 func ensureHiddenDesktop() *uint16 {
@@ -121,7 +123,11 @@ func StartHiddenProcess(exe string, argv []string, cwd string, env []string, wit
 		return nil, false, nil
 	}
 
-	resolvedExe, err := exec.LookPath(exe)
+	lookupTarget := exe
+	if cwd != "" && !filepath.IsAbs(exe) && strings.ContainsAny(exe, `/\`) {
+		lookupTarget = filepath.Join(cwd, exe)
+	}
+	resolvedExe, err := exec.LookPath(lookupTarget)
 	if err != nil {
 		return nil, true, err
 	}
@@ -175,6 +181,12 @@ func StartHiddenProcess(exe string, argv []string, cwd string, env []string, wit
 		return nil, true, err
 	}
 
+	envBlock := buildEnvBlock(env)
+	flags := uint32(createNoWindow | createUnicodeEnv)
+
+	// Serialize inheritable pipe marking + CreateProcess so concurrent spawns
+	// cannot inherit each other's stdout/stderr write handles and block pipe EOF.
+	hiddenSpawnMu.Lock()
 	_ = syscall.SetHandleInformation(syscall.Handle(stdinChild.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT)
 	_ = syscall.SetHandleInformation(syscall.Handle(outW.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT)
 	_ = syscall.SetHandleInformation(syscall.Handle(errW.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT)
@@ -189,9 +201,6 @@ func StartHiddenProcess(exe string, argv []string, cwd string, env []string, wit
 		StdErr:     syscall.Handle(errW.Fd()),
 	}
 	var pi syscall.ProcessInformation
-
-	envBlock := buildEnvBlock(env)
-	flags := uint32(createNoWindow | createUnicodeEnv)
 
 	err = syscall.CreateProcess(
 		appPtr,
@@ -210,6 +219,7 @@ func StartHiddenProcess(exe string, argv []string, cwd string, env []string, wit
 	_ = stdinChild.Close()
 	_ = outW.Close()
 	_ = errW.Close()
+	hiddenSpawnMu.Unlock()
 
 	if err != nil {
 		if stdinParent != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,19 +109,19 @@ func InstallAutostart(workDir string) (string, error) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>net.localmcp.go</string>
-<key>ProgramArguments</key><array><string>%s</string><string>start</string></array>
+<key>ProgramArguments</key><array><string>%s</string><string>start</string><string>--no-open</string></array>
 <key>WorkingDirectory</key><string>%s</string>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
 </dict></plist>
-`, exe, workDir)
+`, html.EscapeString(exe), html.EscapeString(workDir))
 		if err := os.WriteFile(p, []byte(plist), 0o644); err != nil {
 			return "", err
 		}
 		_ = exec.Command("launchctl", "load", p).Run()
 		return "已安装 macOS LaunchAgent：" + p, nil
 	default:
-		unit := fmt.Sprintf("[Unit]\nDescription=LocalMCP Go Server\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s start\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n", workDir, exe)
+		unit := fmt.Sprintf("[Unit]\nDescription=LocalMCP Go Server\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory=%q\nExecStart=%q start --no-open\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n", workDir, exe)
 		if err := os.WriteFile(p, []byte(unit), 0o644); err != nil {
 			return "", err
 		}
@@ -137,6 +138,8 @@ func UninstallAutostart() (string, error) {
 		return "", err
 	}
 	switch runtime.GOOS {
+	case "windows":
+		_ = HideWindow(exec.Command("schtasks", "/Delete", "/TN", "LocalMCP-Go", "/F")).Run()
 	case "darwin":
 		_ = exec.Command("launchctl", "unload", p).Run()
 	case "linux":

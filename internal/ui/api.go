@@ -425,9 +425,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			if body.ServerName != nil {
 				name := strings.TrimSpace(*body.ServerName)
 				if name != "" {
-					if len(name) > 80 {
-						name = name[:80]
-					}
+					name, _ = core.TruncateUTF8Bytes(name, 80)
 					st.ServerName = name
 				}
 			}
@@ -664,12 +662,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 					core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
 					return
 				}
-				content := string(raw)
-				truncated := false
-				if len(content) > 131072 {
-					content = content[:131072]
-					truncated = true
-				}
+				content, truncated := core.TruncateUTF8Bytes(string(raw), 131072)
 				core.SendJSON(w, http.StatusOK, map[string]any{
 					"ok":        true,
 					"skill":     sk,
@@ -748,6 +741,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		items := make([]fileItem, 0, len(dirEntries))
 		for _, e := range dirEntries {
+			if core.IsPrivateRuntimeSegment(e.Name()) {
+				continue
+			}
 			full := filepath.Join(resolved, e.Name())
 			info, err := e.Info()
 			isDir := e.IsDir()

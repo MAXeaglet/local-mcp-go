@@ -725,3 +725,165 @@ func TestDeleteMCPSessionCleansUp(t *testing.T) {
 		t.Fatalf("expected session %q to be deleted after DELETE /mcp", sid)
 	}
 }
+
+func TestFilesystemEdgeFixesAndPortProxyRawPath(t *testing.T) {
+	srv, tmp, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	callMCP := func(tool string, args map[string]any) (map[string]any, bool) {
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      99,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": tool, "arguments": args},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/mcp?secret-key="+secret, bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		resObj, _ := resp["result"].(map[string]any)
+		isErr, _ := resObj["isError"].(bool)
+		return resObj, isErr
+	}
+
+	// 1. Empty path and protected root delete must be rejected
+	if _, isErr := callMCP("read_file", map[string]any{"path": "   "}); !isErr {
+		t.Fatalf("expected read_file with empty path to fail")
+	}
+	if _, isErr := callMCP("transfer_file", map[string]any{"action": "delete", "path": "", "recursive": true}); !isErr {
+		t.Fatalf("expected transfer_file delete with empty path to fail")
+	}
+	if _, isErr := callMCP("transfer_file", map[string]any{"action": "delete", "path": tmp, "recursive": true}); !isErr {
+		t.Fatalf("expected transfer_file delete on AllowedRoot to be refused")
+	}
+	if st, err := os.Stat(tmp); err != nil || !st.IsDir() {
+		t.Fatalf("AllowedRoot was unexpectedly removed: %v", err)
+	}
+
+	// 2. Private runtime files (.env, .mcp-artifacts) must stay hidden even with includeHidden=true
+	_ = os.WriteFile(filepath.Join(tmp, ".env"), []byte("SECRET_KEY="+secret+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(tmp, ".gitignore"), []byte("*.tmp\n"), 0o644)
+	listRes, isErr := callMCP("list_directory", map[string]any{"path": tmp, "includeHidden": true})
+	if isErr {
+		t.Fatalf("list_directory failed: %v", listRes)
+	}
+	listText := listRes["content"].([]any)[0].(map[string]any)["text"].(string)
+	if strings.Contains(listText, `".env"`) || strings.Contains(listText, `".mcp-artifacts"`) {
+		t.Fatalf("expected .env and .mcp-artifacts to be filtered from list_directory, got: %s", listText)
+	}
+	if !strings.Contains(listText, `".gitignore"`) {
+		t.Fatalf("expected non-private hidden file .gitignore when includeHidden=true, got: %s", listText)
+	}
+
+	// 3. edit_file line mode preserves trailing newline and rejects out-of-range startLine
+	linesFile := filepath.Join(tmp, "lines.txt")
+	if err := os.WriteFile(linesFile, []byte("a\nb\nc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, isErr := callMCP("edit_file", map[string]any{"path": linesFile, "startLine": 5, "endLine": 5, "content": "bad"}); !isErr {
+		t.Fatalf("expected startLine=5 on 3-line file to fail")
+	}
+	if res, isErr := callMCP("edit_file", map[string]any{"path": linesFile, "startLine": 3, "endLine": 3, "content": "c_updated"}); isErr {
+		t.Fatalf("edit_file line 3 failed: %v", res)
+	}
+	gotLines, _ := os.ReadFile(linesFile)
+	if string(gotLines) != "a\nb\nc_updated\n" {
+		t.Fatalf("expected trailing newline preserved, got %q", string(gotLines))
+	}
+
+	// 4. apply_patch unified diff: tab timestamps, /dev/null add+delete, pure deletion, stripped empty context line, and atomic rollback
+	patchTarget := filepath.Join(tmp, "target.txt")
+	toDelete := filepath.Join(tmp, "obsolete.txt")
+	if err := os.WriteFile(patchTarget, []byte("foobar\n\nb\nkeep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(toDelete, []byte("bye\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failing second file hunk must roll back (not touch first file on disk)
+	badMultiPatch := strings.Join([]string{
+		"--- a/target.txt\t2026-12-15 10:00:00 +0800",
+		"+++ b/target.txt\t2026-12-15 10:01:00 +0800",
+		"@@ -1,4 +1,3 @@",
+		" foobar",
+		"",
+		"-b",
+		" keep",
+		"--- a/target.txt",
+		"+++ b/target.txt",
+		"@@ -1,1 +1,1 @@",
+		"-nonexistent_line",
+		"+boom",
+	}, "\n")
+	if _, isErr := callMCP("apply_patch", map[string]any{"cwd": tmp, "patch": badMultiPatch}); !isErr {
+		t.Fatalf("expected bad multi-file patch to fail")
+	}
+	afterFailed, _ := os.ReadFile(patchTarget)
+	if string(afterFailed) != "foobar\n\nb\nkeep\n" {
+		t.Fatalf("expected atomic rollback on failed patch, but file changed to %q", string(afterFailed))
+	}
+
+	// Valid unified diff with pure-deletion hunk (-b must NOT match inside "foobar" or leave blank line), /dev/null add & delete
+	goodDiff := strings.Join([]string{
+		"--- a/target.txt\t2026-12-15 10:00:00 +0800",
+		"+++ b/target.txt\t2026-12-15 10:01:00 +0800",
+		"@@ -3,1 +3,0 @@",
+		"-b",
+		"--- /dev/null\t2026-12-15 10:00:00 +0800",
+		"+++ b/created.txt\t2026-12-15 10:01:00 +0800",
+		"@@ -0,0 +1,2 @@",
+		"+hello",
+		"+patch",
+		"--- a/obsolete.txt\t2026-12-15 10:00:00 +0800",
+		"+++ /dev/null\t2026-12-15 10:01:00 +0800",
+		"@@ -1,1 +0,0 @@",
+		"-bye",
+	}, "\n") + "\n"
+	if res, isErr := callMCP("apply_patch", map[string]any{"cwd": tmp, "patch": goodDiff}); isErr {
+		t.Fatalf("good unified diff failed: %v", res)
+	}
+	gotTarget, _ := os.ReadFile(patchTarget)
+	if string(gotTarget) != "foobar\n\nkeep\n" {
+		t.Fatalf("unexpected patched target.txt: %q", string(gotTarget))
+	}
+	gotCreated, err := os.ReadFile(filepath.Join(tmp, "created.txt"))
+	if err != nil || string(gotCreated) != "hello\npatch\n" {
+		t.Fatalf("unexpected created.txt: %q (err=%v)", string(gotCreated), err)
+	}
+	if _, err := os.Stat(toDelete); !os.IsNotExist(err) {
+		t.Fatalf("expected obsolete.txt to be deleted, stat err=%v", err)
+	}
+
+	// 5. PortProxy preserves percent-encoded %2F in RawPath and bypasses outer gzip wrapper
+	var gotRequestURI string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRequestURI = r.URL.RequestURI()
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(strings.Repeat("proxy-payload-", 40)))
+	}))
+	defer backend.Close()
+	bu, _ := url.Parse(backend.URL)
+	var backendPort int
+	_, _ = fmt.Sscanf(bu.Port(), "%d", &backendPort)
+	exp, err := srv.Proxy.Open("local", backendPort, "test-proxy", 5)
+	if err != nil {
+		t.Fatalf("Proxy.Open: %v", err)
+	}
+	proxyReq := httptest.NewRequest(http.MethodGet, "/p/"+exp.Token+"/items/a%2Fb?x=1", nil)
+	proxyReq.Header.Set("Accept-Encoding", "gzip")
+	proxyRec := httptest.NewRecorder()
+	h.ServeHTTP(proxyRec, proxyReq)
+	if proxyRec.Code != http.StatusOK {
+		t.Fatalf("proxy request failed: %d", proxyRec.Code)
+	}
+	if gotRequestURI != "/items/a%2Fb?x=1" {
+		t.Fatalf("expected backend RequestURI /items/a%%2Fb?x=1, got %q", gotRequestURI)
+	}
+	if proxyRec.Header().Get("Content-Encoding") == "gzip" {
+		t.Fatalf("expected /p/ proxy route to bypass outer gzip wrapper")
+	}
+}
+

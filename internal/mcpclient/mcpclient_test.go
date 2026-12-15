@@ -394,3 +394,106 @@ func TestUpsertServerPreservesDisabledTools(t *testing.T) {
 		t.Fatalf("expected DisabledTools to be preserved on edit, got %v", snap.Config.DisabledTools)
 	}
 }
+
+func TestStreamableHTTPSessionRecoveryAndReloadFromDisk(t *testing.T) {
+	var activeSession atomic.Int32
+	activeSession.Store(1)
+
+	makeUpstream := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad json", http.StatusBadRequest)
+				return
+			}
+			curSID := fmt.Sprintf("sid-%s-%d", tag, activeSession.Load())
+			if req.Method != "initialize" {
+				if r.Header.Get("Mcp-Session-Id") != curSID {
+					http.Error(w, "session expired", http.StatusNotFound)
+					return
+				}
+			}
+			if len(req.ID) == 0 {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Mcp-Session-Id", curSID)
+			var res any
+			switch req.Method {
+			case "initialize":
+				res = map[string]any{
+					"protocolVersion": "2025-03-26",
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": tag, "version": "1.0"},
+				}
+			case "tools/list":
+				res = map[string]any{
+					"tools": []map[string]any{{"name": "ping", "description": "ping"}},
+				}
+			case "tools/call":
+				res = map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "pong-" + tag}},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		}))
+	}
+
+	up1 := makeUpstream("v1")
+	defer up1.Close()
+	up2 := makeUpstream("v2")
+	defer up2.Close()
+
+	tmp := t.TempDir()
+	cfg := core.NewRuntimeConfig(tmp)
+
+	// Pre-populate mcp_servers.json with two colliding prefixes ("my.srv" and "my_srv")
+	storePath := filepath.Join(cfg.State().ArtifactDir, mcpclient.ConfigFileName)
+	_ = os.MkdirAll(filepath.Dir(storePath), 0o700)
+	initialDisk := fmt.Sprintf(`{"servers":[
+		{"name":"my.srv","transport":"http","url":%q,"enabled":true},
+		{"name":"my_srv","transport":"http","url":%q,"enabled":false}
+	]}`, up1.URL, up2.URL)
+	if err := os.WriteFile(storePath, []byte(initialDisk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := mcpclient.NewManager(cfg, nil)
+	defer mgr.Close()
+	if err := mgr.ReloadFromDisk(); err != nil {
+		t.Fatalf("initial ReloadFromDisk: %v", err)
+	}
+
+	s1 := mgr.SnapshotOne("my.srv")
+	s2 := mgr.SnapshotOne("my_srv")
+	if s1.Config.Prefix == "" || s2.Config.Prefix == "" || s1.Config.Prefix == s2.Config.Prefix {
+		t.Fatalf("expected colliding prefixes on disk load to be disambiguated, got %q vs %q", s1.Config.Prefix, s2.Config.Prefix)
+	}
+
+	// Simulate upstream restart invalidating Mcp-Session-Id (404) -> CallTool must auto re-initialize
+	activeSession.Store(2)
+	res, handled := mgr.CallTool(s1.Config.Prefix+"__ping", nil)
+	if !handled || res.IsError || len(res.Content) == 0 || res.Content[0].Text != "pong-v1" {
+		t.Fatalf("expected automatic 404 session recovery, got handled=%v res=%+v", handled, res)
+	}
+
+	// Update URL on disk from up1 -> up2 and verify ReloadFromDisk reconnects to up2
+	updatedDisk := fmt.Sprintf(`{"servers":[
+		{"name":"my.srv","transport":"http","url":%q,"enabled":true}
+	]}`, up2.URL)
+	if err := os.WriteFile(storePath, []byte(updatedDisk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ReloadFromDisk(); err != nil {
+		t.Fatalf("ReloadFromDisk failed: %v", err)
+	}
+	res, handled = mgr.CallTool("my_srv__ping", nil)
+	if !handled || res.IsError || len(res.Content) == 0 || res.Content[0].Text != "pong-v2" {
+		t.Fatalf("expected ReloadFromDisk to reconnect to updated URL (pong-v2), got handled=%v res=%+v", handled, res)
+	}
+}
+

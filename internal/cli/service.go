@@ -76,76 +76,14 @@ func StopRunningInstance(workDir string) error {
 	return nil
 }
 
-// InstallService registers LocalMCP to start at user login (Windows Task Scheduler / macOS launchd / Linux systemd).
+// InstallService registers LocalMCP to start at user login using the same autostart mechanism as /admin.
 func InstallService(workDir string) (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	switch runtime.GOOS {
-	case "windows":
-		taskName := "LocalMCP-Go"
-		cmd := core.HideWindow(exec.Command("schtasks", "/Create", "/TN", taskName, "/TR", fmt.Sprintf(`"%s" start --tray --root "%s"`, exe, workDir), "/SC", "ONLOGON", "/F"))
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("schtasks failed: %v (%s)", err, string(out))
-		}
-		return "Installed Windows Scheduled Task: " + taskName, nil
-
-	case "darwin":
-		home, _ := os.UserHomeDir()
-		plistPath := filepath.Join(home, "Library", "LaunchAgents", "net.localmcp.go.plist")
-		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>net.localmcp.go</string>
-<key>ProgramArguments</key><array><string>%s</string><string>start</string><string>--root</string><string>%s</string></array>
-<key>RunAtLoad</key><true/>
-<key>KeepAlive</key><true/>
-</dict></plist>`, exe, workDir)
-		_ = os.MkdirAll(filepath.Dir(plistPath), 0o755)
-		if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
-			return "", err
-		}
-		_ = exec.Command("launchctl", "load", plistPath).Run()
-		return "Installed macOS LaunchAgent: " + plistPath, nil
-
-	default:
-		home, _ := os.UserHomeDir()
-		unitPath := filepath.Join(home, ".config", "systemd", "user", "localmcp-go.service")
-		unit := fmt.Sprintf("[Unit]\nDescription=LocalMCP Go Server\nAfter=network.target\n\n[Service]\nExecStart=%q start --root %q\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n", exe, workDir)
-		_ = os.MkdirAll(filepath.Dir(unitPath), 0o755)
-		if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
-			return "", err
-		}
-		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-		_ = exec.Command("systemctl", "--user", "enable", "--now", "localmcp-go.service").Run()
-		return "Installed systemd user service: " + unitPath, nil
-	}
+	return core.InstallAutostart(workDir)
 }
 
 // UninstallService removes the OS autostart registration.
 func UninstallService() (string, error) {
-	switch runtime.GOOS {
-	case "windows":
-		out, err := core.HideWindow(exec.Command("schtasks", "/Delete", "/TN", "LocalMCP-Go", "/F")).CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("schtasks delete failed: %v (%s)", err, string(out))
-		}
-		return "Removed Windows Scheduled Task: LocalMCP-Go", nil
-	case "darwin":
-		home, _ := os.UserHomeDir()
-		plistPath := filepath.Join(home, "Library", "LaunchAgents", "net.localmcp.go.plist")
-		_ = exec.Command("launchctl", "unload", plistPath).Run()
-		_ = os.Remove(plistPath)
-		return "Removed macOS LaunchAgent", nil
-	default:
-		home, _ := os.UserHomeDir()
-		unitPath := filepath.Join(home, ".config", "systemd", "user", "localmcp-go.service")
-		_ = exec.Command("systemctl", "--user", "disable", "--now", "localmcp-go.service").Run()
-		_ = os.Remove(unitPath)
-		return "Removed systemd user service", nil
-	}
+	return core.UninstallAutostart()
 }
 
 // FormatUptime formats elapsed duration since ISO timestamp.

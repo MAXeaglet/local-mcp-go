@@ -370,7 +370,7 @@ func readStreamLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 			for err == bufio.ErrBufferFull {
 				_, err = br.ReadSlice('\n')
 			}
-			return nil, nil
+			return nil, err
 		}
 		buf = append(buf, frag...)
 	}
@@ -530,7 +530,7 @@ func (c *Client) callRPC(ctx context.Context, method string, params any) (json.R
 	}
 
 	if c.cfg.Transport == "http" {
-		return c.callStreamableHTTP(ctx, id, payload)
+		return c.callStreamableHTTP(ctx, id, method, payload, true)
 	}
 
 	ch := make(chan rpcReply, 1)
@@ -602,7 +602,7 @@ func (c *Client) notify(ctx context.Context, method string, params any) error {
 	}
 }
 
-func (c *Client) callStreamableHTTP(ctx context.Context, expectedID int64, payload []byte) (json.RawMessage, error) {
+func (c *Client) callStreamableHTTP(ctx context.Context, expectedID int64, method string, payload []byte, allowSessionRetry bool) (json.RawMessage, error) {
 	resp, err := c.postHTTP(ctx, c.cfg.URL, payload)
 	if err != nil {
 		return nil, err
@@ -618,11 +618,28 @@ func (c *Client) callStreamableHTTP(ctx context.Context, expectedID int64, paylo
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(body))
-		if len(msg) > 300 {
-			msg = msg[:300]
+	if resp.StatusCode == http.StatusNotFound && allowSessionRetry && method != "initialize" {
+		c.mu.Lock()
+		hadSession := c.sessionID != ""
+		c.sessionID = ""
+		c.mu.Unlock()
+		if hadSession {
+			initParams := map[string]any{
+				"protocolVersion": core.DefaultProtocolVersion,
+				"capabilities":    map[string]any{},
+				"clientInfo": map[string]any{
+					"name":    "local-mcp-go",
+					"version": core.Version,
+				},
+			}
+			if _, initErr := c.callRPC(ctx, "initialize", initParams); initErr == nil {
+				_ = c.notify(ctx, "notifications/initialized", map[string]any{})
+				return c.callStreamableHTTP(ctx, expectedID, method, payload, false)
+			}
 		}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := core.TruncateUTF8Bytes(strings.TrimSpace(string(body)), 300)
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
 	}
 

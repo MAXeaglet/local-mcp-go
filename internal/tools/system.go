@@ -21,12 +21,9 @@ func truncateOutput(s string, maxChars int) map[string]any {
 		maxChars = 20000
 	}
 	origLen := len(s)
-	truncated := origLen > maxChars
-	if truncated {
-		s = s[:maxChars]
-	}
+	text, truncated := core.TruncateUTF8Bytes(s, maxChars)
 	return map[string]any{
-		"text":           s,
+		"text":           text,
 		"truncated":      truncated,
 		"originalLength": origLen,
 	}
@@ -538,12 +535,7 @@ func buildSystemTools(
 							if err != nil {
 								return core.ErrorResult(err)
 							}
-							content := string(raw)
-							truncated := false
-							if len(content) > 65536 {
-								content = content[:65536]
-								truncated = true
-							}
+							content, truncated := core.TruncateUTF8Bytes(string(raw), 65536)
 							return core.JSONResult(map[string]any{
 								"ok":        true,
 								"skill":     sk,

@@ -38,8 +38,9 @@ var (
 )
 
 const (
-	wmDestroy     = 0x0002
-	wmCommand     = 0x0111
+	wmDestroy      = 0x0002
+	wmClose        = 0x0010
+	wmCommand      = 0x0111
 	wmUser        = 0x0400
 	wmTrayIcon    = wmUser + 1
 	wmLButtonUp   = 0x0202
@@ -183,7 +184,7 @@ func Run(ctx context.Context, cfg Config) {
 
 	go func() {
 		<-ctx.Done()
-		procPostMessageW.Call(hwnd, wmDestroy, 0, 0)
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
 	}()
 
 	var m msg

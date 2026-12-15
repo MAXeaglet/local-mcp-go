@@ -244,8 +244,8 @@ func CheckSelfUpdate(ctx context.Context) SelfUpdateStatus {
 		st.ReleaseURL = rel.HTMLURL
 	}
 	st.PublishedAt = rel.PublishedAt
-	if len(rel.Body) > 1200 {
-		st.ReleaseNotes = strings.TrimSpace(rel.Body[:1200]) + "..."
+	if cut, truncated := TruncateUTF8Bytes(rel.Body, 1200); truncated {
+		st.ReleaseNotes = strings.TrimSpace(cut) + "..."
 	} else {
 		st.ReleaseNotes = strings.TrimSpace(rel.Body)
 	}

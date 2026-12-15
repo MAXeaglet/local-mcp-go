@@ -51,8 +51,8 @@ func DiscoverGuideFile(s ConfigState) (path string, content string) {
 		if b, err := os.ReadFile(c); err == nil {
 			text := strings.TrimSpace(string(b))
 			if text != "" {
-				if len(text) > 8000 {
-					text = text[:8000] + "\n...(truncated)"
+				if cut, truncated := TruncateUTF8Bytes(text, 8000); truncated {
+					text = cut + "\n...(truncated)"
 				}
 				return c, text
 			}

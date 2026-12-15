@@ -113,6 +113,11 @@ func ResolveShell(requested, defaultShell string) ShellChoice {
 			return ShellChoice{Name: name, Executable: p, Available: true}
 		}
 	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		if _, err2 := os.Stat("/system/bin/sh"); err2 == nil {
+			return ShellChoice{Name: "sh", Executable: "/system/bin/sh", Available: true}
+		}
+	}
 	return ShellChoice{Name: "sh", Executable: "/bin/sh", Available: true}
 }
 

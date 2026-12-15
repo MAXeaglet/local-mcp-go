@@ -15,6 +15,7 @@ build linux   amd64 dist/localmcp-linux-amd64
 build linux   arm64 dist/localmcp-linux-arm64
 build darwin  amd64 dist/localmcp-darwin-amd64
 build darwin  arm64 dist/localmcp-darwin-arm64
+build android arm64 dist/localmcp-android-arm64
 
 echo "Packaging macOS (.command .zip), Linux (.tar.gz), and checksums.txt..."
 go run ./scripts/package-dist.go

@@ -68,6 +68,7 @@ Options:
 
 func main() {
 	core.ConfigureMemoryProfile()
+	core.ConfigureAndroidDNS()
 	core.CleanupOldBinary()
 	origEnv := os.Environ()
 	// Strip macOS LaunchServices -psn_* argument passed when double-clicking a .app bundle.
@@ -490,7 +491,7 @@ func main() {
 		core.SetConsoleWindowVisible(false)
 	}
 
-	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen)
+	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen && !core.IsAndroidRuntime())
 	if shouldOpen {
 		go func() {
 			time.Sleep(400 * time.Millisecond)

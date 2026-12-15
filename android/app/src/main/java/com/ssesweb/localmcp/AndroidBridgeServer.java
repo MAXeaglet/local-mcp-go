@@ -1,0 +1,260 @@
+package com.ssesweb.localmcp;
+
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import org.json.JSONObject;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public class AndroidBridgeServer {
+    private final Context context;
+    private final String authToken;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private ServerSocket serverSocket;
+
+    public AndroidBridgeServer(Context context, String authToken) {
+        this.context = context;
+        this.authToken = authToken == null ? "" : authToken;
+    }
+
+    public int start() throws IOException {
+        if (!running.compareAndSet(false, true)) {
+            return serverSocket != null ? serverSocket.getLocalPort() : 0;
+        }
+        ServerSocket sock = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+        serverSocket = sock;
+        pool.execute(() -> {
+            while (running.get() && !sock.isClosed()) {
+                try {
+                    Socket client = sock.accept();
+                    pool.execute(() -> handleClient(client));
+                } catch (IOException ignored) {
+                    break;
+                }
+            }
+        });
+        return sock.getLocalPort();
+    }
+
+    public void stop() {
+        if (!running.compareAndSet(true, false)) return;
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (IOException ignored) {}
+        serverSocket = null;
+        pool.shutdownNow();
+    }
+
+    private void handleClient(Socket sock) {
+        try (Socket s = sock) {
+            s.setSoTimeout(15_000);
+            BufferedInputStream input = new BufferedInputStream(s.getInputStream());
+            OutputStream output = s.getOutputStream();
+
+            byte[] headerBytes = readUntilHeaderEnd(input);
+            if (headerBytes == null) return;
+            String headerText = new String(headerBytes, StandardCharsets.ISO_8859_1);
+            String[] lines = headerText.split("\r\n");
+            if (lines.length == 0) return;
+
+            String[] reqParts = lines[0].split(" ");
+            if (reqParts.length < 2) {
+                writeJson(output, 400, new JSONObject().put("error", "bad request"));
+                return;
+            }
+            String method = reqParts[0].toUpperCase(Locale.ROOT);
+            String rawPath = reqParts[1];
+            int qIdx = rawPath.indexOf('?');
+            String path = qIdx >= 0 ? rawPath.substring(0, qIdx) : rawPath;
+
+            Map<String, String> headers = new HashMap<>();
+            for (int i = 1; i < lines.length; i++) {
+                int idx = lines[i].indexOf(':');
+                if (idx > 0) {
+                    headers.put(
+                        lines[i].substring(0, idx).trim().toLowerCase(Locale.ROOT),
+                        lines[i].substring(idx + 1).trim()
+                    );
+                }
+            }
+
+            if (!authToken.isEmpty() && !authToken.equals(headers.get("x-bridge-token"))) {
+                writeJson(output, 401, new JSONObject().put("error", "unauthorized"));
+                return;
+            }
+
+            int contentLength = 0;
+            String clHeader = headers.get("content-length");
+            if (clHeader != null) {
+                try {
+                    contentLength = Math.max(0, Math.min(2 * 1024 * 1024, Integer.parseInt(clHeader)));
+                } catch (NumberFormatException ignored) {}
+            }
+            JSONObject bodyJson = new JSONObject();
+            if (contentLength > 0) {
+                byte[] bodyBytes = readExact(input, contentLength);
+                try {
+                    bodyJson = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
+                } catch (Exception ignored) {}
+            }
+
+            if ("GET".equals(method) && "/health".equals(path)) {
+                writeJson(output, 200, new JSONObject()
+                    .put("ok", true)
+                    .put("accessibility", LocalMcpAccessibilityService.getInstance() != null));
+            } else if ("POST".equals(method) && "/open".equals(path)) {
+                handleOpen(output, bodyJson);
+            } else if ("GET".equals(method) && "/screenshot".equals(path)) {
+                handleScreenshot(output);
+            } else if ("POST".equals(method) && "/inspect".equals(path)) {
+                handleInspect(output, bodyJson);
+            } else if ("POST".equals(method) && "/act".equals(path)) {
+                handleAct(output, bodyJson);
+            } else {
+                writeJson(output, 404, new JSONObject().put("error", "not found: " + path));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void handleOpen(OutputStream output, JSONObject body) throws Exception {
+        String target = body.optString("target", "").trim();
+        if (target.isEmpty()) {
+            writeJson(output, 400, new JSONObject().put("error", "target is required"));
+            return;
+        }
+        Intent intent;
+        if (target.contains("://")) {
+            intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+        } else {
+            intent = context.getPackageManager().getLaunchIntentForPackage(target);
+            if (intent == null) {
+                intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            context.startActivity(intent);
+            writeJson(output, 200, new JSONObject().put("ok", true).put("opened", target));
+        } catch (Exception e) {
+            writeJson(output, 500, new JSONObject().put("error", String.valueOf(e.getMessage())));
+        }
+    }
+
+    private void handleScreenshot(OutputStream output) throws Exception {
+        LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
+        if (svc == null) {
+            writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
+            return;
+        }
+        byte[] png = svc.captureScreenshotPng();
+        if (png == null) {
+            writeJson(output, 500, new JSONObject().put("error", "screenshot failed (requires Android 11+ and Accessibility Service)"));
+            return;
+        }
+        writeBytes(output, 200, "image/png", png);
+    }
+
+    private void handleInspect(OutputStream output, JSONObject body) throws Exception {
+        LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
+        if (svc == null) {
+            writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
+            return;
+        }
+        int maxDepth = Math.max(1, Math.min(16, body.optInt("maxDepth", 8)));
+        int maxNodes = Math.max(10, Math.min(500, body.optInt("maxNodes", 150)));
+        JSONObject res = svc.inspectUi(
+            body.optString("mode", "windows"),
+            body.optString("app", ""),
+            body.optString("query", ""),
+            body.optString("controlType", ""),
+            maxDepth,
+            maxNodes
+        );
+        writeJson(output, 200, res);
+    }
+
+    private void handleAct(OutputStream output, JSONObject body) throws Exception {
+        LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
+        if (svc == null) {
+            writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
+            return;
+        }
+        JSONObject res = svc.performUiAction(
+            body.optString("action", ""),
+            body.optString("name", ""),
+            body.optString("automationId", ""),
+            body.optString("controlType", ""),
+            body.optString("value", ""),
+            body.optInt("x", -1),
+            body.optInt("y", -1)
+        );
+        int status = res.optBoolean("ok", false) ? 200 : 400;
+        writeJson(output, status, res);
+    }
+
+    private byte[] readUntilHeaderEnd(BufferedInputStream input) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int state = 0;
+        while (buf.size() < 32 * 1024) {
+            int b = input.read();
+            if (b == -1) return null;
+            buf.write(b);
+            if (state == 0 && b == '\r') state = 1;
+            else if (state == 1 && b == '\n') state = 2;
+            else if (state == 2 && b == '\r') state = 3;
+            else if (state == 3 && b == '\n') return buf.toByteArray();
+            else state = (b == '\r') ? 1 : 0;
+        }
+        return null;
+    }
+
+    private byte[] readExact(BufferedInputStream input, int len) throws IOException {
+        byte[] out = new byte[len];
+        int off = 0;
+        while (off < len) {
+            int n = input.read(out, off, len - off);
+            if (n <= 0) break;
+            off += n;
+        }
+        if (off == len) return out;
+        byte[] trimmed = new byte[off];
+        System.arraycopy(out, 0, trimmed, 0, off);
+        return trimmed;
+    }
+
+    private void writeJson(OutputStream output, int status, JSONObject json) throws IOException {
+        writeBytes(output, status, "application/json; charset=utf-8", json.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void writeBytes(OutputStream output, int status, String contentType, byte[] data) throws IOException {
+        String reason = switch (status) {
+            case 200 -> "OK";
+            case 400 -> "Bad Request";
+            case 401 -> "Unauthorized";
+            case 404 -> "Not Found";
+            case 503 -> "Service Unavailable";
+            default -> "Error";
+        };
+        String header = "HTTP/1.1 " + status + " " + reason + "\r\n"
+            + "Content-Type: " + contentType + "\r\n"
+            + "Content-Length: " + data.length + "\r\n"
+            + "Connection: close\r\n\r\n";
+        output.write(header.getBytes(StandardCharsets.ISO_8859_1));
+        output.write(data);
+        output.flush();
+    }
+}

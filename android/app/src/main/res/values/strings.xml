@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalMCP</string>
+    <string name="accessibility_service_label">LocalMCP UI Control</string>
+    <string name="accessibility_service_description">Allows LocalMCP to inspect UI trees, click/input controls, and capture screenshots when authorized.</string>
+</resources>

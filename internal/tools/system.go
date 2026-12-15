@@ -407,8 +407,20 @@ func buildSystemTools(
 
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
+				if androidBridgeURL() != "" {
+					data, err := callAndroidBridgeBytes(ctx, "/screenshot")
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), fmt.Sprintf("Captured Android screenshot (%d bytes)", len(data)))
+				}
 				var err error
 				switch runtime.GOOS {
+				case "android":
+					_, stderr, code, _ := runExec(ctx, "screencap", []string{"-p", tmp}, cfg.State().Cwd)
+					if code != 0 {
+						err = fmt.Errorf("screencap failed (enable Android Accessibility bridge or ADB/root): %s", stderr)
+					}
 				case "windows":
 					ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`, strings.ReplaceAll(tmp, "'", "''"))
 					choice := core.ResolveShell("powershell", "powershell")
@@ -580,13 +592,33 @@ func buildSystemTools(
 
 // OpenInOS opens a URL or file path using the OS default handler.
 func OpenInOS(target string) error {
+	if androidBridgeURL() != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := callAndroidBridgeJSON(ctx, "/open", map[string]any{"target": target})
+		return err
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
 	case "darwin":
 		cmd = exec.Command("open", target)
+	case "android":
+		if p, err := exec.LookPath("termux-open"); err == nil {
+			cmd = exec.Command(p, target)
+		} else if p, err := exec.LookPath("termux-open-url"); err == nil {
+			cmd = exec.Command(p, target)
+		} else {
+			cmd = exec.Command("am", "start", "-a", "android.intent.action.VIEW", "-d", target)
+		}
 	default:
+		if core.IsAndroidRuntime() {
+			if p, err := exec.LookPath("termux-open"); err == nil {
+				cmd = exec.Command(p, target)
+				return cmd.Start()
+			}
+		}
 		cmd = exec.Command("xdg-open", target)
 	}
 	return cmd.Start()

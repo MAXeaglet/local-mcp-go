@@ -8,7 +8,8 @@ $targets = @(
   @{ goos="linux";   goarch="amd64"; out="dist\localmcp-linux-amd64" },
   @{ goos="linux";   goarch="arm64"; out="dist\localmcp-linux-arm64" },
   @{ goos="darwin";  goarch="amd64"; out="dist\localmcp-darwin-amd64" },
-  @{ goos="darwin";  goarch="arm64"; out="dist\localmcp-darwin-arm64" }
+  @{ goos="darwin";  goarch="arm64"; out="dist\localmcp-darwin-arm64" },
+  @{ goos="android"; goarch="arm64"; out="dist\localmcp-android-arm64" }
 )
 
 foreach ($t in $targets) {

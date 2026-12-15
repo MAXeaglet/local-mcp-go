@@ -177,6 +177,21 @@ Walk $target 0
 					return core.JSONResult(res)
 				}
 
+				if androidBridgeURL() != "" {
+					res, err := callAndroidBridgeJSON(ctx, "/inspect", map[string]any{
+						"mode":        mode,
+						"app":         strArg(args, "app"),
+						"title":       strArg(args, "title"),
+						"query":       strArg(args, "query"),
+						"controlType": strArg(args, "controlType"),
+						"maxDepth":    intArg(args, "maxDepth", 8),
+						"maxNodes":    intArg(args, "maxNodes", 150),
+					})
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
 				if runtime.GOOS == "darwin" {
 					res, err := darwinDesktopInspect(ctx, mode, strArg(args, "app"), strArg(args, "title"), strArg(args, "query"), intArg(args, "maxNodes", 150))
 					if err != nil {
@@ -223,6 +238,25 @@ Walk $target 0
 					return core.ErrorResult(err)
 				}
 				action := strArg(args, "action")
+				if androidBridgeURL() != "" {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					res, err := callAndroidBridgeJSON(ctx, "/act", map[string]any{
+						"action":       action,
+						"app":          strArg(args, "app"),
+						"title":        strArg(args, "title"),
+						"name":         strArg(args, "name"),
+						"automationId": strArg(args, "automationId"),
+						"controlType":  strArg(args, "controlType"),
+						"value":        strArg(args, "value"),
+						"x":            intArg(args, "x", -1),
+						"y":            intArg(args, "y", -1),
+					})
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
+				}
 				if runtime.GOOS == "darwin" {
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()

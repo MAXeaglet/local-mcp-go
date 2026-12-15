@@ -210,7 +210,13 @@ func managedBinDirs(artifactDir string) []string {
 // standard OS install paths, and PATH.
 func ResolveTunnelBinary(artifactDir, name string) string {
 	fileName := name + exeExt()
-	candidates := make([]string, 0, 12)
+	candidates := make([]string, 0, 14)
+	if nativeDir := strings.TrimSpace(os.Getenv("LOCALMCP_NATIVE_LIB_DIR")); nativeDir != "" {
+		candidates = append(candidates,
+			filepath.Join(nativeDir, "lib"+name+".so"),
+			filepath.Join(nativeDir, fileName),
+		)
+	}
 	for _, d := range managedBinDirs(artifactDir) {
 		candidates = append(candidates, filepath.Join(d, fileName))
 	}
@@ -321,7 +327,7 @@ func EnsureCloudflared(ctx context.Context, artifactDir string) (string, error) 
 			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
 		}
 		return dest, nil
-	case "linux":
+	case "linux", "android":
 		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-%s", arch)
 		if err := downloadToFile(ctx, u, dest); err != nil {
 			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
@@ -356,7 +362,11 @@ func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
 		}
 		return dest, nil
 	}
-	u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_%s_%s.tar.gz", frpVer, frpVer, runtime.GOOS, arch)
+	frpOS := runtime.GOOS
+	if frpOS == "android" {
+		frpOS = "linux"
+	}
+	u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_%s_%s.tar.gz", frpVer, frpVer, frpOS, arch)
 	if err := downloadAndExtractTarGz(ctx, u, "frpc", dest); err != nil {
 		return "", fmt.Errorf("自动下载 frpc 失败: %w", err)
 	}

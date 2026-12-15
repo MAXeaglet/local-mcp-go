@@ -17,3 +17,14 @@ func TestNotifyIconDataWSize(t *testing.T) {
 		t.Fatalf("notifyIconDataW size = %d, want %d (Shell_NotifyIconW rejects invalid cbSize)", got, want)
 	}
 }
+
+func TestLoadTrayIcon(t *testing.T) {
+	hIcon, owned := loadTrayIcon(0)
+	if hIcon == 0 {
+		t.Fatal("expected non-zero HICON from embedded tray_icon_windows.png")
+	}
+	if !owned {
+		t.Fatal("expected tray icon to be created from embedded PNG resource")
+	}
+	procDestroyIcon.Call(hIcon)
+}

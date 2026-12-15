@@ -221,6 +221,8 @@ func RenderAuthLoginPage(serverName, nextPath, errorMsg string) string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>验证身份 · %s</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
+<link rel="icon" type="image/png" href="/favicon.png" />
 %s
 <style>%s</style>
 </head>
@@ -323,6 +325,8 @@ func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChal
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>授权确认 · %s</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
+<link rel="icon" type="image/png" href="/favicon.png" />
 %s
 <style>%s</style>
 </head>
@@ -412,6 +416,8 @@ func RenderPortalPage(serverName, deviceID, version string) string {
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>%s</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
+<link rel="icon" type="image/png" href="/favicon.png" />
 %s
 <style>%s</style>
 </head>
@@ -462,6 +468,8 @@ func RenderNotFoundPage(serverName, reqPath string) string {
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>404 · %s</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
+<link rel="icon" type="image/png" href="/favicon.png" />
 %s
 <style>%s</style>
 </head>

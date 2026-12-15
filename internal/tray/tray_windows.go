@@ -4,6 +4,7 @@ package tray
 
 import (
 	"context"
+	_ "embed"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -13,6 +14,9 @@ import (
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
 )
+
+//go:embed tray_icon_windows.png
+var trayIconPNG []byte
 
 var (
 	user32               = syscall.NewLazyDLL("user32.dll")
@@ -26,8 +30,10 @@ var (
 	procDispatchMessageW = user32.NewProc("DispatchMessageW")
 	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
 	procPostMessageW     = user32.NewProc("PostMessageW")
-	procLoadIconW        = user32.NewProc("LoadIconW")
-	procCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
+	procLoadIconW                = user32.NewProc("LoadIconW")
+	procCreateIconFromResourceEx = user32.NewProc("CreateIconFromResourceEx")
+	procDestroyIcon              = user32.NewProc("DestroyIcon")
+	procCreatePopupMenu          = user32.NewProc("CreatePopupMenu")
 	procAppendMenuW      = user32.NewProc("AppendMenuW")
 	procTrackPopupMenu   = user32.NewProc("TrackPopupMenu")
 	procDestroyMenu      = user32.NewProc("DestroyMenu")
@@ -177,7 +183,10 @@ func Run(ctx context.Context, cfg Config) {
 		return
 	}
 
-	hIcon, _, _ := procLoadIconW.Call(0, idiApplication)
+	hIcon, owned := loadTrayIcon(hInst)
+	if owned {
+		defer procDestroyIcon.Call(hIcon)
+	}
 	nid := notifyIconDataW{
 		cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
 		hWnd:             hwnd,
@@ -239,6 +248,30 @@ func showMenu(hwnd uintptr, cfg Config) {
 	procSetForegroundWnd.Call(hwnd)
 	procTrackPopupMenu.Call(menu, tpmBottomAlign|tpmRightButton, uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
 	procPostMessageW.Call(hwnd, 0, 0, 0)
+}
+
+func loadTrayIcon(hInst uintptr) (uintptr, bool) {
+	if len(trayIconPNG) > 0 {
+		hIcon, _, _ := procCreateIconFromResourceEx.Call(
+			uintptr(unsafe.Pointer(&trayIconPNG[0])),
+			uintptr(len(trayIconPNG)),
+			1,          // fIcon = TRUE
+			0x00030000, // dwVer = 0x00030000
+			32,
+			32,
+			0, // LR_DEFAULTCOLOR
+		)
+		if hIcon != 0 {
+			return hIcon, true
+		}
+	}
+	if hInst != 0 {
+		if hIcon, _, _ := procLoadIconW.Call(hInst, 1); hIcon != 0 {
+			return hIcon, false
+		}
+	}
+	hIcon, _, _ := procLoadIconW.Call(0, idiApplication)
+	return hIcon, false
 }
 
 func copyToClipboard(text string) {

@@ -593,8 +593,13 @@ func (c *Client) notify(ctx context.Context, method string, params any) error {
 		_, err = c.stdin.Write(append(payload, '\n'))
 		return err
 	case "http":
-		_, err = c.postHTTP(ctx, c.cfg.URL, payload)
-		return err
+		resp, err := c.postHTTP(ctx, c.cfg.URL, payload)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil
 	case "sse":
 		return c.postSSEMessage(ctx, payload)
 	default:

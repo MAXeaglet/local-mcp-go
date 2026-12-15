@@ -374,6 +374,7 @@ body{
 .mcp-card.st-connected{border-left-color:var(--ok)}
 .mcp-card.st-error{border-left-color:var(--err)}
 .mcp-card.st-connecting{border-left-color:var(--warn)}
+.mcp-card.st-offline{border-left-color:var(--text-3);opacity:.92}
 .mcp-card.st-disabled{border-left-color:var(--text-3);opacity:.82}
 .dropzone{
   border:1.5px dashed var(--border-strong);border-radius:var(--radius-sm);
@@ -941,6 +942,7 @@ tr:hover td{background:var(--surface-2)}
               <div class="tabs" id="mcpStatusTabs">
                 <button type="button" class="tab active" data-st="all" id="mcpTabAll" onclick="setMcpFilter('all')">全部</button>
                 <button type="button" class="tab" data-st="connected" id="mcpTabConn" onclick="setMcpFilter('connected')">已连接</button>
+                <button type="button" class="tab" data-st="offline" id="mcpTabOffline" onclick="setMcpFilter('offline')">待启动</button>
                 <button type="button" class="tab" data-st="error" id="mcpTabErr" onclick="setMcpFilter('error')">异常</button>
                 <button type="button" class="tab" data-st="disabled" id="mcpTabOff" onclick="setMcpFilter('disabled')">已停用</button>
               </div>
@@ -3363,8 +3365,11 @@ function updateMcpNavBadge(summary) {
 function scheduleMcpPoll() {
   if (mcpState.pollTimer) { clearTimeout(mcpState.pollTimer); mcpState.pollTimer = null; }
   const hasConnecting = (mcpState.servers || []).some(s => s.status === 'connecting');
+  const hasOffline = (mcpState.servers || []).some(s => s.status === 'offline');
   if (hasConnecting) {
     mcpState.pollTimer = setTimeout(loadMcpServers, 1200);
+  } else if (hasOffline) {
+    mcpState.pollTimer = setTimeout(loadMcpServers, 5000);
   }
 }
 
@@ -3395,6 +3400,7 @@ function renderMcpServers() {
   if (toolbar) toolbar.style.display = list.length ? '' : 'none';
 
   const connCnt = list.filter(s => s.status === 'connected').length;
+  const offlineCnt = list.filter(s => s.status === 'offline').length;
   const errCnt = list.filter(s => s.status === 'error').length;
   const offCnt = list.filter(s => s.status === 'disabled').length;
   const exposedTools = list.reduce((acc, s) => acc + (s.status === 'connected' ? Number(s.enabledToolCount || 0) : 0), 0);
@@ -3411,10 +3417,15 @@ function renderMcpServers() {
   }
   const tAll = document.getElementById('mcpTabAll');
   const tConn = document.getElementById('mcpTabConn');
+  const tOffline = document.getElementById('mcpTabOffline');
   const tErr = document.getElementById('mcpTabErr');
   const tOff = document.getElementById('mcpTabOff');
   if (tAll) tAll.textContent = '全部 (' + list.length + ')';
   if (tConn) tConn.textContent = '已连接 (' + connCnt + ')';
+  if (tOffline) {
+    tOffline.textContent = '待启动 (' + offlineCnt + ')';
+    tOffline.style.display = offlineCnt > 0 || mcpState.filter === 'offline' ? '' : 'none';
+  }
   if (tErr) tErr.textContent = '异常 (' + errCnt + ')';
   if (tOff) tOff.textContent = '已停用 (' + offCnt + ')';
   const disErrBtn = document.getElementById('mcpDisableErrBtn');
@@ -3449,7 +3460,7 @@ function renderMcpServers() {
     const cfg = item.config || {};
     const name = cfg.name || '';
     const st = item.status || 'disabled';
-    const stLabel = st === 'connected' ? '已连接' : st === 'connecting' ? '连接中...' : st === 'error' ? '异常' : '已停用';
+    const stLabel = st === 'connected' ? '已连接' : st === 'connecting' ? '连接中...' : st === 'offline' ? '待启动' : st === 'error' ? '异常' : '已停用';
     const stClass = st === 'connected' ? 'ok' : st === 'error' ? 'err' : st === 'connecting' ? 'warn' : '';
     const target = cfg.transport === 'stdio'
       ? (cfg.command + (cfg.args && cfg.args.length ? ' ' + cfg.args.join(' ') : ''))
@@ -3486,7 +3497,11 @@ function renderMcpServers() {
 
     const fullErr = (item.lastError || '') + (item.stderrTail && !String(item.lastError || '').includes(item.stderrTail) ? ('\n' + item.stderrTail) : '');
     let errHtml = '';
-    if (st === 'error' && fullErr.trim()) {
+    if (st === 'offline') {
+      errHtml = '<div style="margin-top:8px;padding:6px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg);color:var(--text-3);font-size:12px">' +
+        '目标端口未监听，宿主应用启动后将自动连接' +
+      '</div>';
+    } else if (st === 'error' && fullErr.trim()) {
       const firstLine = fullErr.trim().split(/\r?\n/)[0];
       const isCmdMissing = /not found|executable|找不到|no such file/i.test(fullErr);
       errHtml = '<div style="margin-top:8px;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:12px">' +

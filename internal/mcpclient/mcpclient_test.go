@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
@@ -494,6 +496,104 @@ func TestStreamableHTTPSessionRecoveryAndReloadFromDisk(t *testing.T) {
 	res, handled = mgr.CallTool("my_srv__ping", nil)
 	if !handled || res.IsError || len(res.Content) == 0 || res.Content[0].Text != "pong-v2" {
 		t.Fatalf("expected ReloadFromDisk to reconnect to updated URL (pong-v2), got handled=%v res=%+v", handled, res)
+	}
+}
+
+func TestOfflineHTTPAutoReconnect(t *testing.T) {
+	// Reserve an ephemeral localhost port and close it so initial connect gets connection refused.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	var changeCount atomic.Int32
+	cfg := core.NewRuntimeConfig(t.TempDir())
+	mgr := mcpclient.NewManager(cfg, func() { changeCount.Add(1) })
+	mgr.SetProbeInterval(50 * time.Millisecond)
+	defer mgr.Close()
+
+	snap, err := mgr.UpsertServer(mcpclient.ServerConfig{
+		Name:      "ida-pro-mcp",
+		Transport: "http",
+		URL:       "http://" + addr + "/mcp",
+		Enabled:   true,
+	}, "")
+	if err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if snap.Status != "offline" {
+		t.Fatalf("expected initial status 'offline' when host app port is not listening, got %q (lastError=%q)", snap.Status, snap.LastError)
+	}
+
+	// Simulate host app (e.g. IDA Pro) starting and listening on the port.
+	ln2, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("rebind %s: %v", addr, err)
+	}
+	srv := &httptest.Server{
+		Listener: ln2,
+		Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			var res any
+			switch req.Method {
+			case "initialize":
+				res = map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}}
+			case "tools/list":
+				res = map[string]any{
+					"tools": []map[string]any{{
+						"name":        "decompile",
+						"description": "mock ida decompile",
+						"inputSchema": map[string]any{"type": "object"},
+					}},
+				}
+			case "tools/call":
+				res = map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "int main() { return 0; }"}},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		})},
+	}
+	srv.Start()
+
+	// Wait for background watcher to auto-connect.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.SnapshotOne("ida-pro-mcp").Status == "connected" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if got := mgr.SnapshotOne("ida-pro-mcp").Status; got != "connected" {
+		srv.Close()
+		t.Fatalf("expected auto-reconnect to 'connected' after port opened, got %q", got)
+	}
+
+	res, handled := mgr.CallTool("ida-pro-mcp__decompile", nil)
+	if !handled || res.IsError || len(res.Content) == 0 || res.Content[0].Text != "int main() { return 0; }" {
+		srv.Close()
+		t.Fatalf("unexpected CallTool result after auto-reconnect: handled=%v res=%+v", handled, res)
+	}
+
+	// Simulate host app closing: next CallTool should transition back to 'offline' rather than 'error'.
+	srv.Close()
+	res, handled = mgr.CallTool("ida-pro-mcp__decompile", nil)
+	if !handled || !res.IsError {
+		t.Fatalf("expected CallTool error after host app closed, got handled=%v res=%+v", handled, res)
+	}
+	if got := mgr.SnapshotOne("ida-pro-mcp").Status; got != "offline" {
+		t.Fatalf("expected status to return to 'offline' after host app closed, got %q", got)
 	}
 }
 

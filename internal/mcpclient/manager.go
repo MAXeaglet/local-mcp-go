@@ -2,12 +2,16 @@ package mcpclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
@@ -24,7 +28,7 @@ type ToolSnapshot struct {
 // ServerSnapshot describes one configured upstream MCP server and its live state.
 type ServerSnapshot struct {
 	Config           ServerConfig   `json:"config"`
-	Status           string         `json:"status"` // "connected" | "connecting" | "error" | "disabled"
+	Status           string         `json:"status"` // "connected" | "connecting" | "offline" | "error" | "disabled"
 	LastError        string         `json:"lastError,omitempty"`
 	StderrTail       string         `json:"stderrTail,omitempty"`
 	ConnectedAt      string         `json:"connectedAt,omitempty"`
@@ -48,6 +52,10 @@ type Manager struct {
 	config         *core.RuntimeConfig
 	configPath     string
 	onToolsChanged func()
+	probeInterval  time.Duration
+	stopCh         chan struct{}
+	stopOnce       sync.Once
+	watchOnce      sync.Once
 
 	mu      sync.RWMutex
 	servers map[string]*managedServer
@@ -60,6 +68,8 @@ func NewManager(cfg *core.RuntimeConfig, onToolsChanged func()) *Manager {
 		config:         cfg,
 		configPath:     path,
 		onToolsChanged: onToolsChanged,
+		probeInterval:  5 * time.Second,
+		stopCh:         make(chan struct{}),
 		servers:        make(map[string]*managedServer),
 	}
 	if list, err := LoadConfigFile(path); err == nil {
@@ -101,8 +111,18 @@ func (m *Manager) StartAll() {
 	}
 }
 
+// SetProbeInterval configures how often offline HTTP/SSE upstreams are probed for availability.
+func (m *Manager) SetProbeInterval(d time.Duration) {
+	if d > 0 {
+		m.probeInterval = d
+	}
+}
+
 // Close shuts down all active upstream MCP clients cleanly.
 func (m *Manager) Close() {
+	m.stopOnce.Do(func() {
+		close(m.stopCh)
+	})
 	m.mu.Lock()
 	clients := make([]*Client, 0, len(m.servers))
 	for _, ms := range m.servers {
@@ -475,7 +495,12 @@ func (m *Manager) connectOne(name string) error {
 		return nil
 	}
 	if err != nil {
-		cur.status = "error"
+		isOffline := (cfg.Transport == "http" || cfg.Transport == "sse") && isConnRefused(err)
+		if isOffline {
+			cur.status = "offline"
+		} else {
+			cur.status = "error"
+		}
 		cur.lastError = err.Error()
 		cur.tools = nil
 		if client != nil {
@@ -483,6 +508,9 @@ func (m *Manager) connectOne(name string) error {
 			client.Close()
 		}
 		m.mu.Unlock()
+		if isOffline {
+			m.ensureWatcher()
+		}
 		m.notifyChanged()
 		return err
 	}
@@ -665,15 +693,26 @@ func (m *Manager) CallTool(prefixedName string, args map[string]any) (core.ToolR
 	res, err := client.CallTool(ctx, toolName, args)
 	if err != nil {
 		// Record last error for observability in /admin.
+		markedOffline := false
 		m.mu.Lock()
 		if cur, ok := m.servers[targetName]; ok && cur.client == client {
-			if client.IsClosed() {
+			if (cur.cfg.Transport == "http" || cur.cfg.Transport == "sse") && isConnRefused(err) {
+				cur.status = "offline"
+				cur.client = nil
+				cur.tools = nil
+				cur.lastError = err.Error()
+				markedOffline = true
+			} else if client.IsClosed() {
 				cur.status = "error"
 				cur.lastError = err.Error()
 				cur.stderrTail = client.StderrTail()
 			}
 		}
 		m.mu.Unlock()
+		if markedOffline {
+			m.ensureWatcher()
+			m.notifyChanged()
+		}
 		return core.ErrorResult(err), true
 	}
 	return res, true
@@ -795,4 +834,91 @@ func disabledSet(list []string) map[string]struct{} {
 		s[item] = struct{}{}
 	}
 	return s
+}
+
+func (m *Manager) ensureWatcher() {
+	m.watchOnce.Do(func() {
+		go m.watchOfflineLoop()
+	})
+}
+
+func (m *Manager) watchOfflineLoop() {
+	interval := m.probeInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	type probeTarget struct {
+		name string
+		addr string
+	}
+	for {
+		select {
+		case <-m.stopCh:
+			return
+		case <-ticker.C:
+		}
+
+		m.mu.RLock()
+		var targets []probeTarget
+		for name, ms := range m.servers {
+			if !ms.cfg.Enabled || ms.status != "offline" {
+				continue
+			}
+			if ms.cfg.Transport != "http" && ms.cfg.Transport != "sse" {
+				continue
+			}
+			if addr, ok := parseHostPort(ms.cfg.URL); ok {
+				targets = append(targets, probeTarget{name: name, addr: addr})
+			}
+		}
+		m.mu.RUnlock()
+
+		for _, t := range targets {
+			select {
+			case <-m.stopCh:
+				return
+			default:
+			}
+			conn, err := net.DialTimeout("tcp", t.addr, 500*time.Millisecond)
+			if err != nil {
+				continue
+			}
+			_ = conn.Close()
+			_ = m.connectOne(t.name)
+		}
+	}
+}
+
+func parseHostPort(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port), true
+}
+
+func isConnRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) && errno == 10061 {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") || strings.Contains(msg, "actively refused it")
 }

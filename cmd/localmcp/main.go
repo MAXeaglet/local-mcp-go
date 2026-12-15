@@ -67,7 +67,14 @@ func main() {
 	core.ConfigureMemoryProfile()
 	core.CleanupOldBinary()
 	origEnv := os.Environ()
-	args := os.Args[1:]
+	// Strip macOS LaunchServices -psn_* argument passed when double-clicking a .app bundle.
+	args := make([]string, 0, len(os.Args)-1)
+	for _, a := range os.Args[1:] {
+		if strings.HasPrefix(a, "-psn_") {
+			continue
+		}
+		args = append(args, a)
+	}
 	cmd := "start"
 	var flagArgs []string
 
@@ -142,6 +149,12 @@ func main() {
 	}
 
 	cwd, _ := os.Getwd()
+	if cwd == "" || cwd == "/" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cwd = home
+			_ = os.Chdir(home)
+		}
+	}
 	workDir := cwd
 	var cliRoots []string
 	if *root != "" {

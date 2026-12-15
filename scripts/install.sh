@@ -33,33 +33,33 @@ if [ "${OS}" = "darwin" ]; then
   fi
   CLI_PATH="${CLI_DIR}/localmcp"
 
-  ZIP_NAME="LocalMCP-darwin-${ARCH}.zip"
-  echo "Downloading ${ZIP_NAME} from ${REPO} (${VERSION})..."
-  if curl -fsSL "${BASE_URL}/${ZIP_NAME}" -o "${TMP_DIR}/${ZIP_NAME}"; then
-    unzip -q "${TMP_DIR}/${ZIP_NAME}" -d "${TMP_DIR}/pkg"
-    install -m 0755 "${TMP_DIR}/pkg/LocalMCP-darwin-${ARCH}/localmcp" "${CLI_PATH}"
+  if [ -w "/Applications" ]; then
+    APP_DIR="/Applications"
+  else
+    APP_DIR="${HOME}/Applications"
+    mkdir -p "${APP_DIR}"
+  fi
+  APP_DST="${APP_DIR}/LocalMCP.app"
+
+  APP_ZIP="localmcp-darwin-${ARCH}.zip"
+  echo "Downloading ${APP_ZIP} from ${REPO} (${VERSION})..."
+  if curl -fsSL "${BASE_URL}/${APP_ZIP}" -o "${TMP_DIR}/${APP_ZIP}"; then
+    ditto -x -k "${TMP_DIR}/${APP_ZIP}" "${TMP_DIR}/pkg"
+    rm -rf "${APP_DST}"
+    mv "${TMP_DIR}/pkg/LocalMCP.app" "${APP_DST}"
+    xattr -dr com.apple.quarantine "${APP_DST}" 2>/dev/null || true
+    ln -sf "${APP_DST}/Contents/MacOS/localmcp" "${CLI_PATH}"
+    echo "Installed App -> ${APP_DST}"
+    echo "Installed CLI -> ${CLI_PATH}"
+    echo "Double-click ${APP_DST} or run: localmcp start"
   else
     BIN_NAME="localmcp-darwin-${ARCH}"
-    echo "Archive not found; falling back to binary ${BIN_NAME}..."
+    echo "App archive not found; falling back to binary ${BIN_NAME}..."
     curl -fsSL "${BASE_URL}/${BIN_NAME}" -o "${CLI_PATH}"
     chmod +x "${CLI_PATH}"
+    xattr -d com.apple.quarantine "${CLI_PATH}" 2>/dev/null || true
+    echo "Installed CLI -> ${CLI_PATH}"
   fi
-  xattr -d com.apple.quarantine "${CLI_PATH}" 2>/dev/null || true
-
-  CMD_DIR="${HOME}/Applications"
-  CMD_PATH="${CMD_DIR}/LocalMCP.command"
-  mkdir -p "${CMD_DIR}"
-  cat > "${CMD_PATH}" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-exec "${CLI_PATH}" start "\$@"
-EOF
-  chmod +x "${CMD_PATH}"
-  xattr -d com.apple.quarantine "${CMD_PATH}" 2>/dev/null || true
-
-  echo "Installed CLI binary -> ${CLI_PATH}"
-  echo "Installed launcher   -> ${CMD_PATH}"
-  echo "Double-click ${CMD_PATH} or run: localmcp start"
 elif [ "${OS}" = "linux" ]; then
   TAR_NAME="localmcp-linux-${ARCH}.tar.gz"
   echo "Downloading ${TAR_NAME} from ${REPO} (${VERSION})..."

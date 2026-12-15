@@ -25,9 +25,9 @@
 curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/install.sh | bash
 ```
 
-- **macOS**：安装 `localmcp` 命令行工具并在 `~/Applications/LocalMCP.command` 生成可直接双击终端启动的 `.command` 入口。也可直接从 GitHub Releases 下载 `LocalMCP-darwin-arm64.zip`（或 `amd64`），解压后双击 `LocalMCP.command` 即可在终端运行。
-- **Linux**：安装到 `~/.local/bin/localmcp` 并自动写入 `.desktop` 应用菜单与图标。也可从 GitHub Releases 下载 `.tar.gz`（解压后执行 `./install-linux.sh`）或 `.deb` 软件包（`sudo dpkg -i localmcp_*.deb`）。
-- **Windows**：从 GitHub Releases 下载 `localmcp-windows-amd64.exe`（或 `arm64`）直接运行。
+- **macOS**：从 GitHub Releases 下载 `localmcp-darwin-arm64.dmg`（Apple Silicon）或 `localmcp-darwin-amd64.dmg`（Intel），将 `LocalMCP.app` 拖入「应用程序」即可双击运行（自动启动本地服务并打开浏览器 `/admin` 控制台）。通过一键脚本安装时会自动写入 `/Applications/LocalMCP.app` 并链接命令行 `localmcp`。
+- **Linux**：从 GitHub Releases 下载 `localmcp-linux-amd64.AppImage`（或 `arm64`）赋可执行权限后跨发行版双击即用；Debian/Ubuntu 也可直接下载 `.deb` 双击安装（或 `sudo dpkg -i localmcp_*.deb`）；一键脚本会安装到 `~/.local/bin/localmcp` 并注册 `.desktop` 应用菜单。
+- **Windows**：从 GitHub Releases 下载 `localmcp-windows-amd64.exe`（或 `arm64`）双击直接运行。
 
 ## 编译与运行
 
@@ -55,7 +55,10 @@ go build -o localmcp.exe ./cmd/localmcp
 
 ## 跨平台构建与打包
 
-项目为零 CGo 纯 Go 实现，可直接交叉编译 Windows / Linux / macOS（`amd64` & `arm64`）6 平台单文件二进制，并自动调用 `scripts/package-dist.go` 生成保留 Unix `0755` 权限的 macOS `.command` 压缩包（`LocalMCP-darwin-*.zip`）、Linux `.tar.gz` 与 `dist/checksums.txt`（推送 `v*` 标签将由 `.github/workflows/release.yml` 自动发布含 macOS `.zip`、Linux `.tar.gz`/`.deb` 及各平台单二进制的完整 GitHub Release）：
+项目为零 CGo 纯 Go 实现，可直接交叉编译 Windows / Linux / macOS（`amd64` & `arm64`）6 平台单文件二进制。推送 `v*` 标签将由 `.github/workflows/release.yml` 自动发布完整双击即用产物：
+- **Windows**：`localmcp-windows-{amd64,arm64}.exe`
+- **macOS**：`localmcp-darwin-{arm64,amd64}.dmg` 与 `.zip`（内置签名 `LocalMCP.app`，默认 ad-hoc 签名，配置 `MAC_CERTIFICATE_P12` 等 Secret 后自动切换 Developer ID 签名与 Apple 公证）
+- **Linux**：`localmcp-linux-{amd64,arm64}.AppImage`、`localmcp_*.deb` 与 `.tar.gz`
 
 ```powershell
 # Windows PowerShell

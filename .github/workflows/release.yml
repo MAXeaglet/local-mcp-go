@@ -21,13 +21,13 @@ jobs:
       - name: Run tests
         run: go test -count=1 ./...
 
-      - name: Build 6-platform binaries and archives (macOS .command .zip, Linux .tar.gz)
+      - name: Build 6-platform binaries and archives
         run: bash scripts/build-all.sh
 
       - name: Build Linux .deb packages (amd64 & arm64)
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          VER="${VER:-0.2.13-go}"
+          VER="${VER:-0.2.14-go}"
           for arch in amd64 arm64; do
             PKG_DIR="$(mktemp -d)"
             mkdir -p "${PKG_DIR}/DEBIAN" "${PKG_DIR}/usr/bin" "${PKG_DIR}/usr/share/applications" "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps"
@@ -56,13 +56,46 @@ jobs:
             rm -rf "${PKG_DIR}"
           done
 
+      - name: Build Linux AppImages (amd64 & arm64)
+        run: bash scripts/build-appimage.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist-core
           path: dist/*
 
-  publish:
+  build-macos:
     needs: [build-core]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-core
+          path: dist
+
+      - name: Build signed macOS .app, .dmg, and .zip (arm64 & amd64)
+        env:
+          VERSION: ${{ github.ref_name }}
+          MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          VERSION="${VERSION#v}"
+          VERSION="${VERSION:-0.2.14-go}"
+          VERSION="${VERSION}" bash scripts/build-dmg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: |
+            dist/localmcp-darwin-*.dmg
+            dist/localmcp-darwin-*.zip
+
+  publish:
+    needs: [build-core, build-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -71,10 +104,17 @@ jobs:
         with:
           name: dist-core
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-macos
+          path: dist
 
-      - name: Regenerate SHA-256 checksums
+      - name: Clean superseded macOS .command zip and regenerate SHA-256 checksums
         run: |
           cd dist
+          if ls localmcp-darwin-*.zip >/dev/null 2>&1; then
+            rm -f LocalMCP-darwin-*.zip
+          fi
           rm -f checksums.txt
           sha256sum * | grep -v '\.md$' > checksums.txt
 

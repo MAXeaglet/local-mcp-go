@@ -17,6 +17,7 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/cli"
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 	"github.com/ssesweb/local-mcp-go/internal/server"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
 	"github.com/ssesweb/local-mcp-go/internal/tray"
@@ -41,7 +42,7 @@ Options:
   --root PATH                 Authorized root directory (repeatable via OS path delimiter)
   --secret-key KEY            Custom connection authentication secret key (SECRET_KEY)
   --profile NAME              Isolated instance profile (alias: --instance)
-  --lang zh|en|ja             UI language preference
+  --lang auto|zh|en|ja|ko|fr|de|es  UI language preference (default: auto)
   --daemon | --foreground     Run in background daemon mode or foreground
   --resume                    Resume using saved .env settings
   --read-only                 Disable write/shell/gui tools
@@ -270,14 +271,14 @@ func main() {
 		os.Exit(2)
 	}
 	if *langFlag != "" {
-		switch strings.ToLower(strings.TrimSpace(*langFlag)) {
-		case "zh", "en", "ja", "auto":
-			_ = os.Setenv("LOCALMCP_UI_LANGUAGE", strings.ToLower(strings.TrimSpace(*langFlag)))
-			_ = os.Setenv("UI_LANGUAGE", strings.ToLower(strings.TrimSpace(*langFlag)))
-		default:
-			fmt.Fprintln(os.Stderr, "Error: --lang must be zh|en|ja|auto")
+		normLang := i18n.NormalizeSetting(*langFlag)
+		if normLang == "" {
+			fmt.Fprintf(os.Stderr, "Error: --lang must be auto|%s\n", strings.Join(i18n.SupportedCodes(), "|"))
 			os.Exit(2)
 		}
+		_ = os.Setenv("LOCALMCP_UI_LANGUAGE", normLang)
+		_ = os.Setenv("UI_LANGUAGE", normLang)
+		i18n.SetDefault(normLang)
 	}
 	_ = *resumeFlag
 
@@ -332,6 +333,11 @@ func main() {
 	}
 	if sk := strings.TrimSpace(*secretKeyFlag); sk != "" {
 		overrides["SECRET_KEY"] = sk
+	}
+	if *langFlag != "" {
+		if normLang := i18n.NormalizeSetting(*langFlag); normLang != "" {
+			overrides["UI_LANGUAGE"] = normLang
+		}
 	}
 	if *localOnly || *tunnelMode == "local" {
 		overrides["CONNECTION_MODE"] = "local"

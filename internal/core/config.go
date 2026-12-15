@@ -16,10 +16,12 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 // Version is the Go LocalMCP version (synced with upstream local-mcp 0.2.10).
-const Version = "0.2.17-go"
+const Version = "0.2.18-go"
 
 var (
 	privatePathSegmentRe = regexp.MustCompile(`^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs))$`)
@@ -553,10 +555,11 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 	if frpProxyType == "" {
 		frpProxyType = "http"
 	}
-	uiLang := strings.ToLower(strings.TrimSpace(merged["UI_LANGUAGE"]))
+	uiLang := i18n.NormalizeSetting(merged["UI_LANGUAGE"])
 	if uiLang == "" {
 		uiLang = "auto"
 	}
+	i18n.SetDefault(uiLang)
 
 	defaultModelEnv := make(map[string]string)
 	for k, v := range merged {
@@ -820,8 +823,9 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 		rc.state.TSHostname = strings.TrimSpace(v)
 	}
 	rc.state.ServerName = resolveServerName(pickVal("MCP_SERVER_NAME"), runtime.GOOS)
-	if lang := strings.ToLower(strings.TrimSpace(pickVal("UI_LANGUAGE"))); lang != "" {
+	if lang := i18n.NormalizeSetting(pickVal("UI_LANGUAGE")); lang != "" {
 		rc.state.UILanguage = lang
+		i18n.SetDefault(lang)
 	}
 	rc.state.DefaultShell = NormalizeDefaultShell(pickVal("DEFAULT_SHELL"))
 	rc.state.GuideSourceMode = strings.ToLower(strings.TrimSpace(pickVal("GUIDE_SOURCE_MODE")))
@@ -1030,6 +1034,9 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	existing["AUTO_OPEN_BROWSER"] = boolEnvStr(s.AutoOpenBrowser)
 	existing["HIDE_WINDOW"] = boolEnvStr(s.HideWindow)
 	existing["MCP_SERVER_NAME"] = s.ServerName
+	if s.UILanguage != "" {
+		existing["UI_LANGUAGE"] = s.UILanguage
+	}
 	existing["LOCAL_CONTROL_ROOTS"] = strings.Join(s.AllowedRoots, string(os.PathListSeparator))
 	existing["ALLOW_WRITES"] = boolEnvStr(s.AllowWrites)
 	existing["ALLOW_SHELL"] = boolEnvStr(s.AllowShell)

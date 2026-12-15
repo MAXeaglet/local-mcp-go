@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 const (
@@ -224,7 +226,7 @@ func CheckSelfUpdate(ctx context.Context) SelfUpdateStatus {
 	if err != nil {
 		st.OK = false
 		st.State = "error"
-		st.Error = "检查更新失败：" + err.Error()
+		st.Error = i18n.T("updater.err.check_failed", err.Error())
 		setUpdaterState(func(cur *SelfUpdateStatus) {
 			if !updaterBusy {
 				*cur = st
@@ -380,11 +382,11 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("下载更新包失败: %w", err)
+		return fmt.Errorf(i18n.T("updater.err.download_failed"), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载更新包失败: HTTP %d", resp.StatusCode)
+		return fmt.Errorf(i18n.T("updater.err.download_http"), resp.StatusCode)
 	}
 
 	dir := filepath.Dir(targetExe)
@@ -393,7 +395,7 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 	tmpPath := filepath.Join(dir, ".localmcp-update-"+hex.EncodeToString(rb[:])+".tmp")
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return fmt.Errorf("无法创建临时更新文件: %w", err)
+		return fmt.Errorf(i18n.T("updater.err.create_temp"), err)
 	}
 	cleanupTmp := func() {
 		_ = f.Close()
@@ -418,7 +420,7 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 			}
 			if _, werr := f.Write(chunk); werr != nil {
 				cleanupTmp()
-				return fmt.Errorf("写入临时更新文件失败: %w", werr)
+				return fmt.Errorf(i18n.T("updater.err.write_temp"), werr)
 			}
 			_, _ = hasher.Write(chunk)
 			downloaded += int64(n)
@@ -440,7 +442,7 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 		}
 		if rerr != nil {
 			cleanupTmp()
-			return fmt.Errorf("下载中断: %w", rerr)
+			return fmt.Errorf(i18n.T("updater.err.download_interrupted"), rerr)
 		}
 	}
 	if err := f.Close(); err != nil {
@@ -454,7 +456,7 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 	})
 	if err := validateBinaryMagic(headerBuf); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("更新包校验失败: %w", err)
+		return fmt.Errorf(i18n.T("updater.err.verify_failed"), err)
 	}
 	if checksumURL != "" && assetName != "" {
 		expectedHash, err := fetchExpectedSHA256(ctx, checksumURL, assetName)
@@ -462,7 +464,7 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 			actualHash := hex.EncodeToString(hasher.Sum(nil))
 			if !strings.EqualFold(actualHash, expectedHash) {
 				_ = os.Remove(tmpPath)
-				return fmt.Errorf("SHA-256 校验不匹配 (expected %s, got %s)", expectedHash[:12], actualHash[:12])
+				return fmt.Errorf(i18n.T("updater.err.sha256_mismatch"), expectedHash[:12], actualHash[:12])
 			}
 		}
 	}
@@ -476,18 +478,18 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 		_ = os.Remove(oldPath)
 		if err := os.Rename(targetExe, oldPath); err != nil {
 			_ = os.Remove(tmpPath)
-			return fmt.Errorf("备份当前可执行文件失败: %w", err)
+			return fmt.Errorf(i18n.T("updater.err.backup_failed"), err)
 		}
 		if err := os.Rename(tmpPath, targetExe); err != nil {
 			_ = os.Rename(oldPath, targetExe)
 			_ = os.Remove(tmpPath)
-			return fmt.Errorf("替换可执行文件失败: %w", err)
+			return fmt.Errorf(i18n.T("updater.err.replace_failed"), err)
 		}
 	} else {
 		_ = os.Chmod(tmpPath, 0o755)
 		if err := os.Rename(tmpPath, targetExe); err != nil {
 			_ = os.Remove(tmpPath)
-			return fmt.Errorf("替换可执行文件失败: %w", err)
+			return fmt.Errorf(i18n.T("updater.err.replace_failed"), err)
 		}
 	}
 	return nil
@@ -500,7 +502,7 @@ func StartSelfUpdateAsync(downloadURL, checksumURL, assetName string, restartAft
 	if updaterBusy {
 		snap := updaterState
 		updaterMu.Unlock()
-		return snap, fmt.Errorf("已有更新任务正在进行中")
+		return snap, fmt.Errorf("%s", i18n.T("updater.err.in_progress"))
 	}
 	updaterBusy = true
 	updaterState.State = "checking"
@@ -518,7 +520,7 @@ func StartSelfUpdateAsync(downloadURL, checksumURL, assetName string, restartAft
 			return st, fmt.Errorf("%s", st.Error)
 		}
 		if !st.CanSelfUpdate || st.DownloadURL == "" {
-			msg := fmt.Sprintf("当前版本 v%s（最新 v%s）未找到适用于 %s/%s 的可执行 Release 资产，请前往 Release 页面手动下载", Version, st.LatestVersion, runtime.GOOS, runtime.GOARCH)
+			msg := i18n.T("updater.err.no_asset", Version, st.LatestVersion, runtime.GOOS, runtime.GOARCH)
 			snap := setUpdaterState(func(cur *SelfUpdateStatus) {
 				updaterBusy = false
 				cur.State = "error"

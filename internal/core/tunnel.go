@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 // TunnelOptions holds configuration for launching or switching a tunnel.
@@ -317,30 +319,30 @@ func EnsureCloudflared(ctx context.Context, artifactDir string) (string, error) 
 	}
 	arch := runtime.GOARCH
 	if arch != "amd64" && arch != "arm64" {
-		return "", fmt.Errorf("不支持的架构: %s", arch)
+		return "", fmt.Errorf(i18n.T("tunnel.err.unsupported_arch"), arch)
 	}
 	dest := targetBinPath(artifactDir, "cloudflared")
 	switch runtime.GOOS {
 	case "windows":
 		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-%s.exe", arch)
 		if err := downloadToFile(ctx, u, dest); err != nil {
-			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
+			return "", fmt.Errorf(i18n.T("tunnel.err.download_cloudflared"), err)
 		}
 		return dest, nil
 	case "linux", "android":
 		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-%s", arch)
 		if err := downloadToFile(ctx, u, dest); err != nil {
-			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
+			return "", fmt.Errorf(i18n.T("tunnel.err.download_cloudflared"), err)
 		}
 		return dest, nil
 	case "darwin":
 		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-%s.tgz", arch)
 		if err := downloadAndExtractTarGz(ctx, u, "cloudflared", dest); err != nil {
-			return "", fmt.Errorf("自动下载 cloudflared 失败: %w", err)
+			return "", fmt.Errorf(i18n.T("tunnel.err.download_cloudflared"), err)
 		}
 		return dest, nil
 	default:
-		return "", fmt.Errorf("不支持自动下载 cloudflared 的系统: %s", runtime.GOOS)
+		return "", fmt.Errorf(i18n.T("tunnel.err.unsupported_os_cloudflared"), runtime.GOOS)
 	}
 }
 
@@ -351,14 +353,14 @@ func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
 	}
 	arch := runtime.GOARCH
 	if arch != "amd64" && arch != "arm64" {
-		return "", fmt.Errorf("不支持的架构: %s", arch)
+		return "", fmt.Errorf(i18n.T("tunnel.err.unsupported_arch"), arch)
 	}
 	const frpVer = "0.61.1"
 	dest := targetBinPath(artifactDir, "frpc")
 	if runtime.GOOS == "windows" {
 		u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_windows_%s.zip", frpVer, frpVer, arch)
 		if err := downloadAndExtractZip(ctx, u, "frpc.exe", dest); err != nil {
-			return "", fmt.Errorf("自动下载 frpc 失败: %w", err)
+			return "", fmt.Errorf(i18n.T("tunnel.err.download_frpc"), err)
 		}
 		return dest, nil
 	}
@@ -368,7 +370,7 @@ func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
 	}
 	u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_%s_%s.tar.gz", frpVer, frpVer, frpOS, arch)
 	if err := downloadAndExtractTarGz(ctx, u, "frpc", dest); err != nil {
-		return "", fmt.Errorf("自动下载 frpc 失败: %w", err)
+		return "", fmt.Errorf(i18n.T("tunnel.err.download_frpc"), err)
 	}
 	return dest, nil
 }
@@ -398,7 +400,7 @@ func EnsureTailscaleOrTsfunnel(ctx context.Context, artifactDir string) (string,
 	u := "https://github.com/ssesweb/local-mcp/releases/latest/download/" + asset
 	dest := targetBinPath(artifactDir, "localmcp-tsfunnel")
 	if err := downloadToFile(ctx, u, dest); err != nil {
-		return "", true, fmt.Errorf("未找到 tailscale 且自动下载 tsfunnel 失败: %w", err)
+		return "", true, fmt.Errorf(i18n.T("tunnel.err.tailscale_missing"), err)
 	}
 	return dest, true, nil
 }
@@ -535,14 +537,14 @@ func DetectTunnelProviders(artifactDir ...string) []TunnelProviderInfo {
 	}
 
 	return []TunnelProviderInfo{
-		{ID: "auto", Name: "自动选择", Binary: "cloudflared / ssh", Available: true, AutoDownload: cfPath == "" && sshPath == "", NeedsInput: false},
+		{ID: "auto", Name: i18n.T("tunnel.provider.auto"), Binary: "cloudflared / ssh", Available: true, AutoDownload: cfPath == "" && sshPath == "", NeedsInput: false},
 		{ID: "cloudflare_quick", Name: "Cloudflare Quick", Binary: "cloudflared", Available: true, AutoDownload: cfPath == "", InstalledPath: cfPath, NeedsInput: false},
 		{ID: "cloudflare_auth", Name: "Cloudflare Tunnel", Binary: "cloudflared", Available: true, AutoDownload: cfPath == "", InstalledPath: cfPath, NeedsInput: true},
 		{ID: "tunnl_gg", Name: "Tunnl.gg (SSH)", Binary: "ssh", Available: sshPath != "", InstalledPath: sshPath, NeedsInput: false},
 		{ID: "localhost_run", Name: "localhost.run (SSH)", Binary: "ssh", Available: sshPath != "", InstalledPath: sshPath, NeedsInput: false},
-		{ID: "frp_custom", Name: "自定义 FRP", Binary: "frpc", Available: true, AutoDownload: frpPath == "", InstalledPath: frpPath, NeedsInput: true},
+		{ID: "frp_custom", Name: i18n.T("tunnel.provider.frp_custom"), Binary: "frpc", Available: true, AutoDownload: frpPath == "", InstalledPath: frpPath, NeedsInput: true},
 		{ID: "tailscale_funnel", Name: "Tailscale Funnel", Binary: "tailscale / tsfunnel", Available: true, AutoDownload: tsPath == "", InstalledPath: tsPath, NeedsInput: false},
-		{ID: "local", Name: "仅本地回环", Binary: "", Available: true, NeedsInput: false},
+		{ID: "local", Name: i18n.T("tunnel.provider.local"), Binary: "", Available: true, NeedsInput: false},
 	}
 }
 
@@ -690,7 +692,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	case "cloudflare_auth":
 		if merged.CFToken == "" || merged.CFHostname == "" {
 			cancel()
-			err := fmt.Errorf("Cloudflare Tunnel 需要提供 Tunnel Token 和自定义域名")
+			err := fmt.Errorf("%s", i18n.T("tunnel.err.cf_missing_params"))
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
@@ -707,7 +709,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	case "frp_custom":
 		if merged.FRPServer == "" || merged.FRPDomain == "" {
 			cancel()
-			err := fmt.Errorf("自定义 FRP 需要提供服务器地址和绑定域名")
+			err := fmt.Errorf("%s", i18n.T("tunnel.err.frp_missing_params"))
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
@@ -742,7 +744,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		bin := ResolveTunnelBinary(st.ArtifactDir, "ssh")
 		if bin == "" {
 			cancel()
-			err := fmt.Errorf("未找到 ssh 客户端")
+			err := fmt.Errorf("%s", i18n.T("tunnel.err.ssh_not_found"))
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
@@ -753,7 +755,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		bin := ResolveTunnelBinary(st.ArtifactDir, "ssh")
 		if bin == "" {
 			cancel()
-			err := fmt.Errorf("未找到 ssh 客户端")
+			err := fmt.Errorf("%s", i18n.T("tunnel.err.ssh_not_found"))
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
@@ -787,7 +789,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	default:
 		cancel()
-		err := fmt.Errorf("不支持的隧道模式: %s", resolved)
+		err := fmt.Errorf(i18n.T("tunnel.err.unsupported_mode"), resolved)
 		m.setError(mode, resolved, err)
 		return m.Snapshot(), err
 	}
@@ -872,9 +874,9 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 				}
 				outMu.Unlock()
 				if err != nil {
-					m.lastError = "隧道进程已退出: " + err.Error()
+					m.lastError = i18n.T("tunnel.err.process_exited", err.Error())
 				} else {
-					m.lastError = "隧道进程已意外退出"
+					m.lastError = i18n.T("tunnel.err.process_exited_unexpected")
 				}
 				if detail != "" {
 					m.lastError += "（" + detail + "）"
@@ -903,7 +905,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	case <-time.After(25 * time.Second):
 		m.mu.Lock()
 		if m.publicURL == "" {
-			m.lastError = "等待公网地址超时（25s），隧道仍在后台尝试连接"
+			m.lastError = i18n.T("tunnel.err.timeout")
 		}
 		m.mu.Unlock()
 		return m.Snapshot(), nil

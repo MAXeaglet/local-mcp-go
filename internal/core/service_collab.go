@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 // CollabNode represents a peer LocalMCP node in a multi-machine mesh.
@@ -103,7 +105,7 @@ func InstallAutostart(workDir string) (string, error) {
 		if err := os.WriteFile(p, []byte(vbs), 0o644); err != nil {
 			return "", err
 		}
-		return "已安装 Windows 开机自启项：" + p, nil
+		return i18n.T("autostart.installed.windows", p), nil
 	case "darwin":
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -119,7 +121,7 @@ func InstallAutostart(workDir string) (string, error) {
 			return "", err
 		}
 		_ = exec.Command("launchctl", "load", p).Run()
-		return "已安装 macOS LaunchAgent：" + p, nil
+		return i18n.T("autostart.installed.macos", p), nil
 	default:
 		unit := fmt.Sprintf("[Unit]\nDescription=LocalMCP Go Server\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory=%q\nExecStart=%q start --no-open\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n", workDir, exe)
 		if err := os.WriteFile(p, []byte(unit), 0o644); err != nil {
@@ -127,7 +129,7 @@ func InstallAutostart(workDir string) (string, error) {
 		}
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 		_ = exec.Command("systemctl", "--user", "enable", "--now", "localmcp-go.service").Run()
-		return "已安装 Linux systemd 用户服务：" + p, nil
+		return i18n.T("autostart.installed.linux", p), nil
 	}
 }
 
@@ -148,7 +150,7 @@ func UninstallAutostart() (string, error) {
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
-	return "已卸载开机自启项", nil
+	return i18n.T("autostart.uninstalled"), nil
 }
 
 // CheckUpstreamRelease queries GitHub Releases via the unified self-updater.

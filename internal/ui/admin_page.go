@@ -1,62 +1,48 @@
 package ui
 
 import (
+	"encoding/json"
 	"html"
 	"io"
 	"strings"
+
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 // RenderAdminConsoleHTML renders the modern browser management console (/admin)
 // that replaces the heavy Electron desktop app alongside the lightweight system tray.
-func RenderAdminConsoleHTML(serverName, version string) string {
+func RenderAdminConsoleHTML(serverName, version, configuredLang, resolvedLang string) string {
 	var sb strings.Builder
-	sb.Grow(len(adminConsoleTemplate) + 64)
-	WriteAdminConsoleHTML(&sb, serverName, version)
+	sb.Grow(len(adminConsoleTemplate) + 4096)
+	WriteAdminConsoleHTML(&sb, serverName, version, configuredLang, resolvedLang)
 	return sb.String()
 }
 
 // WriteAdminConsoleHTML streams the /admin HTML directly to w without intermediate full-page string/[]byte copies.
-func WriteAdminConsoleHTML(w io.Writer, serverName, version string) {
-	escName := html.EscapeString(serverName)
-	escVer := html.EscapeString(version)
-	s := adminConsoleTemplate
-	for len(s) > 0 {
-		iName := strings.Index(s, "__SERVER_NAME__")
-		iVer := strings.Index(s, "__VERSION__")
-		nextIdx := -1
-		tokenLen := 0
-		repl := ""
-		if iName >= 0 && (iVer < 0 || iName < iVer) {
-			nextIdx = iName
-			tokenLen = len("__SERVER_NAME__")
-			repl = escName
-		} else if iVer >= 0 {
-			nextIdx = iVer
-			tokenLen = len("__VERSION__")
-			repl = escVer
-		}
-		if nextIdx < 0 {
-			_, _ = io.WriteString(w, s)
-			break
-		}
-		if nextIdx > 0 {
-			_, _ = io.WriteString(w, s[:nextIdx])
-		}
-		_, _ = io.WriteString(w, repl)
-		s = s[nextIdx+tokenLen:]
-	}
+func WriteAdminConsoleHTML(w io.Writer, serverName, version, configuredLang, resolvedLang string) {
+	initJSON, _ := json.Marshal(i18n.InitPayload(configuredLang, resolvedLang))
+	safeInitJSON := strings.ReplaceAll(string(initJSON), "</", `<\/`)
+	replacer := strings.NewReplacer(
+		"__HTML_LANG__", html.EscapeString(i18n.HTMLTag(resolvedLang)),
+		"__PAGE_TITLE__", html.EscapeString(i18n.TLang(resolvedLang, "admin.page_title", serverName)),
+		"__SERVER_NAME__", html.EscapeString(serverName),
+		"__VERSION__", html.EscapeString(version),
+		"__I18N_INIT__", safeInitJSON,
+	)
+	_, _ = replacer.WriteString(w, adminConsoleTemplate)
 }
 
 const adminConsoleTemplate = `<!doctype html>
-<html lang="zh-CN">
+<html lang="__HTML_LANG__">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>__SERVER_NAME__ · 控制台</title>
+<title>__PAGE_TITLE__</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="icon" type="image/png" href="/favicon.png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <script>
+window.__I18N_INIT__=__I18N_INIT__;
 (function(){
   const saved = localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto';
   if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
@@ -166,6 +152,13 @@ body{
   font:500 12px var(--sans);cursor:pointer;transition:background .12s,color .12s;
 }
 .theme-seg button.active{background:var(--surface);color:var(--text);box-shadow:var(--shadow-sm)}
+.lang-select{
+  width:100%;height:30px;padding:0 8px;margin-bottom:8px;
+  background:var(--surface-2);color:var(--text-2);
+  border:1px solid var(--border);border-radius:var(--radius-sm);
+  font:500 12px var(--sans);cursor:pointer;outline:none;
+}
+.lang-select:hover,.lang-select:focus{border-color:var(--border-strong);color:var(--text)}
 
 /* Main Area */
 .main-wrap{display:flex;flex-direction:column;min-width:0}
@@ -557,6 +550,7 @@ tr:hover td{background:var(--surface-2)}
       </button>
     </nav>
     <div class="side-foot">
+      <select id="langSelect" class="lang-select" aria-label="界面语言" onchange="setUILanguage(this.value)"></select>
       <div class="theme-seg" id="themeSeg">
         <button data-theme="light">浅色</button>
         <button data-theme="auto">自动</button>
@@ -1079,6 +1073,13 @@ tr:hover td{background:var(--surface-2)}
               </form>
             </div>
             <div class="row">
+              <div style="flex:1;min-width:160px">
+                <div class="row-title">界面语言</div>
+                <div class="row-desc">选择控制台显示语言，默认自动适配系统环境</div>
+              </div>
+              <select id="settingsLangSelect" class="input" style="width:200px" onchange="setUILanguage(this.value)"></select>
+            </div>
+            <div class="row">
               <div>
                 <div class="row-title">设备图标</div>
                 <div class="row-desc">在多节点协作列表中区分当前设备</div>
@@ -1456,6 +1457,120 @@ tr:hover td{background:var(--surface-2)}
 <div class="toasts" id="toasts"></div>
 
 <script>
+let I18N = window.__I18N_INIT__ || { lang: 'en', configured: 'auto', htmlTag: 'en', languages: [], dict: {} };
+const _i18nOrigText = new WeakMap();
+
+function i18nHtmlTag() {
+  return I18N.htmlTag || 'en';
+}
+
+function t(key, ...args) {
+  let s = (I18N.dict && Object.prototype.hasOwnProperty.call(I18N.dict, key)) ? I18N.dict[key] : key;
+  if (args.length > 0) {
+    s = s.replace(/\{(\d+)\}/g, (_, i) => (args[Number(i)] !== undefined ? String(args[Number(i)]) : ''));
+  }
+  return s;
+}
+
+function applyI18n(root) {
+  const target = root || document.body;
+  if (!target) return;
+  const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const p = node.parentElement;
+    if (!p) continue;
+    const tag = p.tagName;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CODE' || tag === 'PRE') continue;
+    let orig = _i18nOrigText.get(node);
+    if (orig === undefined) {
+      orig = node.nodeValue || '';
+      if (!/[\u4e00-\u9fff]/.test(orig)) continue;
+      _i18nOrigText.set(node, orig);
+    }
+    const lead = orig.match(/^\s*/)[0];
+    const trail = orig.match(/\s*$/)[0];
+    const core = orig.trim();
+    if (!core) continue;
+    const next = lead + t(core) + trail;
+    if (node.nodeValue !== next) node.nodeValue = next;
+  }
+  const attrs = [
+    ['title', 'i18nTitle'],
+    ['placeholder', 'i18nPh'],
+    ['aria-label', 'i18nAria']
+  ];
+  const els = target.querySelectorAll ? target.querySelectorAll('[title],[placeholder],[aria-label]') : [];
+  for (const el of els) {
+    for (const [attr, dsKey] of attrs) {
+      let orig = el.dataset[dsKey];
+      if (orig === undefined) {
+        const cur = el.getAttribute(attr);
+        if (!cur || !/[\u4e00-\u9fff]/.test(cur)) continue;
+        orig = cur;
+        el.dataset[dsKey] = orig;
+      }
+      const next = t(orig);
+      if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+    }
+  }
+}
+
+function renderLangSelectors() {
+  const langs = I18N.languages || [];
+  const opts = '<option value="auto">' + esc(t('跟随系统 (Auto)')) + '</option>' +
+    langs.map(l => '<option value="' + esc(l.code) + '">' + esc(l.nativeName) + '</option>').join('');
+  for (const id of ['langSelect', 'settingsLangSelect']) {
+    const sel = document.getElementById(id);
+    if (!sel) continue;
+    sel.innerHTML = opts;
+    sel.value = I18N.configured || 'auto';
+  }
+}
+
+async function setUILanguage(val) {
+  try {
+    await api('/api/ui/admin/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uiLanguage: val })
+    });
+    const res = await fetch('/api/ui/i18n?lang=' + encodeURIComponent(val));
+    const data = await res.json();
+    if (data && data.ok) {
+      I18N = {
+        lang: data.lang,
+        configured: val,
+        htmlTag: data.htmlTag || 'en',
+        languages: data.languages || I18N.languages,
+        dict: data.dict || {}
+      };
+      document.documentElement.lang = I18N.htmlTag;
+      renderLangSelectors();
+      applyI18n(document.body);
+      const activeSec = document.querySelector('.section.active')?.id?.replace(/^sec-/, '') || 'overview';
+      document.getElementById('topTitle').textContent = t(sectionTitles[activeSec] || '控制台');
+      if (state.data) {
+        renderOverview();
+        renderTunnel();
+        renderPermissions();
+        renderRoots();
+        renderSettings();
+        renderSkills();
+        renderLogs();
+        renderMcpServers();
+        if (fileState.loaded) { renderFileEntries(); renderFileShares(); }
+        applyI18n(document.body);
+      }
+      const found = (I18N.languages || []).find(l => l.code === val);
+      toast(t('已切换语言：{0}', val === 'auto' ? t('跟随系统 (Auto)') : (found ? found.nativeName : val)));
+    }
+  } catch (err) {
+    toast(err.message || t('保存失败'), true);
+    renderLangSelectors();
+  }
+}
+
 const state = {
   data: null,
   revealed: false,
@@ -1516,7 +1631,7 @@ function esc(s) {
 function toast(msg, isErr) {
   const el = document.createElement('div');
   el.className = 'toast' + (isErr ? ' err' : '');
-  el.textContent = msg;
+  el.textContent = t(String(msg ?? ''));
   document.getElementById('toasts').appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .2s'; setTimeout(() => el.remove(), 220); }, 2400);
 }
@@ -1524,7 +1639,7 @@ function toast(msg, isErr) {
 async function api(path, opts) {
   const res = await fetch(path, opts);
   if (res.status === 401) { location.href = '/admin'; return null; }
-  const data = await res.json().catch(() => ({ ok: false, error: '响应解析失败' }));
+  const data = await res.json().catch(() => ({ ok: false, error: t('响应解析失败') }));
   if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
   if (data.savedAt) markSaved(data.savedAt);
   return data;
@@ -1534,8 +1649,8 @@ function markSaved(iso) {
   const tag = document.getElementById('saveStatusTag');
   if (!tag) return;
   const d = iso ? new Date(iso) : new Date();
-  const t = isNaN(d.getTime()) ? '' : (' ' + d.toLocaleTimeString('zh-CN', { hour12: false }));
-  tag.textContent = '已保存' + t;
+  const ts = isNaN(d.getTime()) ? '' : (' ' + d.toLocaleTimeString(i18nHtmlTag(), { hour12: false }));
+  tag.textContent = t('已保存') + ts;
   tag.className = 'tag ok';
   tag.style.display = '';
 }
@@ -1545,9 +1660,9 @@ async function saveAllConfig() {
   if (btn) btn.disabled = true;
   try {
     const res = await api('/api/ui/admin/save', { method: 'POST' });
-    toast('已保存全部配置到 ' + (res?.envFilePath || '.env'));
+    toast(t('已保存全部配置到 {0}', res?.envFilePath || '.env'));
   } catch (err) {
-    toast(err.message || '保存失败', true);
+    toast(err.message || t('保存失败'), true);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -1574,7 +1689,7 @@ function formatTime(iso) {
   if (!iso) return '-';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
-  return d.toLocaleTimeString('zh-CN', { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+  return d.toLocaleTimeString(i18nHtmlTag(), { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
 }
 
 function formatExpiry(iso) {
@@ -1582,15 +1697,15 @@ function formatExpiry(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
   const diffMin = Math.round((d.getTime() - Date.now()) / 60000);
-  const hhmm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const hhmm = d.toLocaleTimeString(i18nHtmlTag(), { hour: '2-digit', minute: '2-digit', hour12: false });
   const now = new Date();
   const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
   const datePart = sameDay ? hhmm : ((d.getMonth() + 1) + '/' + d.getDate() + ' ' + hhmm);
-  if (diffMin <= 0) return '即将过期 · ' + datePart;
-  if (diffMin < 60) return '剩余 ' + diffMin + ' 分钟 · ' + datePart;
+  if (diffMin <= 0) return t('即将过期 · {0}', datePart);
+  if (diffMin < 60) return t('剩余 {0} 分钟 · {1}', diffMin, datePart);
   const hrs = Math.floor(diffMin / 60);
   const mins = diffMin % 60;
-  return '剩余 ' + hrs + ' 小时' + (mins > 0 ? (mins + ' 分') : '') + ' · ' + datePart;
+  return mins > 0 ? t('剩余 {0} 小时 {1} 分 · {2}', hrs, mins, datePart) : t('剩余 {0} 小时 · {1}', hrs, datePart);
 }
 
 function buildSnippet(type) {
@@ -1633,33 +1748,33 @@ function renderOverview() {
   const d = state.data;
   if (!d) return;
   document.getElementById('sideName').textContent = d.serverName || 'LocalMCP';
-  document.title = (d.serverName || 'LocalMCP') + ' · 控制台';
+  document.title = t('{0} · 控制台', d.serverName || 'LocalMCP');
   document.getElementById('deviceIdTag').textContent = d.deviceId || '-';
   document.getElementById('mUptime').textContent = formatUptime(state.uptimeBase);
   document.getElementById('mPlatform').textContent = (d.platform || 'go') + ' · v' + (d.version || '');
   const isPublic = d.tunnel?.status === 'connected' && !!d.tunnel?.publicUrl;
-  document.getElementById('mPort').textContent = isPublic ? '公网 HTTPS' : (':' + (d.port || 8787));
+  document.getElementById('mPort').textContent = isPublic ? t('公网 HTTPS') : (':' + (d.port || 8787));
   document.getElementById('mMode').textContent = isPublic
-    ? ('通道 · ' + (d.tunnel.resolvedProvider || d.tunnel.mode))
-    : (d.connectionMode === 'local' ? '仅本地回环访问' : ('端口 :' + (d.port || 8787) + ' · 未连隧道'));
+    ? t('通道 · {0}', d.tunnel.resolvedProvider || d.tunnel.mode)
+    : (d.connectionMode === 'local' ? t('仅本地回环访问') : t('端口 :{0} · 未连隧道', d.port || 8787));
   const modeBadge = document.getElementById('overviewModeBadge');
   if (modeBadge) {
-    modeBadge.textContent = isPublic ? '公网 HTTPS' : '仅本地';
+    modeBadge.textContent = isPublic ? t('公网 HTTPS') : t('仅本地');
     modeBadge.className = 'tag ' + (isPublic ? 'ok' : '');
   }
   const localHint = document.getElementById('overviewLocalHint');
   if (localHint) localHint.style.display = isPublic ? 'none' : '';
   const tb = document.getElementById('navTunnelBadge');
   if (d.tunnel?.status === 'connected') {
-    tb.textContent = '已连接';
+    tb.textContent = t('已连接');
     tb.style.background = 'var(--ok-bg)';
     tb.style.color = 'var(--ok)';
   } else if (d.tunnel?.status === 'error') {
-    tb.textContent = '异常';
+    tb.textContent = t('异常');
     tb.style.background = 'var(--err-bg)';
     tb.style.color = 'var(--err)';
   } else {
-    tb.textContent = '本地';
+    tb.textContent = t('本地');
     tb.style.background = '';
     tb.style.color = '';
   }
@@ -1669,7 +1784,7 @@ function renderOverview() {
   const presetKey = detectPermPreset(perms);
   document.getElementById('mPerms').textContent = enabledPerms + ' / 7';
   const permLvl = document.getElementById('mPermLevel');
-  if (permLvl) permLvl.textContent = permPresets[presetKey] ? ('当前：' + permPresets[presetKey].label) : '当前：自定义权限组合';
+  if (permLvl) permLvl.textContent = permPresets[presetKey] ? t('当前：{0}', t(permPresets[presetKey].label)) : t('当前：自定义权限组合');
   document.getElementById('navPermCount').textContent = enabledPerms + '/7';
   document.getElementById('navRootCount').textContent = String((d.allowedRoots || []).length);
   document.getElementById('navLogCount').textContent = String((d.recentEvents || []).length);
@@ -1704,28 +1819,28 @@ function renderTunnel() {
   const errBox = document.getElementById('tunnelErrorBox');
 
   if (t.status === 'connected' && t.publicUrl) {
-    tag.textContent = '公网已连接';
+    tag.textContent = window.t('公网已连接');
     tag.className = 'tag ok';
-    sub.textContent = '当前通道：' + (t.resolvedProvider || t.mode);
+    sub.textContent = window.t('当前通道：{0}', t.resolvedProvider || t.mode);
     connBox.style.display = '';
     localHint.style.display = 'none';
     document.getElementById('tunnelPublicUrl').textContent = t.publicUrl;
   } else if (t.status === 'connecting') {
-    tag.textContent = '连接中...';
+    tag.textContent = window.t('连接中...');
     tag.className = 'tag warn';
-    sub.textContent = '正在建立通道：' + (t.resolvedProvider || t.mode);
+    sub.textContent = window.t('正在建立通道：{0}', t.resolvedProvider || t.mode);
     connBox.style.display = 'none';
     localHint.style.display = '';
   } else if (t.status === 'error') {
-    tag.textContent = '连接失败';
+    tag.textContent = window.t('连接失败');
     tag.className = 'tag err';
-    sub.textContent = '最近尝试：' + (t.resolvedProvider || t.mode);
+    sub.textContent = window.t('最近尝试：{0}', t.resolvedProvider || t.mode);
     connBox.style.display = 'none';
     localHint.style.display = '';
   } else {
-    tag.textContent = '仅本地模式';
+    tag.textContent = window.t('仅本地模式');
     tag.className = 'tag';
-    sub.textContent = '未启用公网穿透';
+    sub.textContent = window.t('未启用公网穿透');
     connBox.style.display = 'none';
     localHint.style.display = '';
   }
@@ -1755,20 +1870,21 @@ function renderTunnel() {
   if (tsTag) tsTag.style.display = t.hasTsAuthKey ? '' : 'none';
 
   const providers = (Array.isArray(t.providers) && t.providers.length) ? t.providers : defaultTunnelProviders;
-  document.getElementById('tunnelProviderGrid').innerHTML = providers.map(p => {
+  const gridEl = document.getElementById('tunnelProviderGrid');
+  gridEl.innerHTML = providers.map(p => {
     const sel = state.selectedTunnelMode === p.id;
     const isActive = t.status === 'connected' && (t.resolvedProvider === p.id || t.mode === p.id);
     const isRec = p.id === 'auto' || p.id === 'cloudflare_quick';
     const badge = isActive
-      ? '<span class="tag ok">运行中</span>'
+      ? '<span class="tag ok">' + esc(window.t('运行中')) + '</span>'
       : (p.available && !p.autoDownload
-          ? '<span class="tag ok">可用</span>'
+          ? '<span class="tag ok">' + esc(window.t('可用')) + '</span>'
           : (p.autoDownload
-              ? '<span class="tag rec">首次自动下载</span>'
-              : '<span class="tag">缺少 ' + esc(p.binary || '客户端') + '</span>'));
+              ? '<span class="tag rec">' + esc(window.t('首次自动下载')) + '</span>'
+              : '<span class="tag">' + esc(window.t('缺少 {0}', p.binary || window.t('客户端'))) + '</span>'));
     return '<button type="button" class="provider-card' + (sel ? ' selected' : '') + '" onclick="selectTunnelMode(\'' + p.id + '\')">' +
-      '<div class="provider-top"><span class="provider-name">' + esc(p.name) + (isRec && !isActive ? ' <span class="tag rec" style="margin-left:4px">推荐</span>' : '') + '</span>' + badge + '</div>' +
-      '<div class="provider-desc">' + esc(tunnelDescriptions[p.id] || '') + '</div>' +
+      '<div class="provider-top"><span class="provider-name">' + esc(window.t(p.name)) + (isRec && !isActive ? ' <span class="tag rec" style="margin-left:4px">' + esc(window.t('推荐')) + '</span>' : '') + '</span>' + badge + '</div>' +
+      '<div class="provider-desc">' + esc(window.t(tunnelDescriptions[p.id] || '')) + '</div>' +
     '</button>';
   }).join('');
 
@@ -1779,7 +1895,7 @@ function renderTunnel() {
   const startBtn = document.getElementById('tunnelStartBtn');
   if (!state.tunnelBusy) {
     startBtn.disabled = false;
-    startBtn.textContent = state.selectedTunnelMode === 'local' ? '切换为仅本地模式' : (t.status === 'connected' ? '切换并重启隧道' : '开启公网隧道');
+    startBtn.textContent = state.selectedTunnelMode === 'local' ? window.t('切换为仅本地模式') : (t.status === 'connected' ? window.t('切换并重启隧道') : window.t('开启公网隧道'));
   }
 }
 
@@ -1809,7 +1925,7 @@ async function startSelectedTunnel() {
   state.tunnelBusy = true;
   const btn = document.getElementById('tunnelStartBtn');
   btn.disabled = true;
-  btn.innerHTML = '<span class="spin"></span><span>正在建立公网隧道（最多 15 秒）...</span>';
+  btn.innerHTML = '<span class="spin"></span><span>' + esc(t('正在建立公网隧道（最多 15 秒）...')) + '</span>';
   try {
     const payload = {
       mode,
@@ -1895,11 +2011,11 @@ function renderPermissions() {
     const depOff = item.key === 'allowUnsafeShell' && !perms.allowShell;
     return '<div class="row">' +
       '<div>' +
-        '<div class="row-title"><span title="环境变量：' + esc(item.env) + '">' + esc(item.title) + '</span>' +
-        (item.risk ? '<span class="tag warn">高权限</span>' : '') +
-        (depOff ? '<span class="tag">需先开启终端命令</span>' : '') +
+        '<div class="row-title"><span title="' + esc(t('环境变量：{0}', item.env)) + '">' + esc(t(item.title)) + '</span>' +
+        (item.risk ? '<span class="tag warn">' + esc(t('高权限')) + '</span>' : '') +
+        (depOff ? '<span class="tag">' + esc(t('需先开启终端命令')) + '</span>' : '') +
         '</div>' +
-        '<div class="row-desc">' + esc(item.desc) + '</div>' +
+        '<div class="row-desc">' + esc(t(item.desc)) + '</div>' +
       '</div>' +
       '<button type="button" class="switch" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" onclick="togglePerm(\'' + item.key + '\',' + (!on) + ')"></button>' +
     '</div>';
@@ -1914,10 +2030,10 @@ function renderPermissions() {
   const descEl = document.getElementById('permPresetDescText');
   if (descEl) {
     if (permPresets[presetKey]) {
-      descEl.textContent = '当前预设「' + permPresets[presetKey].label + '」：' + permPresets[presetKey].desc;
+      descEl.textContent = t('当前预设「{0}」：{1}', t(permPresets[presetKey].label), t(permPresets[presetKey].desc));
     } else {
       const enabledCount = Object.values(perms).filter(Boolean).length;
-      descEl.textContent = '当前为自定义权限组合（已开启 ' + enabledCount + ' / 7 项），也可点击上方预设快速切换。';
+      descEl.textContent = t('当前为自定义权限组合（已开启 {0} / 7 项），也可点击上方预设快速切换。', enabledCount);
     }
   }
 }
@@ -1926,7 +2042,7 @@ function renderRoots() {
   const roots = state.data?.allowedRoots || [];
   const drives = state.data?.localDrives || [];
   const statusMap = state.data?.rootStatus || {};
-  document.getElementById('rootsCountLabel').textContent = roots.length + ' 个目录';
+  document.getElementById('rootsCountLabel').textContent = t('{0} 个目录', roots.length);
   const clearBtn = document.getElementById('clearRootsBtn');
   if (clearBtn) clearBtn.disabled = roots.length === 0;
 
@@ -1935,7 +2051,7 @@ function renderRoots() {
   const quickEl = document.getElementById('driveQuickAdd');
   if (quickEl) {
     if (missingDrives.length > 0) {
-      quickEl.innerHTML = '<span style="font-size:12px;color:var(--text-3)">快速加入磁盘：</span>' +
+      quickEl.innerHTML = '<span style="font-size:12px;color:var(--text-3)">' + esc(t('快速加入磁盘：')) + '</span>' +
         missingDrives.map(d => {
           const idx = drives.indexOf(d);
           return '<button type="button" class="btn sm" onclick="addSingleDrive(' + idx + ')">+ ' + esc(d) + '</button>';
@@ -1946,7 +2062,7 @@ function renderRoots() {
   }
 
   if (!roots.length) {
-    document.getElementById('rootsList').innerHTML = '<div class="empty">当前无授权目录（可上方点击「浏览选择文件夹」或「一键加入本机所有盘」）</div>';
+    document.getElementById('rootsList').innerHTML = '<div class="empty">' + esc(t('当前无授权目录（可上方点击「浏览选择文件夹」或「一键加入本机所有盘」）')) + '</div>';
     return;
   }
   document.getElementById('rootsList').innerHTML = roots.map((r, i) => {
@@ -1959,15 +2075,15 @@ function renderRoots() {
       '<div style="min-width:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
         icon +
         '<span class="mono" style="word-break:break-all;font-size:13px">' + esc(r) + '</span>' +
-        (isDrive ? '<span class="tag">磁盘</span>' : '') +
-        (!exists ? '<span class="tag warn">目录不存在</span>' : '') +
+        (isDrive ? '<span class="tag">' + esc(t('磁盘')) + '</span>' : '') +
+        (!exists ? '<span class="tag warn">' + esc(t('目录不存在')) + '</span>' : '') +
       '</div>' +
       '<div class="btn-group" style="flex:none">' +
         (!exists
-          ? '<button class="btn sm primary" onclick="createMissingRoot(' + i + ')">立即创建</button>'
-          : '<button class="btn sm" onclick="openRootInOS(' + i + ')" title="在系统文件管理器中打开">打开</button>') +
-        '<button class="btn sm" onclick="copyRoot(' + i + ', this)">复制</button>' +
-        '<button class="btn sm danger" onclick="removeRoot(' + i + ')">移除</button>' +
+          ? '<button class="btn sm primary" onclick="createMissingRoot(' + i + ')">' + esc(t('立即创建')) + '</button>'
+          : '<button class="btn sm" onclick="openRootInOS(' + i + ')" title="' + esc(t('在系统文件管理器中打开')) + '">' + esc(t('打开')) + '</button>') +
+        '<button class="btn sm" onclick="copyRoot(' + i + ', this)">' + esc(t('复制')) + '</button>' +
+        '<button class="btn sm danger" onclick="removeRoot(' + i + ')">' + esc(t('移除')) + '</button>' +
       '</div>' +
     '</div>';
   }).join('');
@@ -1989,21 +2105,21 @@ function renderSettings() {
   const topWinBtn = document.getElementById('topToggleWindowBtn');
   if (topWinBtn) topWinBtn.style.display = d.platform === 'win32' ? '' : 'none';
   const topWinTxt = document.getElementById('topToggleWindowText');
-  if (topWinTxt) topWinTxt.textContent = d.hideWindow ? '显示窗口' : '隐藏窗口';
+  if (topWinTxt) topWinTxt.textContent = d.hideWindow ? t('显示窗口') : t('隐藏窗口');
   const skDisp = document.getElementById('secretKeyDisplay');
   if (skDisp) skDisp.textContent = state.revealed ? (d.secretKey || '') : '••••••••••••••••••••••••';
   const pinTag = document.getElementById('pinStatusTag');
-  pinTag.textContent = d.hasControlPin ? 'PIN 已启用' : 'PIN 未设置';
+  pinTag.textContent = d.hasControlPin ? t('PIN 已启用') : t('PIN 未设置');
   pinTag.className = 'tag ' + (d.hasControlPin ? 'ok' : '');
-  document.getElementById('envPathText').textContent = d.envFilePath || '从磁盘重新读取环境变量配置';
+  document.getElementById('envPathText').textContent = d.envFilePath || t('从磁盘重新读取环境变量配置');
 
   const engines = Array.isArray(d.engines) ? d.engines : [];
   const q = d.quota || {};
-  document.getElementById('quotaSummarySub').textContent = '总任务 ' + (q.totalTasks ?? 0) + ' · 运行中 ' + (q.runningTasks ?? 0) + ' · 已注册 Agent ' + (q.registeredAgents ?? 0);
+  document.getElementById('quotaSummarySub').textContent = t('总任务 {0} · 运行中 {1} · 已注册 Agent {2}', q.totalTasks ?? 0, q.runningTasks ?? 0, q.registeredAgents ?? 0);
   const toggleWrap = document.getElementById('enginesToggleWrap');
   const toggleBtn = document.getElementById('enginesToggleBtn');
   if (!engines.length) {
-    document.getElementById('enginesGrid').innerHTML = '<div class="empty" style="grid-column:1/-1;padding:16px">' + (d.slowReady === false ? '正在检测本地 CLI 引擎...' : '未检测到本地 CLI 引擎') + '</div>';
+    document.getElementById('enginesGrid').innerHTML = '<div class="empty" style="grid-column:1/-1;padding:16px">' + esc(d.slowReady === false ? t('正在检测本地 CLI 引擎...') : t('未检测到本地 CLI 引擎')) + '</div>';
     if (toggleWrap) toggleWrap.style.display = 'none';
   } else {
     const sorted = engines.slice().sort((a, b) => (b.available ? 1 : 0) - (a.available ? 1 : 0));
@@ -2015,13 +2131,13 @@ function renderSettings() {
       const label = e.label || e.engine || e.name || e.id || '-';
       return '<div class="engine-item" title="' + esc(e.executable || e.reason || '') + '">' +
         '<span class="engine-name">' + esc(label) + '</span>' +
-        '<span class="tag ' + (ok ? 'ok' : '') + '">' + (ok ? '可用' : '未安装') + '</span>' +
+        '<span class="tag ' + (ok ? 'ok' : '') + '">' + esc(ok ? t('可用') : t('未安装')) + '</span>' +
       '</div>';
     }).join('');
     if (toggleWrap && toggleBtn) {
       if (availCount > 0 && unavailCount > 0) {
         toggleWrap.style.display = '';
-        toggleBtn.textContent = state.showAllEngines ? '仅显示可用引擎' : ('展开未安装引擎 (' + unavailCount + ')');
+        toggleBtn.textContent = state.showAllEngines ? t('仅显示可用引擎') : t('展开未安装引擎 ({0})', unavailCount);
       } else {
         toggleWrap.style.display = 'none';
       }
@@ -2041,27 +2157,27 @@ function renderSettings() {
   const as = d.autostart || {};
   const asTag = document.getElementById('autostartTag');
   if (d.slowReady === false && !as.path && !as.installed) {
-    asTag.textContent = '检测中...';
+    asTag.textContent = t('检测中...');
     asTag.className = 'tag';
   } else {
-    asTag.textContent = as.installed ? '已安装自启' : '未安装自启';
+    asTag.textContent = as.installed ? t('已安装自启') : t('未安装自启');
     asTag.className = 'tag ' + (as.installed ? 'ok' : '');
   }
-  document.getElementById('autostartPath').textContent = as.path || '注册当前可执行文件随系统登录自动启动';
+  document.getElementById('autostartPath').textContent = as.path || t('注册当前可执行文件随系统登录自动启动');
   document.getElementById('autostartInstallBtn').style.display = as.installed ? 'none' : '';
   document.getElementById('autostartUninstallBtn').style.display = as.installed ? '' : 'none';
 
   // Collab nodes
   const nodes = Array.isArray(d.collabNodes) ? d.collabNodes : [];
   if (!nodes.length) {
-    document.getElementById('collabList').innerHTML = '<div class="empty" style="padding:16px">尚未添加协作节点</div>';
+    document.getElementById('collabList').innerHTML = '<div class="empty" style="padding:16px">' + esc(t('尚未添加协作节点')) + '</div>';
   } else {
     document.getElementById('collabList').innerHTML = nodes.map((n, i) =>
       '<div class="row">' +
         '<div style="min-width:0"><div class="row-title">' + esc(n.name) + '</div><div class="row-desc mono">' + esc(n.url) + '</div></div>' +
         '<div class="btn-group">' +
-          '<a class="btn sm" href="' + esc(n.url) + '" target="_blank" rel="noopener">打开</a>' +
-          '<button class="btn sm danger" onclick="removeCollab(' + i + ')">移除</button>' +
+          '<a class="btn sm" href="' + esc(n.url) + '" target="_blank" rel="noopener">' + esc(t('打开')) + '</a>' +
+          '<button class="btn sm danger" onclick="removeCollab(' + i + ')">' + esc(t('移除')) + '</button>' +
         '</div>' +
       '</div>'
     ).join('');
@@ -2105,7 +2221,7 @@ function renderSkills() {
   });
 
   document.getElementById('navSkillCount').textContent = enabledCnt > 0 ? (enabledCnt + '/' + all.length) : String(all.length);
-  document.getElementById('skillsCountLabel').textContent = '已启用 ' + enabledCnt + ' / 共 ' + all.length + ' 项（默认关闭，按需开启）';
+  document.getElementById('skillsCountLabel').textContent = t('已启用 {0} / 共 {1} 项（默认关闭，按需开启）', enabledCnt, all.length);
   const mTot = document.getElementById('skillMetricTotal');
   const mEn = document.getElementById('skillMetricEnabled');
   const mPin = document.getElementById('skillMetricPinned');
@@ -2119,10 +2235,10 @@ function renderSkills() {
   const tEn = document.getElementById('skillTabEnabled');
   const tPin = document.getElementById('skillTabPinned');
   const tDis = document.getElementById('skillTabDisabled');
-  if (tAll) tAll.textContent = '全部 (' + all.length + ')';
-  if (tEn) tEn.textContent = '已启用 (' + enabledCnt + ')';
-  if (tPin) tPin.textContent = '已置顶 (' + pinnedCnt + ')';
-  if (tDis) tDis.textContent = '已禁用 (' + disabledCnt + ')';
+  if (tAll) tAll.textContent = t('全部 ({0})', all.length);
+  if (tEn) tEn.textContent = t('已启用 ({0})', enabledCnt);
+  if (tPin) tPin.textContent = t('已置顶 ({0})', pinnedCnt);
+  if (tDis) tDis.textContent = t('已禁用 ({0})', disabledCnt);
   const disAllBtn = document.getElementById('skillDisableAllBtn');
   if (disAllBtn) disAllBtn.style.display = enabledCnt > 0 ? '' : 'none';
 
@@ -2135,7 +2251,7 @@ function renderSkills() {
   const chipsEl = document.getElementById('skillSourceChips');
   if (chipsEl) {
     if (sources.length > 0) {
-      let chipsHtml = '<button type="button" class="chip' + (skillState.source === 'all' ? ' active' : '') + '" onclick="setSkillSourceFilter(\'all\')">全部来源 <span class="tnum">' + all.length + '</span></button>';
+      let chipsHtml = '<button type="button" class="chip' + (skillState.source === 'all' ? ' active' : '') + '" onclick="setSkillSourceFilter(\'all\')">' + esc(t('全部来源')) + ' <span class="tnum">' + all.length + '</span></button>';
       sources.forEach((src, sIdx) => {
         const active = skillState.source === src.id;
         chipsHtml += '<button type="button" class="chip' + (active ? ' active' : '') + '" title="' + esc(src.dir || '') + '" onclick="setSkillSourceByIdx(' + sIdx + ')">' + esc(src.label || src.id) + ' <span class="tnum">' + (src.count || 0) + '</span></button>';
@@ -2167,9 +2283,9 @@ function renderSkills() {
 
   if (!rows.length) {
     const emptyMsg = (d.slowReady === false && !all.length)
-      ? '正在扫描本机技能...'
-      : '未发现匹配的技能，可点击右上角「重新扫描本机 Skills」刷新。';
-    document.getElementById('skillsList').innerHTML = '<div class="empty" style="padding:24px">' + emptyMsg + '</div>';
+      ? t('正在扫描本机技能...')
+      : t('未发现匹配的技能，可点击右上角「重新扫描本机 Skills」刷新。');
+    document.getElementById('skillsList').innerHTML = '<div class="empty" style="padding:24px">' + esc(emptyMsg) + '</div>';
     return;
   }
   document.getElementById('skillsList').innerHTML = rows.map(({ s, idx }) => {
@@ -2182,15 +2298,15 @@ function renderSkills() {
         '<div class="row-title">' +
           '<span class="mono" title="' + esc(s.path || '') + '">' + esc(name) + '</span>' +
           (s.source ? '<span class="tag">' + esc(s.source) + '</span>' : '') +
-          (isOn ? '<span class="tag ok">已启用</span>' : '<span class="tag">已禁用</span>') +
-          (isPin ? '<span class="tag ok">已置顶</span>' : '') +
+          (isOn ? '<span class="tag ok">' + esc(t('已启用')) + '</span>' : '<span class="tag">' + esc(t('已禁用')) + '</span>') +
+          (isPin ? '<span class="tag ok">' + esc(t('已置顶')) + '</span>' : '') +
         '</div>' +
         '<div class="row-desc" title="' + esc(s.path || '') + '">' + esc(s.description || s.path || '') + '</div>' +
       '</div>' +
       '<div class="btn-group" style="flex:none">' +
-        '<button type="button" class="btn sm" onclick="openSkillPreview(' + idx + ')">预览</button>' +
-        '<button type="button" class="btn sm" onclick="openSkillDirByIdx(' + idx + ')" title="在系统文件管理器中打开">目录</button>' +
-        '<button type="button" class="btn sm' + (isPin ? ' primary' : '') + '" onclick="toggleSkillPinByIdx(' + idx + ')">' + (isPin ? '取消置顶' : '置顶') + '</button>' +
+        '<button type="button" class="btn sm" onclick="openSkillPreview(' + idx + ')">' + esc(t('预览')) + '</button>' +
+        '<button type="button" class="btn sm" onclick="openSkillDirByIdx(' + idx + ')" title="' + esc(t('在系统文件管理器中打开')) + '">' + esc(t('目录')) + '</button>' +
+        '<button type="button" class="btn sm' + (isPin ? ' primary' : '') + '" onclick="toggleSkillPinByIdx(' + idx + ')">' + esc(isPin ? t('取消置顶') : t('置顶')) + '</button>' +
         '<button type="button" class="switch" role="switch" aria-checked="' + (isOn ? 'true' : 'false') + '" onclick="toggleSkillEnableByIdx(' + idx + ')"></button>' +
       '</div>' +
     '</div>';
@@ -2214,7 +2330,7 @@ async function rescanSkills() {
       state.data.skills = res.skills || [];
       state.data.skillSources = res.sources || [];
       renderSkills();
-      toast('扫描完成，共发现 ' + (res.skills || []).length + ' 项本机 Skills');
+      toast(t('扫描完成，共发现 {0} 项本机 Skills', (res.skills || []).length));
     }
   } catch (err) {
     toast(err.message || '扫描失败', true);
@@ -2228,18 +2344,18 @@ async function openSkillPreview(idx) {
   if (!sk) return;
   skillState.previewName = sk.name || '';
   skillState.previewPath = sk.path || '';
-  document.getElementById('skillPreviewTitle').textContent = sk.name || 'Skill 内容';
+  document.getElementById('skillPreviewTitle').textContent = sk.name || t('Skill 内容');
   document.getElementById('skillPreviewSource').textContent = sk.source || 'local';
   document.getElementById('skillPreviewPath').textContent = sk.path || '';
-  document.getElementById('skillPreviewBody').textContent = '正在加载 SKILL.md...';
+  document.getElementById('skillPreviewBody').textContent = t('正在加载 SKILL.md...');
   document.getElementById('skillPreviewModal').classList.add('open');
   try {
     const res = await api('/api/ui/admin/skills/read?name=' + encodeURIComponent(sk.name));
     if (res) {
-      document.getElementById('skillPreviewBody').textContent = res.content || '(空文件)';
+      document.getElementById('skillPreviewBody').textContent = res.content || t('(空文件)');
     }
   } catch (err) {
-    document.getElementById('skillPreviewBody').textContent = '读取失败：' + (err.message || '未知错误');
+    document.getElementById('skillPreviewBody').textContent = t('读取失败：{0}', err.message || t('未知错误'));
   }
 }
 
@@ -2336,7 +2452,7 @@ function batchSetSkills(enable) {
   });
   state.data.enabledSkills = Array.from(cur.values());
   renderSkills();
-  scheduleSkillSave(enable ? ('已启用当前列表 ' + names.length + ' 项技能') : ('已禁用当前列表 ' + names.length + ' 项技能'));
+  scheduleSkillSave(enable ? t('已启用当前列表 {0} 项技能', names.length) : t('已禁用当前列表 {0} 项技能', names.length));
 }
 
 function disableAllSkills() {
@@ -2382,7 +2498,7 @@ async function runMesh(action) {
       body: JSON.stringify({ action })
     });
     const r = res.result || {};
-    document.getElementById('meshResultText').textContent = (action === 'install' ? '安装完成：' : '卸载完成：') + JSON.stringify(r);
+    document.getElementById('meshResultText').textContent = (action === 'install' ? t('安装完成：') : t('卸载完成：')) + JSON.stringify(r);
     toast(action === 'install' ? 'Mesh 技能已同步' : 'Mesh 技能已卸载');
     loadAll(false);
   } catch (err) { toast(err.message || '操作失败', true); }
@@ -2441,28 +2557,28 @@ async function checkUpdates() {
   const applyBtn = document.getElementById('applyUpdateBtn');
   const checkBtn = document.getElementById('checkUpdateBtn');
   if (checkBtn) checkBtn.disabled = true;
-  el.textContent = '正在检查 GitHub Releases 最新版本...';
+  el.textContent = t('正在检查 GitHub Releases 最新版本...');
   try {
     const res = await api('/api/ui/admin/update-check');
     latestUpdateInfo = res;
     const latest = res.latestVersion || res.latestUpstream || res.currentVersion;
     if (res.hasUpdate) {
-      let msg = '发现新版本 <span class="mono">v' + esc(latest) + '</span>（当前 v' + esc(res.currentVersion) + '）';
+      let msg = esc(t('发现新版本')) + ' <span class="mono">v' + esc(latest) + '</span>' + esc(t('（当前 v{0}）', res.currentVersion));
       if (res.canSelfUpdate && res.assetName) {
         const mb = res.assetSize ? (' · ' + (res.assetSize / 1048576).toFixed(1) + ' MB') : '';
-        msg += ' · 可直接热更新（' + esc(res.assetName) + mb + '）';
+        msg += esc(t(' · 可直接热更新（{0}）', res.assetName + mb));
         if (applyBtn) applyBtn.style.display = '';
       } else if (res.releaseUrl) {
-        msg += ' · <a href="' + esc(res.releaseUrl) + '" target="_blank" rel="noopener" style="color:var(--focus)">查看 Release 页面</a>';
+        msg += ' · <a href="' + esc(res.releaseUrl) + '" target="_blank" rel="noopener" style="color:var(--focus)">' + esc(t('查看 Release 页面')) + '</a>';
         if (applyBtn) applyBtn.style.display = 'none';
       }
       el.innerHTML = msg;
     } else {
-      el.textContent = '已是最新版本（v' + latest + '，来源 ' + (res.repo || 'GitHub') + '）';
+      el.textContent = t('已是最新版本（v{0}，来源 {1}）', latest, res.repo || 'GitHub');
       if (applyBtn) applyBtn.style.display = 'none';
     }
   } catch (err) {
-    el.textContent = err.message || '检查更新失败';
+    el.textContent = err.message || t('检查更新失败');
   } finally {
     if (checkBtn) checkBtn.disabled = false;
   }
@@ -2476,7 +2592,7 @@ async function applySelfUpdate() {
   if (applyBtn) applyBtn.disabled = true;
   if (wrap) wrap.style.display = '';
   if (bar) bar.style.width = '5%';
-  if (ptxt) ptxt.textContent = '正在启动下载任务...';
+  if (ptxt) ptxt.textContent = t('正在启动下载任务...');
   try {
     await api('/api/ui/admin/update/apply', {
       method: 'POST',
@@ -2496,31 +2612,31 @@ async function applySelfUpdate() {
         if (st.state === 'downloading') {
           const dl = ((st.downloadedBytes || 0) / 1048576).toFixed(1);
           const tot = st.totalBytes ? (' / ' + (st.totalBytes / 1048576).toFixed(1) + ' MB') : '';
-          if (ptxt) ptxt.textContent = '正在下载更新包：' + dl + tot + ' (' + pct + '%)';
+          if (ptxt) ptxt.textContent = t('正在下载更新包：{0}', dl + tot + ' (' + pct + '%)');
         } else if (st.state === 'verifying') {
-          if (ptxt) ptxt.textContent = '正在校验可执行文件与 SHA-256...';
+          if (ptxt) ptxt.textContent = t('正在校验可执行文件与 SHA-256...');
         } else if (st.state === 'applying') {
-          if (ptxt) ptxt.textContent = '正在原子替换可执行文件...';
+          if (ptxt) ptxt.textContent = t('正在原子替换可执行文件...');
         } else if (st.state === 'restarting' || st.state === 'updated') {
           clearInterval(poll);
           if (bar) bar.style.width = '100%';
-          if (ptxt) ptxt.textContent = '更新完成，服务正在重启，等待自动重连...';
+          if (ptxt) ptxt.textContent = t('更新完成，服务正在重启，等待自动重连...');
           waitForServerBackOnline();
         } else if (st.state === 'error') {
           clearInterval(poll);
-          if (ptxt) ptxt.textContent = '更新失败：' + (st.error || '未知错误');
+          if (ptxt) ptxt.textContent = t('更新失败：{0}', st.error || t('未知错误'));
           toast(st.error || '更新失败', true);
           if (applyBtn) applyBtn.disabled = false;
         }
       } catch (_) {
         // Server likely restarting
         clearInterval(poll);
-        if (ptxt) ptxt.textContent = '服务重启中，正在等待重新上线...';
+        if (ptxt) ptxt.textContent = t('服务重启中，正在等待重新上线...');
         waitForServerBackOnline();
       }
     }, 500);
   } catch (err) {
-    if (ptxt) ptxt.textContent = err.message || '启动热更新失败';
+    if (ptxt) ptxt.textContent = err.message || t('启动热更新失败');
     toast(err.message || '启动热更新失败', true);
     if (applyBtn) applyBtn.disabled = false;
   }
@@ -2554,7 +2670,7 @@ function waitForServerBackOnline() {
         const r = await fetch(movedOrigin + '/health', { cache: 'no-store', mode: 'no-cors' });
         if (r.ok || r.type === 'opaque') {
           clearInterval(timer);
-          toast('服务已在端口 ' + targetPort + ' 重启上线，正在跳转');
+          toast(t('服务已在端口 {0} 重启上线，正在跳转', targetPort));
           setTimeout(() => { location.href = movedOrigin + location.pathname + (location.hash || ''); }, 400);
           return;
         }
@@ -2578,9 +2694,9 @@ function renderLogs() {
   const tAll = document.getElementById('logTabAll');
   const tOk = document.getElementById('logTabOk');
   const tErr = document.getElementById('logTabErr');
-  if (tAll) tAll.textContent = '全部 (' + events.length + ')';
-  if (tOk) tOk.textContent = '成功 (' + okCount + ')';
-  if (tErr) tErr.textContent = '失败 (' + errCount + ')';
+  if (tAll) tAll.textContent = t('全部 ({0})', events.length);
+  if (tOk) tOk.textContent = t('成功 ({0})', okCount);
+  if (tErr) tErr.textContent = t('失败 ({0})', errCount);
   const q = (document.getElementById('logSearch').value || '').trim().toLowerCase();
   const filtered = events.filter(e => {
     if (state.logFilter === 'ok' && !e.ok) return false;
@@ -2593,7 +2709,7 @@ function renderLogs() {
   });
   const tbody = document.getElementById('logsBody');
   if (!filtered.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty">暂无匹配的审计记录</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">' + esc(t('暂无匹配的审计记录')) + '</td></tr>';
     return;
   }
   tbody.innerHTML = filtered.map(e =>
@@ -2669,7 +2785,7 @@ async function applyPreset(mode) {
       body: JSON.stringify({ permissions: next })
     });
     await loadAll(false);
-    toast('已切换为「' + permPresets[mode].label + '」');
+    toast(t('已切换为「{0}」', t(permPresets[mode].label)));
   } catch (err) {
     toast(err.message || '切换失败', true);
   }
@@ -2692,7 +2808,7 @@ document.getElementById('addRootForm').addEventListener('submit', async (e) => {
     });
     input.value = '';
     await loadAll(false);
-    toast(parts.length > 1 ? ('已添加 ' + parts.length + ' 个授权目录') : '已添加授权目录');
+    toast(parts.length > 1 ? t('已添加 {0} 个授权目录', parts.length) : '已添加授权目录');
   } catch (err) {
     toast(err.message || '添加失败', true);
   }
@@ -2727,17 +2843,17 @@ async function createMissingRoot(idx) {
       body: JSON.stringify({ path: roots[idx] })
     });
     await loadAll(false);
-    toast('已创建文件夹 ' + roots[idx]);
+    toast(t('已创建文件夹 {0}', roots[idx]));
   } catch (err) {
     toast(err.message || '创建失败', true);
   }
 }
 
 function openConfirm(title, desc, onConfirm, confirmLabel) {
-  document.getElementById('modalTitle').textContent = title || '确认操作';
-  document.getElementById('modalDesc').textContent = desc || '';
+  document.getElementById('modalTitle').textContent = t(title || '确认操作');
+  document.getElementById('modalDesc').textContent = t(desc || '');
   const btn = document.getElementById('modalConfirmBtn');
-  btn.textContent = confirmLabel || '确认';
+  btn.textContent = t(confirmLabel || '确认');
   btn.onclick = async () => {
     closeModal();
     if (typeof onConfirm === 'function') await onConfirm();
@@ -2750,7 +2866,7 @@ function confirmClearAllRoots() {
   if (!count) return;
   openConfirm(
     '清空所有授权目录？',
-    '将移除当前全部 ' + count + ' 个授权目录（不会删除磁盘文件）。清空后外部客户端将无法读写本地文件，直到您重新添加目录或点击「一键加入本机所有盘」。',
+    t('将移除当前全部 {0} 个授权目录（不会删除磁盘文件）。清空后外部客户端将无法读写本地文件，直到您重新添加目录或点击「一键加入本机所有盘」。', count),
     clearAllRoots,
     '确认清空'
   );
@@ -2771,7 +2887,7 @@ function closeDirPicker() {
 
 async function browseDir(targetPath) {
   const listEl = document.getElementById('dirPickerList');
-  listEl.innerHTML = '<div class="empty" style="padding:24px"><span class="spin"></span> 正在读取目录...</div>';
+  listEl.innerHTML = '<div class="empty" style="padding:24px"><span class="spin"></span> ' + esc(t('正在读取目录...')) + '</div>';
   try {
     const res = await api('/api/ui/admin/browse-dirs?path=' + encodeURIComponent(targetPath || ''));
     if (!res) return;
@@ -2780,7 +2896,7 @@ async function browseDir(targetPath) {
     dirPicker.home = res.home || '';
     dirPicker.cwd = res.cwd || '';
     dirPicker.entries = res.entries || [];
-    document.getElementById('dirCurrentPath').textContent = dirPicker.path || '本机全部磁盘';
+    document.getElementById('dirCurrentPath').textContent = dirPicker.path || t('本机全部磁盘');
     document.getElementById('dirUpBtn').disabled = !dirPicker.path;
     document.getElementById('dirHomeBtn').disabled = !dirPicker.home;
     document.getElementById('dirMkdirBtn').disabled = !dirPicker.path;
@@ -2789,7 +2905,7 @@ async function browseDir(targetPath) {
     document.getElementById('dirFilterInput').value = '';
     renderDirPickerList();
   } catch (err) {
-    listEl.innerHTML = '<div class="empty" style="padding:24px;color:var(--err)">' + esc(err.message || '读取失败') + '</div>';
+    listEl.innerHTML = '<div class="empty" style="padding:24px;color:var(--err)">' + esc(err.message || t('读取失败')) + '</div>';
   }
 }
 
@@ -2798,7 +2914,7 @@ function renderDirPickerList() {
   const q = (document.getElementById('dirFilterInput').value || '').trim().toLowerCase();
   const filtered = dirPicker.entries.filter(e => !q || String(e.name || '').toLowerCase().includes(q));
   if (!filtered.length) {
-    listEl.innerHTML = '<div class="empty" style="padding:24px">' + (q ? '没有匹配的文件夹' : '该目录下没有子文件夹（可直接点击下方「授权当前目录」）') + '</div>';
+    listEl.innerHTML = '<div class="empty" style="padding:24px">' + esc(q ? t('没有匹配的文件夹') : t('该目录下没有子文件夹（可直接点击下方「授权当前目录」）')) + '</div>';
     return;
   }
   const allowedSet = new Set((state.data?.allowedRoots || []).map(x => String(x).toLowerCase()));
@@ -2808,8 +2924,8 @@ function renderDirPickerList() {
     return '<div class="dir-row" onclick="browseDir(dirPicker.entries[' + realIdx + '].path)">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:none;color:' + (e.kind === 'drive' ? 'var(--focus)' : 'var(--text-3)') + '"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>' +
       '<span class="dir-name mono">' + esc(e.name) + '</span>' +
-      (isAdded ? '<span class="tag ok">已授权</span>' : '') +
-      '<button type="button" class="btn sm" onclick="event.stopPropagation();authorizePathDirectly(dirPicker.entries[' + realIdx + '].path)">' + (isAdded ? '已加入' : '+ 授权') + '</button>' +
+      (isAdded ? '<span class="tag ok">' + esc(t('已授权')) + '</span>' : '') +
+      '<button type="button" class="btn sm" onclick="event.stopPropagation();authorizePathDirectly(dirPicker.entries[' + realIdx + '].path)">' + esc(isAdded ? t('已加入') : t('+ 授权')) + '</button>' +
     '</div>';
   }).join('');
 }
@@ -2828,7 +2944,7 @@ async function mkdirInPicker() {
       body: JSON.stringify({ path: full })
     });
     inp.value = '';
-    toast('已新建文件夹 ' + name);
+    toast(t('已新建文件夹 {0}', name));
     await browseDir(res.path || full);
   } catch (err) {
     toast(err.message || '新建失败', true);
@@ -2850,7 +2966,7 @@ async function authorizePathDirectly(targetPath) {
     });
     await loadAll(false);
     renderDirPickerList();
-    toast('已授权 ' + targetPath);
+    toast(t('已授权 {0}', targetPath));
   } catch (err) {
     toast(err.message || '授权失败', true);
   }
@@ -2926,7 +3042,7 @@ async function addSingleDrive(idx) {
       body: JSON.stringify({ allowedRoots: [...cur, drives[idx]] })
     });
     await loadAll(false);
-    toast('已加入 ' + drives[idx]);
+    toast(t('已加入 {0}', drives[idx]));
   } catch (err) {
     toast(err.message || '添加失败', true);
   }
@@ -3027,7 +3143,7 @@ document.getElementById('portForm').addEventListener('submit', async (e) => {
     await loadAll(false);
     const hint = document.getElementById('portRestartHint');
     if (hint) hint.style.display = '';
-    toast('已保存监听端口 ' + port + '（重启后生效）');
+    toast(t('已保存监听端口 {0}（重启后生效）', port));
   } catch (err) {
     toast(err.message || '保存端口失败', true);
   }
@@ -3067,7 +3183,7 @@ function toggleReveal() {
   const eyeOff = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>';
   document.querySelectorAll('.reveal-eye-btn').forEach(btn => {
     btn.setAttribute('aria-pressed', state.revealed ? 'true' : 'false');
-    btn.title = state.revealed ? '隐藏密钥' : '显示密钥';
+    btn.title = state.revealed ? t('隐藏密钥') : t('显示密钥');
     btn.innerHTML = state.revealed ? eyeOff : eyeOpen;
   });
   renderOverview();
@@ -3081,7 +3197,7 @@ function copyText(text, okMsg, btnEl) {
     if (btnEl && btnEl.tagName === 'BUTTON') {
       if (!btnEl.dataset.origText) btnEl.dataset.origText = btnEl.textContent;
       btnEl.classList.add('copied');
-      btnEl.textContent = '✓ 已复制';
+      btnEl.textContent = t('✓ 已复制');
       clearTimeout(btnEl._copyTimer);
       btnEl._copyTimer = setTimeout(() => {
         btnEl.classList.remove('copied');
@@ -3195,7 +3311,7 @@ function updateFileSharesFromState(shares) {
 
 async function loadFileDir(targetPath) {
   const listEl = document.getElementById('fileBrowserList');
-  if (listEl) listEl.innerHTML = '<div class="empty" style="padding:20px"><span class="spin"></span> 正在加载目录...</div>';
+  if (listEl) listEl.innerHTML = '<div class="empty" style="padding:20px"><span class="spin"></span> ' + esc(t('正在加载目录...')) + '</div>';
   try {
     const res = await api('/api/ui/admin/files/list?path=' + encodeURIComponent(targetPath || ''));
     if (!res) return;
@@ -3203,27 +3319,27 @@ async function loadFileDir(targetPath) {
     fileState.path = res.path || '';
     fileState.parent = res.parent || '';
     fileState.entries = Array.isArray(res.entries) ? res.entries : [];
-    document.getElementById('fileCurrentPath').textContent = fileState.path || '已授权根目录';
+    document.getElementById('fileCurrentPath').textContent = fileState.path || t('已授权根目录');
     document.getElementById('fileUpBtn').disabled = !fileState.path;
     const dz = document.getElementById('fileDropzone');
     const dzTitle = document.getElementById('fileDropzoneTitle');
     const dzDesc = document.getElementById('fileDropzoneDesc');
     if (fileState.path) {
-      document.getElementById('fileUploadTargetLabel').textContent = '目标目录：' + fileState.path;
+      document.getElementById('fileUploadTargetLabel').textContent = t('目标目录：{0}', fileState.path);
       if (dz) dz.classList.remove('disabled');
-      if (dzTitle) dzTitle.textContent = '点击选择文件，或将文件拖拽到此处上传';
-      if (dzDesc) dzDesc.textContent = '文件将保存到上方当前目录（单次最大 256 MB，需开启文件写入权限）';
+      if (dzTitle) dzTitle.textContent = t('点击选择文件，或将文件拖拽到此处上传');
+      if (dzDesc) dzDesc.textContent = t('文件将保存到上方当前目录（单次最大 256 MB，需开启文件写入权限）');
     } else {
-      document.getElementById('fileUploadTargetLabel').textContent = '请先在上方进入目标目录';
+      document.getElementById('fileUploadTargetLabel').textContent = t('请先在上方进入目标目录');
       if (dz) dz.classList.add('disabled');
-      if (dzTitle) dzTitle.textContent = '请先在上方点击进入目标文件夹';
-      if (dzDesc) dzDesc.textContent = '进入具体目录后即可点击或拖拽上传（单次最大 256 MB，需开启文件写入权限）';
+      if (dzTitle) dzTitle.textContent = t('请先在上方点击进入目标文件夹');
+      if (dzDesc) dzDesc.textContent = t('进入具体目录后即可点击或拖拽上传（单次最大 256 MB，需开启文件写入权限）');
     }
     const filterEl = document.getElementById('fileFilterInput');
     if (filterEl) filterEl.value = '';
     renderFileEntries();
   } catch (err) {
-    if (listEl) listEl.innerHTML = '<div class="empty" style="padding:20px;color:var(--err)">' + esc(err.message || '读取失败') + '</div>';
+    if (listEl) listEl.innerHTML = '<div class="empty" style="padding:20px;color:var(--err)">' + esc(err.message || t('读取失败')) + '</div>';
   }
 }
 
@@ -3233,7 +3349,7 @@ function renderFileEntries() {
   const q = (document.getElementById('fileFilterInput')?.value || '').trim().toLowerCase();
   const rows = fileState.entries.map((e, idx) => ({ e, idx })).filter(({ e }) => !q || String(e.name || '').toLowerCase().includes(q));
   if (!rows.length) {
-    listEl.innerHTML = '<div class="empty" style="padding:20px">' + (q ? '没有匹配的文件' : '当前目录为空') + '</div>';
+    listEl.innerHTML = '<div class="empty" style="padding:20px">' + esc(q ? t('没有匹配的文件') : t('当前目录为空')) + '</div>';
     return;
   }
   listEl.innerHTML = rows.map(({ e, idx }) => {
@@ -3243,7 +3359,7 @@ function renderFileEntries() {
           '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex:none;color:var(--focus)"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>' +
           '<span class="file-name mono">' + esc(e.name) + '</span>' +
         '</div>' +
-        '<span class="file-meta">目录 →</span>' +
+        '<span class="file-meta">' + esc(t('目录 →')) + '</span>' +
       '</div>';
     }
     return '<div class="file-row">' +
@@ -3253,8 +3369,8 @@ function renderFileEntries() {
       '</div>' +
       '<span class="file-meta mono tnum">' + formatBytes(e.size) + '</span>' +
       '<div class="btn-group" style="flex:none">' +
-        '<button type="button" class="btn sm" onclick="downloadFileByIdx(' + idx + ')">下载</button>' +
-        '<button type="button" class="btn sm primary" onclick="shareFileByIdx(' + idx + ', this)">生成链接</button>' +
+        '<button type="button" class="btn sm" onclick="downloadFileByIdx(' + idx + ')">' + esc(t('下载')) + '</button>' +
+        '<button type="button" class="btn sm primary" onclick="shareFileByIdx(' + idx + ', this)">' + esc(t('生成链接')) + '</button>' +
       '</div>' +
     '</div>';
   }).join('');
@@ -3301,10 +3417,10 @@ function renderFileShares() {
   const el = document.getElementById('fileSharesList');
   const lbl = document.getElementById('fileSharesCountLabel');
   const list = fileState.shares || [];
-  if (lbl) lbl.textContent = list.length + ' 个有效链接';
+  if (lbl) lbl.textContent = t('{0} 个有效链接', list.length);
   if (!el) return;
   if (!list.length) {
-    el.innerHTML = '<div class="empty" style="padding:20px">暂无有效临时下载链接。在上方文件列表中点击「生成链接」创建。</div>';
+    el.innerHTML = '<div class="empty" style="padding:20px">' + esc(t('暂无有效临时下载链接。在上方文件列表中点击「生成链接」创建。')) + '</div>';
     return;
   }
   el.innerHTML = list.map((s, idx) =>
@@ -3313,15 +3429,15 @@ function renderFileShares() {
         '<div class="row-title">' +
           '<span class="mono">' + esc(s.fileName) + '</span>' +
           '<span class="tag tnum">' + formatBytes(s.size) + '</span>' +
-          '<span class="tag tnum">已下载 ' + (s.downloads || 0) + (s.maxDownloads ? ('/' + s.maxDownloads) : '') + '</span>' +
+          '<span class="tag tnum">' + esc(t('已下载 {0}', (s.downloads || 0) + (s.maxDownloads ? ('/' + s.maxDownloads) : ''))) + '</span>' +
         '</div>' +
         '<div class="row-desc mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(s.url) + '">' + esc(s.url) + '</div>' +
-        '<div style="font-size:11.5px;color:var(--text-3);margin-top:2px">到期：' + esc(formatExpiry(s.expiresAt)) + '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-3);margin-top:2px">' + esc(t('到期：{0}', formatExpiry(s.expiresAt))) + '</div>' +
       '</div>' +
       '<div class="btn-group" style="flex:none">' +
-        '<button type="button" class="btn sm primary" onclick="copyShareUrlByIdx(' + idx + ', this)">复制链接</button>' +
-        '<a class="btn sm" href="' + esc(s.url) + '" target="_blank" rel="noopener">下载</a>' +
-        '<button type="button" class="btn sm danger" onclick="revokeFileShareByIdx(' + idx + ')">撤销</button>' +
+        '<button type="button" class="btn sm primary" onclick="copyShareUrlByIdx(' + idx + ', this)">' + esc(t('复制链接')) + '</button>' +
+        '<a class="btn sm" href="' + esc(s.url) + '" target="_blank" rel="noopener">' + esc(t('下载')) + '</a>' +
+        '<button type="button" class="btn sm danger" onclick="revokeFileShareByIdx(' + idx + ')">' + esc(t('撤销')) + '</button>' +
       '</div>' +
     '</div>'
   ).join('');
@@ -3355,7 +3471,7 @@ async function handleFileUploadSelection(fileList) {
   const statusEl = document.getElementById('fileUploadStatus');
   if (statusEl) {
     statusEl.style.display = '';
-    statusEl.innerHTML = '<span class="spin"></span> 正在上传 ' + fileList.length + ' 个文件至 <span class="mono">' + esc(targetDir) + '</span>...';
+    statusEl.innerHTML = '<span class="spin"></span> ' + esc(t('正在上传 {0} 个文件至', fileList.length)) + ' <span class="mono">' + esc(targetDir) + '</span>...';
   }
   const fd = new FormData();
   fd.append('dir', targetDir);
@@ -3363,12 +3479,12 @@ async function handleFileUploadSelection(fileList) {
   try {
     const res = await api('/api/ui/admin/files/upload', { method: 'POST', body: fd });
     const n = (res?.uploaded || []).length;
-    if (statusEl) statusEl.textContent = '上传成功：' + n + ' 个文件已保存至 ' + (res?.dir || targetDir);
-    toast('成功上传 ' + n + ' 个文件');
+    if (statusEl) statusEl.textContent = t('上传成功：{0} 个文件已保存至 {1}', n, res?.dir || targetDir);
+    toast(t('成功上传 {0} 个文件', n));
     document.getElementById('fileUploadInput').value = '';
     loadFileDir(res?.dir || targetDir);
   } catch (err) {
-    if (statusEl) statusEl.textContent = '上传失败：' + (err.message || '未知错误');
+    if (statusEl) statusEl.textContent = t('上传失败：{0}', err.message || t('未知错误'));
     toast(err.message || '上传失败', true);
   }
 }
@@ -3457,14 +3573,14 @@ function renderMcpServers() {
   const tOffline = document.getElementById('mcpTabOffline');
   const tErr = document.getElementById('mcpTabErr');
   const tOff = document.getElementById('mcpTabOff');
-  if (tAll) tAll.textContent = '全部 (' + list.length + ')';
-  if (tConn) tConn.textContent = '已连接 (' + connCnt + ')';
+  if (tAll) tAll.textContent = t('全部 ({0})', list.length);
+  if (tConn) tConn.textContent = t('已连接 ({0})', connCnt);
   if (tOffline) {
-    tOffline.textContent = '待启动 (' + offlineCnt + ')';
+    tOffline.textContent = t('待启动 ({0})', offlineCnt);
     tOffline.style.display = offlineCnt > 0 || mcpState.filter === 'offline' ? '' : 'none';
   }
-  if (tErr) tErr.textContent = '异常 (' + errCnt + ')';
-  if (tOff) tOff.textContent = '已停用 (' + offCnt + ')';
+  if (tErr) tErr.textContent = t('异常 ({0})', errCnt);
+  if (tOff) tOff.textContent = t('已停用 ({0})', offCnt);
   const disErrBtn = document.getElementById('mcpDisableErrBtn');
   if (disErrBtn) disErrBtn.style.display = errCnt > 0 ? '' : 'none';
   const disAllBtn = document.getElementById('mcpDisableAllBtn');
@@ -3472,7 +3588,7 @@ function renderMcpServers() {
 
   if (!list.length) {
     mcpState.filteredNames = [];
-    el.innerHTML = '<div class="empty">尚未挂载外部 MCP 服务。可点击右上角「+ 添加 MCP」、「粘贴 JSON 导入」或「扫描本机客户端」一键接入。</div>';
+    el.innerHTML = '<div class="empty">' + esc(t('尚未挂载外部 MCP 服务。可点击右上角「+ 添加 MCP」、「粘贴 JSON 导入」或「扫描本机客户端」一键接入。')) + '</div>';
     return;
   }
 
@@ -3489,7 +3605,7 @@ function renderMcpServers() {
   mcpState.filteredNames = rows.map(({ item }) => item.config?.name).filter(Boolean);
 
   if (!rows.length) {
-    el.innerHTML = '<div class="empty" style="padding:20px">当前筛选条件下暂无 MCP 服务</div>';
+    el.innerHTML = '<div class="empty" style="padding:20px">' + esc(t('当前筛选条件下暂无 MCP 服务')) + '</div>';
     return;
   }
 
@@ -3497,7 +3613,7 @@ function renderMcpServers() {
     const cfg = item.config || {};
     const name = cfg.name || '';
     const st = item.status || 'disabled';
-    const stLabel = st === 'connected' ? '已连接' : st === 'connecting' ? '连接中...' : st === 'offline' ? '待启动' : st === 'error' ? '异常' : '已停用';
+    const stLabel = st === 'connected' ? t('已连接') : st === 'connecting' ? t('连接中...') : st === 'offline' ? t('待启动') : st === 'error' ? t('异常') : t('已停用');
     const stClass = st === 'connected' ? 'ok' : st === 'error' ? 'err' : st === 'connecting' ? 'warn' : '';
     const target = cfg.transport === 'stdio'
       ? (cfg.command + (cfg.args && cfg.args.length ? ' ' + cfg.args.join(' ') : ''))
@@ -3509,26 +3625,26 @@ function renderMcpServers() {
     let toolsHtml = '';
     if (isExp && tools.length > 0) {
       const tq = (mcpState.toolQuery[name] || '').trim().toLowerCase();
-      const filteredTools = tools.map((t, tIdx) => ({ t, tIdx })).filter(({ t }) =>
-        !tq || String(t.prefixedName || '').toLowerCase().includes(tq) || String(t.description || '').toLowerCase().includes(tq)
+      const filteredTools = tools.map((tool, tIdx) => ({ tool, tIdx })).filter(({ tool }) =>
+        !tq || String(tool.prefixedName || '').toLowerCase().includes(tq) || String(tool.description || '').toLowerCase().includes(tq)
       );
       toolsHtml = '<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg)">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
-          '<input id="mcpToolSearch_' + idx + '" class="input" type="text" value="' + esc(mcpState.toolQuery[name] || '') + '" placeholder="筛选工具名或描述..." oninput="setMcpToolQuery(' + idx + ',this.value)" style="height:28px;max-width:240px;font-size:12px" />' +
+          '<input id="mcpToolSearch_' + idx + '" class="input" type="text" value="' + esc(mcpState.toolQuery[name] || '') + '" placeholder="' + esc(t('筛选工具名或描述...')) + '" oninput="setMcpToolQuery(' + idx + ',this.value)" style="height:28px;max-width:240px;font-size:12px" />' +
           '<div class="btn-group">' +
-            '<button type="button" class="btn sm" style="height:26px;font-size:11.5px" onclick="setAllMcpTools(' + idx + ',true)">全选</button>' +
-            '<button type="button" class="btn sm" style="height:26px;font-size:11.5px" onclick="setAllMcpTools(' + idx + ',false)">全不选</button>' +
+            '<button type="button" class="btn sm" style="height:26px;font-size:11.5px" onclick="setAllMcpTools(' + idx + ',true)">' + esc(t('全选')) + '</button>' +
+            '<button type="button" class="btn sm" style="height:26px;font-size:11.5px" onclick="setAllMcpTools(' + idx + ',false)">' + esc(t('全不选')) + '</button>' +
           '</div>' +
         '</div>' +
-        (filteredTools.length ? filteredTools.map(({ t, tIdx }) =>
+        (filteredTools.length ? filteredTools.map(({ tool, tIdx }) =>
           '<label style="display:flex;align-items:flex-start;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);cursor:pointer">' +
-            '<input type="checkbox" ' + (t.enabled ? 'checked' : '') + ' onchange="toggleMcpTool(' + idx + ',' + tIdx + ',this.checked)" style="margin-top:3px" />' +
+            '<input type="checkbox" ' + (tool.enabled ? 'checked' : '') + ' onchange="toggleMcpTool(' + idx + ',' + tIdx + ',this.checked)" style="margin-top:3px" />' +
             '<div style="min-width:0">' +
-              '<div class="mono" style="font-size:12.5px">' + esc(t.prefixedName) + '</div>' +
-              (t.description ? '<div style="font-size:12px;color:var(--text-3)">' + esc(t.description) + '</div>' : '') +
+              '<div class="mono" style="font-size:12.5px">' + esc(tool.prefixedName) + '</div>' +
+              (tool.description ? '<div style="font-size:12px;color:var(--text-3)">' + esc(tool.description) + '</div>' : '') +
             '</div>' +
           '</label>'
-        ).join('') : '<div class="empty" style="padding:12px">无匹配工具</div>') +
+        ).join('') : '<div class="empty" style="padding:12px">' + esc(t('无匹配工具')) + '</div>') +
       '</div>';
     }
 
@@ -3536,7 +3652,7 @@ function renderMcpServers() {
     let errHtml = '';
     if (st === 'offline') {
       errHtml = '<div style="margin-top:8px;padding:6px 10px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg);color:var(--text-3);font-size:12px">' +
-        '目标端口未监听，宿主应用启动后将自动连接' +
+        esc(t('目标端口未监听，宿主应用启动后将自动连接')) +
       '</div>';
     } else if (st === 'error' && fullErr.trim()) {
       const firstLine = fullErr.trim().split(/\r?\n/)[0];
@@ -3545,8 +3661,8 @@ function renderMcpServers() {
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
           '<span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">' + esc(firstLine) + '</span>' +
           '<div class="btn-group" style="flex:none">' +
-            (isCmdMissing ? '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="openMcpModal(' + idx + ')">修改命令</button>' : '') +
-            '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="toggleMcpErr(' + idx + ')">' + (isErrExp ? '收起' : '详情') + '</button>' +
+            (isCmdMissing ? '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="openMcpModal(' + idx + ')">' + esc(t('修改命令')) + '</button>' : '') +
+            '<button type="button" class="btn sm" style="height:22px;padding:0 8px;font-size:11px" onclick="toggleMcpErr(' + idx + ')">' + esc(isErrExp ? t('收起') : t('详情')) + '</button>' +
           '</div>' +
         '</div>' +
         (isErrExp ? '<pre class="mono" style="margin:6px 0 0;white-space:pre-wrap;word-break:break-all;max-height:160px;overflow:auto">' + esc(fullErr.trim()) + '</pre>' : '') +
@@ -3559,16 +3675,16 @@ function renderMcpServers() {
           '<div class="row-title">' +
             '<span>' + esc(name) + '</span>' +
             '<span class="tag mono">' + esc(cfg.transport || 'stdio') + '</span>' +
-            '<span class="tag ' + stClass + '">' + stLabel + '</span>' +
-            (st === 'connected' ? '<span class="tag tnum">' + (item.enabledToolCount || 0) + '/' + (item.toolCount || 0) + ' 工具</span>' : '') +
+            '<span class="tag ' + stClass + '">' + esc(stLabel) + '</span>' +
+            (st === 'connected' ? '<span class="tag tnum">' + esc(t('{0}/{1} 工具', item.enabledToolCount || 0, item.toolCount || 0)) + '</span>' : '') +
           '</div>' +
           '<div class="row-desc mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(target) + '">' + esc(target) + '</div>' +
         '</div>' +
         '<div class="btn-group" style="flex:none">' +
-          (tools.length > 0 ? '<button type="button" class="btn sm" onclick="toggleMcpExpand(' + idx + ')">' + (isExp ? '收起工具' : '工具 (' + tools.length + ')') + '</button>' : '') +
-          '<button type="button" class="btn sm" onclick="reconnectMcpByIdx(' + idx + ')">重连</button>' +
-          '<button type="button" class="btn sm" onclick="openMcpModal(' + idx + ')">编辑</button>' +
-          '<button type="button" class="btn sm danger" onclick="confirmDeleteMcp(' + idx + ')">删除</button>' +
+          (tools.length > 0 ? '<button type="button" class="btn sm" onclick="toggleMcpExpand(' + idx + ')">' + esc(isExp ? t('收起工具') : t('工具 ({0})', tools.length)) + '</button>' : '') +
+          '<button type="button" class="btn sm" onclick="reconnectMcpByIdx(' + idx + ')">' + esc(t('重连')) + '</button>' +
+          '<button type="button" class="btn sm" onclick="openMcpModal(' + idx + ')">' + esc(t('编辑')) + '</button>' +
+          '<button type="button" class="btn sm danger" onclick="confirmDeleteMcp(' + idx + ')">' + esc(t('删除')) + '</button>' +
           '<button type="button" class="switch" role="switch" aria-checked="' + (cfg.enabled ? 'true' : 'false') + '" onclick="toggleMcpServer(' + idx + ')"></button>' +
         '</div>' +
       '</div>' +
@@ -3610,7 +3726,7 @@ async function setAllMcpTools(idx, enableAll) {
       body: JSON.stringify({ name: item.config.name, disabledTools })
     });
     await loadMcpServers();
-    toast(enableAll ? ('已全选 ' + item.config.name + ' 的工具') : ('已取消勾选 ' + item.config.name + ' 的全部工具'));
+    toast(enableAll ? t('已全选 {0} 的工具', item.config.name) : t('已取消勾选 {0} 的全部工具', item.config.name));
   } catch (err) {
     toast(err.message || '批量更新工具失败', true);
   }
@@ -3648,17 +3764,17 @@ async function batchToggleMcpNames(names, enabled, msg) {
 
 function batchToggleMcp(enabled) {
   const names = mcpState.filteredNames || [];
-  batchToggleMcpNames(names, enabled, enabled ? ('正在启用 ' + names.length + ' 个 MCP') : ('已停用 ' + names.length + ' 个 MCP'));
+  batchToggleMcpNames(names, enabled, enabled ? t('正在启用 {0} 个 MCP', names.length) : t('已停用 {0} 个 MCP', names.length));
 }
 
 function disableAllMcp() {
   const names = (mcpState.servers || []).filter(s => s.config && s.config.enabled).map(s => s.config.name);
-  batchToggleMcpNames(names, false, '已停用全部 ' + names.length + ' 个 MCP');
+  batchToggleMcpNames(names, false, t('已停用全部 {0} 个 MCP', names.length));
 }
 
 function disableAllErrorMcp() {
   const names = (mcpState.servers || []).filter(s => s.status === 'error' && s.config && s.config.enabled).map(s => s.config.name);
-  batchToggleMcpNames(names, false, '已停用 ' + names.length + ' 个异常 MCP');
+  batchToggleMcpNames(names, false, t('已停用 {0} 个异常 MCP', names.length));
 }
 
 function toggleMcpExpand(idx) {
@@ -3678,7 +3794,7 @@ function updateMcpTransportFields() {
 function openMcpModal(idx) {
   const editing = typeof idx === 'number' && mcpState.servers[idx];
   const cfg = editing ? (mcpState.servers[idx].config || {}) : {};
-  document.getElementById('mcpModalTitle').textContent = editing ? ('编辑 MCP：' + cfg.name) : '添加外部 MCP 服务';
+  document.getElementById('mcpModalTitle').textContent = editing ? t('编辑 MCP：{0}', cfg.name) : t('添加外部 MCP 服务');
   document.getElementById('mcpPrevName').value = editing ? (cfg.name || '') : '';
   document.getElementById('mcpNameInput').value = cfg.name || '';
   document.getElementById('mcpPrefixInput').value = cfg.prefix || '';
@@ -3734,7 +3850,7 @@ async function testMcpForm() {
   const server = collectMcpFormServer();
   if (!server.name) { toast('请填写服务名称', true); return; }
   const btn = document.getElementById('mcpTestBtn');
-  if (btn) { btn.disabled = true; btn.textContent = '测试中...'; }
+  if (btn) { btn.disabled = true; btn.textContent = t('测试中...'); }
   try {
     const res = await api('/api/ui/admin/mcp/test', {
       method: 'POST',
@@ -3742,14 +3858,14 @@ async function testMcpForm() {
       body: JSON.stringify({ server })
     });
     if (res.ok) {
-      toast('连接成功：发现 ' + (res.toolCount || 0) + ' 个工具（' + (res.latencyMs || 0) + ' ms）');
+      toast(t('连接成功：发现 {0} 个工具（{1} ms）', res.toolCount || 0, res.latencyMs || 0));
     } else {
-      toast('连接失败：' + (res.error || '未知错误'), true);
+      toast(t('连接失败：{0}', res.error || t('未知错误')), true);
     }
   } catch (err) {
     toast(err.message || '测试失败', true);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '测试连接'; }
+    if (btn) { btn.disabled = false; btn.textContent = t('测试连接'); }
   }
 }
 
@@ -3770,9 +3886,9 @@ async function saveMcpForm() {
     closeMcpModal();
     await loadMcpServers();
     if (res.server && res.server.status === 'error') {
-      toast('已保存，但连接失败：' + (res.server.lastError || '请查看错误详情'), true);
+      toast(t('已保存，但连接失败：{0}', res.server.lastError || t('请查看错误详情')), true);
     } else {
-      toast('已保存 MCP 服务 ' + name);
+      toast(t('已保存 MCP 服务 {0}', name));
     }
   } catch (err) {
     toast(err.message || '保存失败', true);
@@ -3845,7 +3961,7 @@ function reconnectMcpByIdx(idx) {
 
 async function reconnectMcp(name) {
   try {
-    toast(name ? ('正在重连 ' + name + '...') : '正在重连全部 MCP...');
+    toast(name ? t('正在重连 {0}...', name) : '正在重连全部 MCP...');
     const res = await api('/api/ui/admin/mcp/reconnect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3854,7 +3970,7 @@ async function reconnectMcp(name) {
     mcpState.servers = res.servers || [];
     updateMcpNavBadge(res.summary);
     renderMcpServers();
-    if (res.warning) toast('重连异常：' + res.warning, true);
+    if (res.warning) toast(t('重连异常：{0}', res.warning), true);
     else toast('重连完成');
   } catch (err) {
     toast(err.message || '重连失败', true);
@@ -3865,7 +3981,7 @@ function confirmDeleteMcp(idx) {
   const item = mcpState.servers[idx];
   if (!item || !item.config) return;
   const name = item.config.name;
-  openConfirm('移除外部 MCP？', '将停止并移除外部 MCP 服务「' + name + '」（不会删除你的本地程序文件）。', async () => {
+  openConfirm('移除外部 MCP？', t('将停止并移除外部 MCP 服务「{0}」（不会删除你的本地程序文件）。', name), async () => {
     try {
       await api('/api/ui/admin/mcp/delete', {
         method: 'POST',
@@ -3873,7 +3989,7 @@ function confirmDeleteMcp(idx) {
         body: JSON.stringify({ name })
       });
       await loadMcpServers();
-      toast('已移除 ' + name);
+      toast(t('已移除 {0}', name));
     } catch (err) {
       toast(err.message || '移除失败', true);
     }
@@ -3902,7 +4018,7 @@ async function submitMcpImport() {
     closeMcpImportModal();
     await loadMcpServers();
     setTimeout(loadMcpServers, 1800);
-    toast('已导入 ' + (res.imported || []).length + ' 个 MCP 服务');
+    toast(t('已导入 {0} 个 MCP 服务', (res.imported || []).length));
   } catch (err) {
     toast(err.message || '导入失败', true);
   }
@@ -3910,7 +4026,7 @@ async function submitMcpImport() {
 
 async function openMcpDiscoverModal() {
   const listEl = document.getElementById('mcpDiscoverList');
-  listEl.innerHTML = '<div class="empty" style="padding:20px">正在扫描本机客户端配置...</div>';
+  listEl.innerHTML = '<div class="empty" style="padding:20px">' + esc(t('正在扫描本机客户端配置...')) + '</div>';
   document.getElementById('mcpDiscoverModal').classList.add('open');
   try {
     const res = await api('/api/ui/admin/mcp/discover');
@@ -3918,7 +4034,7 @@ async function openMcpDiscoverModal() {
     const existing = new Set((mcpState.servers || []).map(x => String(x.config?.name || '').toLowerCase()));
     mcpState.discovered = [];
     if (!sources.length) {
-      listEl.innerHTML = '<div class="empty" style="padding:20px">未在本机常见客户端中发现可导入的外部 MCP 配置。</div>';
+      listEl.innerHTML = '<div class="empty" style="padding:20px">' + esc(t('未在本机常见客户端中发现可导入的外部 MCP 配置。')) + '</div>';
       return;
     }
     let html = '';
@@ -3938,8 +4054,8 @@ async function openMcpDiscoverModal() {
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
               '<span class="mono" style="font-weight:600">' + esc(s.name) + '</span>' +
               '<span class="tag mono">' + esc(s.transport || 'stdio') + '</span>' +
-              (isAvail ? '<span class="tag ok">可执行</span>' : '<span class="tag warn">' + esc(s.issue || '路径缺失') + '</span>') +
-              (isExisting ? '<span class="tag">已导入</span>' : '') +
+              (isAvail ? '<span class="tag ok">' + esc(t('可执行')) + '</span>' : '<span class="tag warn">' + esc(s.issue || t('路径缺失')) + '</span>') +
+              (isExisting ? '<span class="tag">' + esc(t('已导入')) + '</span>' : '') +
             '</div>' +
             '<div class="mono" style="font-size:12px;color:var(--text-3);word-break:break-all">' + esc(target) + '</div>' +
           '</div>' +
@@ -3949,7 +4065,7 @@ async function openMcpDiscoverModal() {
     });
     listEl.innerHTML = html;
   } catch (err) {
-    listEl.innerHTML = '<div class="empty" style="padding:20px;color:var(--err)">' + esc(err.message || '扫描失败') + '</div>';
+    listEl.innerHTML = '<div class="empty" style="padding:20px;color:var(--err)">' + esc(err.message || t('扫描失败')) + '</div>';
   }
 }
 
@@ -3992,7 +4108,7 @@ async function submitMcpDiscover() {
     });
     closeMcpDiscoverModal();
     await loadMcpServers();
-    toast('已导入 ' + (res.imported || []).length + ' 个本机 MCP 服务');
+    toast(t('已导入 {0} 个本机 MCP 服务', (res.imported || []).length));
   } catch (err) {
     toast(err.message || '导入失败', true);
   }
@@ -4047,7 +4163,7 @@ function switchSection(sec, skipHash) {
   const activeMobile = document.querySelector('#mobileNav .nav-btn.active');
   if (activeMobile && activeMobile.scrollIntoView) activeMobile.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   window.scrollTo({ top: 0 });
-  document.getElementById('topTitle').textContent = sectionTitles[sec] || '控制台';
+  document.getElementById('topTitle').textContent = t(sectionTitles[sec] || '控制台');
   if (sec === 'files' && !fileState.loaded) {
     loadFileDir('');
     loadFileShares();
@@ -4095,7 +4211,7 @@ function cycleTheme() {
   const cur = localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto';
   const next = cur === 'auto' ? 'dark' : (cur === 'dark' ? 'light' : 'auto');
   setTheme(next);
-  toast('主题已切换：' + (next === 'dark' ? '深色' : next === 'light' ? '浅色' : '跟随系统'));
+  toast(t('主题已切换：{0}', t(next === 'dark' ? '深色' : next === 'light' ? '浅色' : '跟随系统')));
 }
 document.querySelectorAll('#themeSeg button').forEach(b => b.addEventListener('click', () => setTheme(b.dataset.theme)));
 setTheme(localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto');
@@ -4106,6 +4222,8 @@ setInterval(() => {
   document.getElementById('mUptime').textContent = formatUptime(state.uptimeBase + elapsed);
 }, 1000);
 
+renderLangSelectors();
+applyI18n(document.body);
 renderTunnel();
 loadAll(false);
 </script>

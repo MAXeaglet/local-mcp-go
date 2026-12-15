@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 const (
@@ -186,14 +187,14 @@ func preflightDiscovered(sc ServerConfig) DiscoveredServer {
 	if sc.Transport == "stdio" {
 		if _, err := ResolveCommandPath(sc.Command); err != nil {
 			ds.Available = false
-			ds.Issue = "命令未找到: " + sc.Command
+			ds.Issue = i18n.T("mcpclient.issue.cmd_not_found", sc.Command)
 			return ds
 		}
 		// Check --directory / cwd if specified
 		if sc.Cwd != "" {
 			if st, err := os.Stat(sc.Cwd); err != nil || !st.IsDir() {
 				ds.Available = false
-				ds.Issue = "工作目录不存在: " + sc.Cwd
+				ds.Issue = i18n.T("mcpclient.issue.cwd_not_found", sc.Cwd)
 				return ds
 			}
 		}
@@ -202,7 +203,7 @@ func preflightDiscovered(sc ServerConfig) DiscoveredServer {
 				dir := sc.Args[i+1]
 				if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 					ds.Available = false
-					ds.Issue = "参数目录不存在: " + dir
+					ds.Issue = i18n.T("mcpclient.issue.arg_dir_not_found", dir)
 					return ds
 				}
 			}

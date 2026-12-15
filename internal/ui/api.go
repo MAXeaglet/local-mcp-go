@@ -19,6 +19,7 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/agents"
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
 )
@@ -167,11 +168,12 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 	// Root browser portal page
 	if p == "/" && core.IsBrowserHTMLRequest(r) {
 		s := u.config.State()
+		lang := i18n.ResolveRequest(s.UILanguage, r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
-			_, _ = w.Write([]byte(core.RenderPortalPage(s.ServerName, s.DeviceID, s.Version)))
+			_, _ = w.Write([]byte(core.RenderPortalPage(s.ServerName, s.DeviceID, s.Version, lang)))
 		}
 		return true
 	}
@@ -197,10 +199,12 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 
 	// Browser Management Console (/admin)
 	if p == "/admin" || p == "/admin/" {
+		s := u.config.State()
+		lang := i18n.ResolveRequest(s.UILanguage, r)
 		if !u.isUIAuthenticated(w, r) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(core.RenderAuthLoginPage(u.config.State().ServerName, "/admin", "")))
+			_, _ = w.Write([]byte(core.RenderAuthLoginPage(s.ServerName, "/admin", "", lang)))
 			return true
 		}
 		// Strip ?secret-key= from browser URL once session cookie is issued
@@ -208,12 +212,11 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 			http.Redirect(w, r, "/admin", http.StatusFound)
 			return true
 		}
-		s := u.config.State()
 		_ = u.getAdminSlowSnapshot()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		WriteAdminConsoleHTML(w, s.ServerName, s.Version)
+		WriteAdminConsoleHTML(w, s.ServerName, s.Version, s.UILanguage, lang)
 		return true
 	}
 
@@ -226,6 +229,15 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 			w.Header().Set(k, v)
 		}
 		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+
+	if r.Method == http.MethodGet && p == "/api/ui/i18n" {
+		s := u.config.State()
+		lang := i18n.ResolveRequest(s.UILanguage, r)
+		payload := i18n.InitPayload(s.UILanguage, lang)
+		payload["ok"] = true
+		core.SendJSON(w, http.StatusOK, payload, nil)
 		return true
 	}
 
@@ -275,6 +287,8 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	s := u.config.State()
+	lang := i18n.ResolveRequest(s.UILanguage, r)
+	t := func(key string, args ...any) string { return i18n.TLang(lang, key, args...) }
 
 	switch {
 	case r.Method == http.MethodGet && p == "/api/ui/ping":
@@ -305,8 +319,11 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"deviceId":       s.DeviceID,
-			"serverName":     s.ServerName,
-			"version":        s.Version,
+			"serverName":       s.ServerName,
+			"uiLanguage":       s.UILanguage,
+			"resolvedLanguage": lang,
+			"languages":        i18n.Languages(),
+			"version":          s.Version,
 			"platform":       s.Platform,
 			"executablePath": exePath,
 			"port":           s.Port,
@@ -366,20 +383,29 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			Port              *int            `json:"port"`
 			AutoOpenBrowser   *bool           `json:"autoOpenBrowser"`
 			HideWindow        *bool           `json:"hideWindow"`
+			UILanguage        *string         `json:"uiLanguage"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
 			return
 		}
 		if body.Port != nil && (*body.Port < 1 || *body.Port > 65535) {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "端口号必须在 1 - 65535 之间"}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.invalid_port")}, nil)
 			return
+		}
+		var nextLang string
+		if body.UILanguage != nil {
+			nextLang = i18n.NormalizeSetting(*body.UILanguage)
+			if nextLang == "" {
+				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.invalid_language")}, nil)
+				return
+			}
 		}
 		var nextSecret string
 		if body.SecretKey != nil {
 			nextSecret = strings.TrimSpace(*body.SecretKey)
 			if nextSecret == "" || strings.ContainsAny(nextSecret, " \t\r\n") {
-				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "连接鉴权密钥不能为空，且不能包含空白字符"}, nil)
+				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.invalid_secret_empty_ws")}, nil)
 				return
 			}
 		}
@@ -390,7 +416,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 				for _, dir := range normalizedRoots {
 					if _, err := os.Stat(dir); os.IsNotExist(err) {
 						if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
-							core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("创建目录失败 %s: %v", dir, mkErr)}, nil)
+							core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.mkdir_failed", dir, mkErr)}, nil)
 							return
 						}
 					}
@@ -446,13 +472,32 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			if body.HideWindow != nil {
 				st.HideWindow = *body.HideWindow
 			}
+			if body.UILanguage != nil {
+				st.UILanguage = nextLang
+			}
 		})
+		if body.UILanguage != nil {
+			i18n.SetDefault(nextLang)
+			cookieVal := nextLang
+			maxAge := 365 * 24 * 3600
+			if nextLang == "auto" {
+				cookieVal = ""
+				maxAge = -1
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     "lmcp_lang",
+				Value:    cookieVal,
+				Path:     "/",
+				MaxAge:   maxAge,
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
 		if body.SecretKey != nil {
 			u.config.SetSecretKey(nextSecret)
 			u.auth.IssueUISessionCookie(w, r)
 		}
 		if err := u.config.PersistToEnv(); err != nil {
-			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": t("api.err.save_env_failed", err.Error())}, nil)
 			return
 		}
 		if body.HideWindow != nil {
@@ -465,7 +510,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/save":
 		if err := u.config.PersistToEnv(); err != nil {
-			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": t("api.err.save_env_failed", err.Error())}, nil)
 			return
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{
@@ -492,7 +537,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		nextKey := strings.TrimSpace(body.SecretKey)
 		if nextKey != "" {
 			if strings.ContainsAny(nextKey, " \t\r\n") {
-				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "连接鉴权密钥不能包含空白字符"}, nil)
+				core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.invalid_secret_ws")}, nil)
 				return
 			}
 		} else {
@@ -502,7 +547,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		u.config.SetSecretKey(nextKey)
 		if err := u.config.PersistToEnv(); err != nil {
-			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": t("api.err.save_env_failed", err.Error())}, nil)
 			return
 		}
 		u.auth.IssueUISessionCookie(w, r)
@@ -516,7 +561,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		u.tunnel.SaveOptions(req)
 		if err := u.config.PersistToEnv(); err != nil {
-			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存隧道配置失败: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": t("api.err.save_tunnel_failed", err.Error())}, nil)
 			return
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": u.tunnel.Snapshot(), "savedAt": time.Now().Format(time.RFC3339)}, nil)
@@ -535,7 +580,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := u.config.PersistToEnv(); err != nil {
-			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存配置到 .env 失败: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": t("api.err.save_env_failed", err.Error())}, nil)
 			return
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": snap, "savedAt": time.Now().Format(time.RFC3339)}, nil)
@@ -659,7 +704,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/api/ui/admin/skills/read":
 		target := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("name")))
 		if target == "" {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少 skill name"}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.missing_skill_name")}, nil)
 			return
 		}
 		_, skills, _ := core.DiscoverSkillsDetailed(s)
@@ -680,11 +725,11 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "未找到该 Skill"}, nil)
+		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": t("api.err.skill_not_found")}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/skills/open":
 		if !s.AllowOpen {
-			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "已禁止打开本地目录 (ALLOW_OPEN=0)"}, nil)
+			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": t("api.err.open_disabled")}, nil)
 			return
 		}
 		var req struct {
@@ -706,7 +751,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "未找到该 Skill"}, nil)
+		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": t("api.err.skill_not_found")}, nil)
 
 	// File Transfer & Share Link APIs
 	case r.Method == http.MethodGet && p == "/api/ui/admin/files/list":
@@ -737,7 +782,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		dirEntries, err := os.ReadDir(resolved)
 		if err != nil {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "读取目录失败: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.read_dir_failed", err.Error())}, nil)
 			return
 		}
 		type fileItem struct {
@@ -797,12 +842,12 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/files/upload":
 		if !s.AllowWrites {
-			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "文件写入已被禁止 (ALLOW_WRITES=0)"}, nil)
+			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": t("api.err.writes_disabled")}, nil)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "解析上传数据失败: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.parse_upload_failed", err.Error())}, nil)
 			return
 		}
 		defer func() {
@@ -821,7 +866,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		files := r.MultipartForm.File["file"]
 		if len(files) == 0 {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "未收到上传文件"}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.no_upload_file")}, nil)
 			return
 		}
 		uploaded := make([]map[string]any, 0, len(files))
@@ -883,7 +928,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		defer f.Close()
 		info, err := f.Stat()
 		if err != nil || info.IsDir() {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无法直接下载目录"}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.download_dir_unsupported")}, nil)
 			return
 		}
 		fileName := filepath.Base(resolved)
@@ -1140,7 +1185,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		dirEntries, err := os.ReadDir(abs)
 		if err != nil {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无法读取目录: " + err.Error()}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.read_dir_failed", err.Error())}, nil)
 			return
 		}
 		items := make([]map[string]any, 0, len(dirEntries))
@@ -1181,7 +1226,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		target := strings.TrimSpace(body.Path)
 		if target == "" {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "目录路径不能为空"}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.dir_path_empty")}, nil)
 			return
 		}
 		abs, err := filepath.Abs(core.ExpandHome(target))
@@ -1197,7 +1242,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/open-path":
 		if !s.AllowOpen {
-			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "已禁止打开本地目录 (ALLOW_OPEN=0)"}, nil)
+			core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": t("api.err.open_disabled")}, nil)
 			return
 		}
 		var body struct {
@@ -1209,11 +1254,11 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		target := strings.TrimSpace(body.Path)
 		if target == "" {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "路径不能为空"}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.path_empty")}, nil)
 			return
 		}
 		if _, err := os.Stat(target); err != nil {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "目标路径不存在: " + target}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.path_not_found", target)}, nil)
 			return
 		}
 		if err := tools.OpenInOS(target); err != nil {
@@ -1249,7 +1294,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/restart":
 		if !core.TriggerRestart() {
-			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "当前运行模式不支持自动重启，请手动重启进程"}, nil)
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.restart_unsupported")}, nil)
 			return
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true}, nil)

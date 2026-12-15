@@ -13,6 +13,7 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/agents"
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
 	"github.com/ssesweb/local-mcp-go/internal/sessions"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
@@ -272,9 +273,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if core.IsBrowserHTMLRequest(r) {
+		lang := i18n.ResolveRequest(st.UILanguage, r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(core.RenderNotFoundPage(st.ServerName, p)))
+		_, _ = w.Write([]byte(core.RenderNotFoundPage(st.ServerName, p, lang)))
 		return
 	}
 	core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not Found"}, nil)

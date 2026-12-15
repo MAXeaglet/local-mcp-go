@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 const (
@@ -602,16 +604,20 @@ func (a *AuthService) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		}
 		if !a.ValidateSecretKeyString(secret) {
 			a.RecordLoginResult(ip, false)
+			st := a.config.State()
+			lang := i18n.ResolveRequest(st.UILanguage, r)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(RenderOAuthAuthorizePage(a.config.State().ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, "Invalid secret key")))
+			_, _ = w.Write([]byte(RenderOAuthAuthorizePage(st.ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, i18n.TLang(lang, "page.oauth.err_invalid_secret"), lang)))
 			return
 		}
 		if a.config.State().RequireOAuthApprovalPin && a.config.HasConfiguredControlPin() && !constantTimeEquals(pin, a.config.State().ControlPin) {
 			a.RecordLoginResult(ip, false)
+			st := a.config.State()
+			lang := i18n.ResolveRequest(st.UILanguage, r)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(RenderOAuthAuthorizePage(a.config.State().ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, "Invalid control PIN")))
+			_, _ = w.Write([]byte(RenderOAuthAuthorizePage(st.ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, i18n.TLang(lang, "page.oauth.err_invalid_pin"), lang)))
 			return
 		}
 		a.RecordLoginResult(ip, true)
@@ -672,9 +678,11 @@ func (a *AuthService) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	st := a.config.State()
+	lang := i18n.ResolveRequest(st.UILanguage, r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(RenderOAuthAuthorizePage(a.config.State().ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, "")))
+	_, _ = w.Write([]byte(RenderOAuthAuthorizePage(st.ServerName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, "", lang)))
 }
 
 // HandleToken implements POST /oauth/token (authorization_code + PKCE S256).

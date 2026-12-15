@@ -5,6 +5,8 @@ import (
 	"html"
 	"net/http"
 	"strings"
+
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 )
 
 // AssetLinksPath is the Android App Links declaration endpoint.
@@ -208,7 +210,8 @@ function bindEyeToggle(btnId, inputId) {
 `
 
 // RenderAuthLoginPage renders a clean, modern login page for the Admin Console.
-func RenderAuthLoginPage(serverName, nextPath, errorMsg string) string {
+func RenderAuthLoginPage(serverName, nextPath, errorMsg, lang string) string {
+	t := func(key string, args ...any) string { return i18n.TLang(lang, key, args...) }
 	escServer := html.EscapeString(serverName)
 	escNext := html.EscapeString(nextPath)
 	errBlock := ""
@@ -216,11 +219,11 @@ func RenderAuthLoginPage(serverName, nextPath, errorMsg string) string {
 		errBlock = fmt.Sprintf(`<div class="alert">%s</div>`, html.EscapeString(errorMsg))
 	}
 	return fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN">
+<html lang="%s">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>验证身份 · %s</title>
+<title>%s</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="icon" type="image/png" href="/favicon.png" />
 %s
@@ -232,31 +235,31 @@ func RenderAuthLoginPage(serverName, nextPath, errorMsg string) string {
     <div class="mark">%s</div>
     <div>
       <div class="brand-name">%s</div>
-      <div class="brand-sub">LocalMCP 安全访问验证</div>
+      <div class="brand-sub">%s</div>
     </div>
   </div>
   <div class="card">
     <div class="card-body">
-      <h1>连接到本机节点</h1>
-      <p class="desc">请输入 Secret Key，或直接粘贴完整的 MCP 连接地址，系统将自动提取密钥并建立 30 天安全会话。</p>
+      <h1>%s</h1>
+      <p class="desc">%s</p>
       <form id="f">
         <div class="field">
           <label for="key">Secret Key</label>
           <div class="input-wrap">
-            <input id="key" class="has-btn" name="key" type="password" autocomplete="current-password" placeholder="粘贴 secret-key 或完整连接地址" required autofocus />
-            <button type="button" class="eye" id="toggleEye" aria-label="显示或隐藏密钥" aria-pressed="false">
+            <input id="key" class="has-btn" name="key" type="password" autocomplete="current-password" placeholder="%s" required autofocus />
+            <button type="button" class="eye" id="toggleEye" aria-label="%s" aria-pressed="false">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
-          <div class="hint-pill" id="urlHint">已识别连接地址，提交时自动提取密钥</div>
+          <div class="hint-pill" id="urlHint">%s</div>
         </div>
-        <button id="submitBtn" class="btn" type="submit">继续</button>
+        <button id="submitBtn" class="btn" type="submit">%s</button>
         <div id="err" aria-live="polite">%s</div>
       </form>
     </div>
     <div class="card-foot">
-      <span>HttpOnly 签名会话保护</span>
-      <a href="/">返回入口</a>
+      <span>%s</span>
+      <a href="/">%s</a>
     </div>
   </div>
 </div>
@@ -267,6 +270,10 @@ const keyEl = document.getElementById('key');
 const errEl = document.getElementById('err');
 const btn = document.getElementById('submitBtn');
 const urlHint = document.getElementById('urlHint');
+const MSG_SUBMIT = %q;
+const MSG_SUBMITTING = %q;
+const MSG_INVALID = %q;
+const MSG_UNREACHABLE = %q;
 bindEyeToggle('toggleEye', 'key');
 keyEl.addEventListener('input', () => {
   const v = keyEl.value.trim();
@@ -282,7 +289,7 @@ f.addEventListener('submit', async (e) => {
   const key = keyEl.value.trim();
   if (!key) return;
   btn.disabled = true;
-  btn.innerHTML = '<span class="spin"></span><span>验证中...</span>';
+  btn.innerHTML = '<span class="spin"></span><span>' + MSG_SUBMITTING + '</span>';
   try {
     const res = await fetch('/api/ui/login', {
       method: 'POST',
@@ -296,35 +303,56 @@ f.addEventListener('submit', async (e) => {
     }
     const box = document.createElement('div');
     box.className = 'alert';
-    box.textContent = data.error || '密钥无效，请检查后重试';
+    box.textContent = data.error || MSG_INVALID;
     errEl.appendChild(box);
   } catch {
     const box = document.createElement('div');
     box.className = 'alert';
-    box.textContent = '无法连接到本地服务，请确认进程仍在运行';
+    box.textContent = MSG_UNREACHABLE;
     errEl.appendChild(box);
   }
   btn.disabled = false;
-  btn.textContent = '继续';
+  btn.textContent = MSG_SUBMIT;
 });
 </script>
 </body>
-</html>`, escServer, sharedThemeInitScript, sharedAuthCSS, brandLogoSVG, escServer, errBlock, eyeToggleScript, escNext)
+</html>`,
+		html.EscapeString(i18n.HTMLTag(lang)),
+		html.EscapeString(t("page.login.title", serverName)),
+		sharedThemeInitScript, sharedAuthCSS, brandLogoSVG, escServer,
+		html.EscapeString(t("page.login.subtitle")),
+		html.EscapeString(t("page.login.heading")),
+		html.EscapeString(t("page.login.desc")),
+		html.EscapeString(t("page.login.placeholder")),
+		html.EscapeString(t("page.login.toggle_secret")),
+		html.EscapeString(t("page.login.url_hint")),
+		html.EscapeString(t("page.login.submit")),
+		errBlock,
+		html.EscapeString(t("page.login.footer_security")),
+		html.EscapeString(t("page.login.back_home")),
+		eyeToggleScript,
+		t("page.login.submit"),
+		t("page.login.submitting"),
+		t("page.login.err_invalid_key"),
+		t("page.login.err_unreachable"),
+		escNext,
+	)
 }
 
 // RenderOAuthAuthorizePage renders the OAuth 2.1 consent page.
-func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, errMsg string) string {
+func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChallenge, codeChallengeMethod, errMsg, lang string) string {
+	t := func(key string, args ...any) string { return i18n.TLang(lang, key, args...) }
 	escServer := html.EscapeString(serverName)
 	errBlock := ""
 	if errMsg != "" {
 		errBlock = fmt.Sprintf(`<div class="alert" style="margin:0 0 16px">%s</div>`, html.EscapeString(errMsg))
 	}
 	return fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN">
+<html lang="%s">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>授权确认 · %s</title>
+<title>%s</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="icon" type="image/png" href="/favicon.png" />
 %s
@@ -336,17 +364,17 @@ func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChal
     <div class="mark">%s</div>
     <div>
       <div class="brand-name">%s</div>
-      <div class="brand-sub">OAuth 2.1 · PKCE 授权确认</div>
+      <div class="brand-sub">%s</div>
     </div>
   </div>
   <div class="card">
     <div class="card-body">
-      <h1>允许客户端接入本机？</h1>
-      <p class="desc">外部 MCP 客户端正在请求访问此节点的工具能力。请核对以下应用信息并输入密钥确认授权。</p>
+      <h1>%s</h1>
+      <p class="desc">%s</p>
       <div class="meta-box">
-        <div class="meta-row"><span class="meta-k">客户端 ID</span><span class="meta-v" title="%s">%s</span></div>
-        <div class="meta-row"><span class="meta-k">回调地址</span><span class="meta-v" title="%s">%s</span></div>
-        <div class="meta-row"><span class="meta-k">校验方式</span><span class="meta-v">%s</span></div>
+        <div class="meta-row"><span class="meta-k">%s</span><span class="meta-v" title="%s">%s</span></div>
+        <div class="meta-row"><span class="meta-k">%s</span><span class="meta-v" title="%s">%s</span></div>
+        <div class="meta-row"><span class="meta-k">%s</span><span class="meta-v">%s</span></div>
       </div>
       %s
       <form id="oauthForm" method="POST" action="/oauth/authorize">
@@ -358,24 +386,24 @@ func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChal
         <div class="field">
           <label for="sk">Secret Key</label>
           <div class="input-wrap">
-            <input id="sk" class="has-btn" type="password" name="secret_key" placeholder="输入本机 Secret Key" required autofocus/>
-            <button type="button" class="eye" id="toggleSk" aria-label="显示或隐藏密钥" aria-pressed="false">
+            <input id="sk" class="has-btn" type="password" name="secret_key" placeholder="%s" required autofocus/>
+            <button type="button" class="eye" id="toggleSk" aria-label="%s" aria-pressed="false">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
         </div>
         <div class="field">
-          <label for="pin">Control PIN <span style="font-weight:400;color:var(--text-3)">(如已启用)</span></label>
+          <label for="pin">Control PIN <span style="font-weight:400;color:var(--text-3)">%s</span></label>
           <div class="input-wrap">
-            <input id="pin" class="has-btn" type="password" name="control_pin" placeholder="可选"/>
-            <button type="button" class="eye" id="togglePin" aria-label="显示或隐藏 PIN" aria-pressed="false">
+            <input id="pin" class="has-btn" type="password" name="control_pin" placeholder="%s"/>
+            <button type="button" class="eye" id="togglePin" aria-label="%s" aria-pressed="false">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
         </div>
         <div class="btn-row">
-          <a class="btn secondary" href="/" style="flex:1">取消</a>
-          <button id="oauthSubmit" class="btn" type="submit" style="flex:2">批准并连接</button>
+          <a class="btn secondary" href="/" style="flex:1">%s</a>
+          <button id="oauthSubmit" class="btn" type="submit" style="flex:2">%s</button>
         </div>
       </form>
     </div>
@@ -383,19 +411,28 @@ func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChal
 </div>
 <script>
 %s
+const MSG_APPROVING = %q;
 bindEyeToggle('toggleSk', 'sk');
 bindEyeToggle('togglePin', 'pin');
 document.getElementById('oauthForm').addEventListener('submit', () => {
   const b = document.getElementById('oauthSubmit');
   b.disabled = true;
-  b.innerHTML = '<span class="spin"></span><span>正在授权...</span>';
+  b.innerHTML = '<span class="spin"></span><span>' + MSG_APPROVING + '</span>';
 });
 </script>
 </body>
 </html>`,
-		escServer, sharedThemeInitScript, sharedAuthCSS, brandLogoSVG, escServer,
+		html.EscapeString(i18n.HTMLTag(lang)),
+		html.EscapeString(t("page.oauth.title", serverName)),
+		sharedThemeInitScript, sharedAuthCSS, brandLogoSVG, escServer,
+		html.EscapeString(t("page.oauth.subtitle")),
+		html.EscapeString(t("page.oauth.heading")),
+		html.EscapeString(t("page.oauth.desc")),
+		html.EscapeString(t("page.oauth.client_id")),
 		html.EscapeString(clientID), html.EscapeString(clientID),
+		html.EscapeString(t("page.oauth.redirect_uri")),
 		html.EscapeString(redirectURI), html.EscapeString(redirectURI),
+		html.EscapeString(t("page.oauth.challenge_method")),
 		html.EscapeString(codeChallengeMethod),
 		errBlock,
 		html.EscapeString(clientID),
@@ -403,15 +440,24 @@ document.getElementById('oauthForm').addEventListener('submit', () => {
 		html.EscapeString(state),
 		html.EscapeString(codeChallenge),
 		html.EscapeString(codeChallengeMethod),
+		html.EscapeString(t("page.oauth.secret_placeholder")),
+		html.EscapeString(t("page.oauth.toggle_secret")),
+		html.EscapeString(t("page.oauth.pin_optional_hint")),
+		html.EscapeString(t("page.oauth.pin_placeholder")),
+		html.EscapeString(t("page.oauth.toggle_pin")),
+		html.EscapeString(t("page.oauth.cancel")),
+		html.EscapeString(t("page.oauth.approve")),
 		eyeToggleScript,
+		t("page.oauth.approving"),
 	)
 }
 
 // RenderPortalPage renders the root browser landing page linking to the Management Console.
-func RenderPortalPage(serverName, deviceID, version string) string {
+func RenderPortalPage(serverName, deviceID, version, lang string) string {
+	t := func(key string, args ...any) string { return i18n.TLang(lang, key, args...) }
 	escServer := html.EscapeString(serverName)
 	return fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN">
+<html lang="%s">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
@@ -430,10 +476,10 @@ func RenderPortalPage(serverName, deviceID, version string) string {
           <div class="mark">%s</div>
           <div>
             <div class="brand-name">%s</div>
-            <div class="brand-sub">纯 Go 本地 MCP 代理与多引擎编排节点</div>
+            <div class="brand-sub">%s</div>
           </div>
         </div>
-        <span class="pill"><span class="dot"></span>运行中</span>
+        <span class="pill"><span class="dot"></span>%s</span>
       </div>
       <div class="tiles" style="grid-template-columns:1fr">
         <a class="tile" href="/admin">
@@ -444,8 +490,8 @@ func RenderPortalPage(serverName, deviceID, version string) string {
             <span class="tile-arr" aria-hidden="true">→</span>
           </div>
           <div>
-            <div class="tile-title">管理控制台</div>
-            <div class="tile-desc">配置 MCP 接入地址、公网隧道、权限开关、授权目录与审计日志。</div>
+            <div class="tile-title">%s</div>
+            <div class="tile-desc">%s</div>
           </div>
         </a>
       </div>
@@ -457,13 +503,24 @@ func RenderPortalPage(serverName, deviceID, version string) string {
   </div>
 </div>
 </body>
-</html>`, escServer, sharedThemeInitScript, sharedAuthCSS, brandLogoSVG, escServer, html.EscapeString(deviceID), html.EscapeString(version))
+</html>`,
+		html.EscapeString(i18n.HTMLTag(lang)),
+		escServer, sharedThemeInitScript, sharedAuthCSS, brandLogoSVG, escServer,
+		html.EscapeString(t("page.portal.subtitle")),
+		html.EscapeString(t("page.portal.running")),
+		html.EscapeString(t("page.portal.console_title")),
+		html.EscapeString(t("page.portal.console_desc")),
+		html.EscapeString(deviceID), html.EscapeString(version),
+	)
 }
 
 // RenderNotFoundPage renders a clean 404 HTML page for browser requests.
-func RenderNotFoundPage(serverName, reqPath string) string {
+func RenderNotFoundPage(serverName, reqPath, lang string) string {
+	t := func(key string, args ...any) string { return i18n.TLang(lang, key, args...) }
+	pathSpan := fmt.Sprintf(`<span class="mono" style="color:var(--text)">%s</span>`, html.EscapeString(reqPath))
+	descHTML := fmt.Sprintf(html.EscapeString(t("page.notfound.desc")), pathSpan)
 	return fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN">
+<html lang="%s">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
@@ -478,17 +535,24 @@ func RenderNotFoundPage(serverName, reqPath string) string {
   <div class="card">
     <div class="card-body">
       <div class="mono" style="font-size:12px;color:var(--text-3);margin-bottom:8px;letter-spacing:.04em">HTTP 404</div>
-      <h1>找不到请求的页面</h1>
-      <p class="desc">路径 <span class="mono" style="color:var(--text)">%s</span> 在当前节点上不存在。</p>
+      <h1>%s</h1>
+      <p class="desc">%s</p>
       <div class="btn-row">
-        <a class="btn secondary" href="/">返回入口</a>
-        <a class="btn" href="/admin">打开控制台</a>
+        <a class="btn secondary" href="/">%s</a>
+        <a class="btn" href="/admin">%s</a>
       </div>
     </div>
   </div>
 </div>
 </body>
-</html>`, html.EscapeString(serverName), sharedThemeInitScript, sharedAuthCSS, html.EscapeString(reqPath))
+</html>`,
+		html.EscapeString(i18n.HTMLTag(lang)),
+		html.EscapeString(serverName), sharedThemeInitScript, sharedAuthCSS,
+		html.EscapeString(t("page.notfound.heading")),
+		descHTML,
+		html.EscapeString(t("page.notfound.back_home")),
+		html.EscapeString(t("page.notfound.open_console")),
+	)
 }
 
 // IsBrowserHTMLRequest returns true if the client accepts text/html on GET/HEAD.

@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/ssesweb/local-mcp-go/internal/i18n"
 	"github.com/ssesweb/local-mcp-go/internal/tools"
 )
 
@@ -231,17 +232,17 @@ func showMenu(hwnd uintptr, cfg Config) {
 		u16, _ := syscall.UTF16PtrFromString(label)
 		procAppendMenuW.Call(menu, mfString, id, uintptr(unsafe.Pointer(u16)))
 	}
-	addItem(cmdOpenAdmin, "打开管理控制台 (/admin)")
-	addItem(cmdCopyMcpURL, "复制 MCP 连接地址")
+	addItem(cmdOpenAdmin, i18n.T("tray.open_admin"))
+	addItem(cmdCopyMcpURL, i18n.T("tray.copy_mcp_url"))
 	if cfg.OnToggleWindow != nil {
-		label := "隐藏运行窗口"
+		label := i18n.T("tray.hide_window")
 		if cfg.IsWindowVisible != nil && !cfg.IsWindowVisible() {
-			label = "显示运行窗口"
+			label = i18n.T("tray.show_window")
 		}
 		addItem(cmdToggleWindow, label)
 	}
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-	addItem(cmdQuit, "退出 LocalMCP")
+	addItem(cmdQuit, i18n.T("tray.quit"))
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))

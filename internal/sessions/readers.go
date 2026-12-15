@@ -554,10 +554,18 @@ func scanGenericDirSessions(engine, transport, rootDir string, supportsPush bool
 	})
 }
 
-var peekReaderPool = sync.Pool{
-	New: func() any {
-		return bufio.NewReaderSize(bytes.NewReader(nil), 8*1024)
-	},
+var peekReaderPool = make(chan *bufio.Reader, 1)
+
+func init() {
+	core.RegisterMemoryCleanup(func() {
+		for {
+			select {
+			case <-peekReaderPool:
+			default:
+				return
+			}
+		}
+	})
 }
 
 type peekLineEnvelope struct {
@@ -590,11 +598,19 @@ func peekJSONLSession(path string) (title, cwd, preview, model string) {
 	}
 	defer f.Close()
 
-	br := peekReaderPool.Get().(*bufio.Reader)
-	br.Reset(f)
+	var br *bufio.Reader
+	select {
+	case br = <-peekReaderPool:
+		br.Reset(f)
+	default:
+		br = bufio.NewReaderSize(f, 8*1024)
+	}
 	defer func() {
 		br.Reset(bytes.NewReader(nil))
-		peekReaderPool.Put(br)
+		select {
+		case peekReaderPool <- br:
+		default:
+		}
 	}()
 
 	for linesRead := 0; linesRead < 40; linesRead++ {
@@ -705,7 +721,7 @@ func ReadSessionDetail(summary SessionSummary, limit int) SessionDetail {
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 16*1024), 8*1024*1024)
+	scanner.Buffer(make([]byte, 0, 4*1024), 8*1024*1024)
 	idx := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

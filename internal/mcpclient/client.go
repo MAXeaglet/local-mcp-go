@@ -698,7 +698,7 @@ func decodeRPCReply(body []byte) (json.RawMessage, error) {
 
 func extractRPCReplyFromSSE(body []byte, expectedID int64) (json.RawMessage, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	scanner.Buffer(make([]byte, 0, 4*1024), 16*1024*1024)
 	var lastResult json.RawMessage
 	var lastErr error
 	for scanner.Scan() {

@@ -27,14 +27,17 @@ func RegisterMemoryCleanup(fn func()) {
 	memCleanupMu.Unlock()
 }
 
-// ConfigureMemoryProfile tunes Go's GC and soft memory limit for minimal resident footprint
-// unless explicitly overridden by GOGC / GOMEMLIMIT environment variables.
+// ConfigureMemoryProfile tunes Go's runtime/GC for minimal committed and resident footprint
+// unless explicitly overridden by environment variables.
 func ConfigureMemoryProfile() {
+	if os.Getenv("GOMAXPROCS") == "" && runtime.GOMAXPROCS(0) > 2 {
+		runtime.GOMAXPROCS(2)
+	}
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(35)
+		debug.SetGCPercent(20)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(8 << 20)
+		debug.SetMemoryLimit(4 << 20)
 	}
 }
 

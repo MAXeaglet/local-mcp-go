@@ -556,7 +556,7 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 			return
 		}
 		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		sc.Buffer(make([]byte, 0, 4*1024), 4*1024*1024)
 		for sc.Scan() {
 			line := sc.Text()
 			chunk := line + "\n"

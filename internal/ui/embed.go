@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 )
 
 // publicFS embeds static icons and presets used by the management console (/admin).
@@ -16,25 +18,30 @@ import (
 //go:embed all:public
 var publicFS embed.FS
 
-var cachedAssetVersion string
+var (
+	assetVersionOnce   sync.Once
+	cachedAssetVersion string
+)
 
-func init() {
-	h := sha256.New()
-	_ = fs.WalkDir(publicFS, "public", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if b, err := publicFS.ReadFile(p); err == nil {
-			h.Write([]byte(p))
-			h.Write(b)
-		}
-		return nil
-	})
-	cachedAssetVersion = hex.EncodeToString(h.Sum(nil))[:12]
-}
-
-// AssetVersion returns a deterministic cache-busting hash of embedded UI assets.
+// AssetVersion returns a deterministic cache-busting hash of embedded UI assets, computed lazily.
 func AssetVersion() string {
+	assetVersionOnce.Do(func() {
+		h := sha256.New()
+		_ = fs.WalkDir(publicFS, "public", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			f, err := publicFS.Open(p)
+			if err != nil {
+				return nil
+			}
+			_, _ = io.WriteString(h, p)
+			_, _ = io.Copy(h, f)
+			_ = f.Close()
+			return nil
+		})
+		cachedAssetVersion = hex.EncodeToString(h.Sum(nil))[:12]
+	})
 	return cachedAssetVersion
 }
 

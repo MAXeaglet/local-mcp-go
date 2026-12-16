@@ -40,6 +40,8 @@ func normalizeInspectMode(mode string) string {
 		return "tree"
 	case "find":
 		return "find"
+	case "interactive", "elements", "buttons":
+		return "interactive"
 	default:
 		return strings.TrimSpace(mode)
 	}
@@ -152,14 +154,15 @@ func buildDesktopCuaTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"mode":        map[string]any{"type": "string", "enum": []string{"windows", "tree", "find"}},
-					"app":         map[string]any{"type": "string"},
-					"title":       map[string]any{"type": "string"},
-					"hwnd":        map[string]any{"type": "integer"},
-					"query":       map[string]any{"type": "string"},
-					"controlType": map[string]any{"type": "string"},
-					"maxDepth":    map[string]any{"type": "integer", "minimum": 1, "maximum": 12},
-					"maxNodes":    map[string]any{"type": "integer", "minimum": 10, "maximum": 500},
+					"mode":         map[string]any{"type": "string", "enum": []string{"windows", "tree", "find", "interactive"}},
+					"app":          map[string]any{"type": "string"},
+					"title":        map[string]any{"type": "string"},
+					"hwnd":         map[string]any{"type": "integer"},
+					"query":        map[string]any{"type": "string"},
+					"controlType":  map[string]any{"type": "string"},
+					"maxDepth":     map[string]any{"type": "integer", "minimum": 1, "maximum": 32},
+					"maxNodes":     map[string]any{"type": "integer", "minimum": 10, "maximum": 500},
+					"includeEmpty": map[string]any{"type": "boolean"},
 				},
 			},
 			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
@@ -286,13 +289,14 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 
 				if androidBridgeURL() != "" {
 					res, err := callAndroidBridgeJSON(ctx, "/inspect", map[string]any{
-						"mode":        mode,
-						"app":         strArg(args, "app"),
-						"title":       strArg(args, "title"),
-						"query":       strArg(args, "query"),
-						"controlType": strArg(args, "controlType"),
-						"maxDepth":    intArg(args, "maxDepth", 8),
-						"maxNodes":    intArg(args, "maxNodes", 150),
+						"mode":         mode,
+						"app":          strArg(args, "app"),
+						"title":        strArg(args, "title"),
+						"query":        strArg(args, "query"),
+						"controlType":  strArg(args, "controlType"),
+						"maxDepth":     intArg(args, "maxDepth", 20),
+						"maxNodes":     intArg(args, "maxNodes", 150),
+						"includeEmpty": boolArg(args, "includeEmpty", false),
 					})
 					if err != nil {
 						return core.ErrorResult(err)
@@ -324,7 +328,7 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 				"type":     "object",
 				"required": []string{"action"},
 				"properties": map[string]any{
-					"action":       map[string]any{"type": "string", "enum": []string{"invoke", "click", "set_value", "toggle", "select", "focus", "close", "minimize", "maximize", "restore"}},
+					"action":       map[string]any{"type": "string", "enum": []string{"invoke", "click", "long_click", "swipe", "scroll", "set_value", "toggle", "select", "focus", "close", "minimize", "maximize", "restore", "back", "home", "recents", "notifications", "keyevent"}},
 					"hwnd":         map[string]any{"type": "integer"},
 					"app":          map[string]any{"type": "string"},
 					"title":        map[string]any{"type": "string"},
@@ -334,6 +338,10 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 					"value":        map[string]any{"type": "string"},
 					"x":            map[string]any{"type": "integer"},
 					"y":            map[string]any{"type": "integer"},
+					"endX":         map[string]any{"type": "integer"},
+					"endY":         map[string]any{"type": "integer"},
+					"durationMs":   map[string]any{"type": "integer", "minimum": 50, "maximum": 3000},
+					"direction":    map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},
 					"focusFirst":   map[string]any{"type": "boolean"},
 					"delay_ms":     map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
 					"wait_ms":      map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
@@ -368,10 +376,15 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 						"value":        strArg(args, "value"),
 						"x":            intArg(args, "x", -1),
 						"y":            intArg(args, "y", -1),
+						"endX":         intArg(args, "endX", -1),
+						"endY":         intArg(args, "endY", -1),
+						"durationMs":   intArg(args, "durationMs", 0),
+						"direction":    strArg(args, "direction"),
 					})
 					if err != nil {
 						return core.ErrorResult(err)
 					}
+					applyDelay()
 					return core.JSONResult(res)
 				}
 				if runtime.GOOS == "darwin" {

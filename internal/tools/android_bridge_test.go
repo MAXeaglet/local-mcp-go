@@ -97,3 +97,106 @@ func TestCaptureAudioToolAndVisibility(t *testing.T) {
 		t.Fatalf("saved wav file mismatch: err=%v len=%d", err, len(saved))
 	}
 }
+
+func TestAndroidTakeScreenshotAnalyzeAndFallback(t *testing.T) {
+	fakePng := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+	b64Png := base64.StdEncoding.EncodeToString(fakePng)
+
+	var gotReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/screenshot/analyze" {
+			_ = json.NewDecoder(r.Body).Decode(&gotReq)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":            true,
+				"captureMethod": "accessibility",
+				"width":         1272,
+				"height":        2772,
+				"package":       "cn.unipus.cloud",
+				"windowTitle":   "U校园",
+				"mimeType":      "image/png",
+				"imageBytes":    len(fakePng),
+				"imageBase64":   b64Png,
+				"ui": map[string]any{
+					"ok":    true,
+					"count": 1,
+					"elements": []map[string]any{
+						{
+							"name":        "提交",
+							"controlType": "Button",
+							"clickable":   true,
+							"bounds":      map[string]int{"x": 400, "y": 2400, "width": 472, "height": 120},
+							"center":      map[string]int{"x": 636, "y": 2460},
+						},
+					},
+				},
+				"ocr": map[string]any{
+					"ok":        true,
+					"engine":    "mlkit-chinese",
+					"lineCount": 1,
+					"fullText":  "新工科大学英语",
+					"lines": []map[string]any{
+						{
+							"text":   "新工科大学英语",
+							"bounds": map[string]int{"x": 238, "y": 161, "width": 437, "height": 105},
+							"center": map[string]int{"x": 456, "y": 213},
+						},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("LOCALMCP_ANDROID_BRIDGE", srv.URL)
+	tmp := t.TempDir()
+	cfg := core.NewRuntimeConfig(tmp)
+	cfg.UpdateState(func(st *core.ConfigState) {
+		st.AllowedRoots = []string{tmp}
+		st.AllowWrites = true
+		st.AllowScreenshot = true
+	})
+	reg := NewRegistry(cfg, nil, nil, nil, nil, nil, nil)
+	tool := reg.byName["take_screenshot"]
+
+	savePath := filepath.Join(tmp, "screen.png")
+	res := tool.Handler(map[string]any{"savePath": savePath}, core.AuthContext{Kind: "local"})
+	if res.IsError {
+		t.Fatalf("take_screenshot returned error: %+v", res.Content)
+	}
+	if len(res.Content) != 2 || res.Content[0].Type != "image" || res.Content[1].Type != "text" {
+		t.Fatalf("unexpected content blocks: %+v", res.Content)
+	}
+	if !strings.Contains(res.Content[1].Text, "新工科大学英语") || !strings.Contains(res.Content[1].Text, "提交") || !strings.Contains(res.Content[1].Text, `"x":636`) {
+		t.Fatalf("text summary missing OCR or UI button coords: %s", res.Content[1].Text)
+	}
+	saved, err := os.ReadFile(savePath)
+	if err != nil || !bytes.Equal(saved, fakePng) {
+		t.Fatalf("saved png mismatch: err=%v len=%d", err, len(saved))
+	}
+
+	// Text-only mode (includeImage: false)
+	resTextOnly := tool.Handler(map[string]any{"includeImage": false}, core.AuthContext{Kind: "local"})
+	if resTextOnly.IsError || len(resTextOnly.Content) != 1 || resTextOnly.Content[0].Type != "text" {
+		t.Fatalf("expected single text block when includeImage=false, got %+v", resTextOnly.Content)
+	}
+
+	// Legacy bridge fallback (404 on /screenshot/analyze -> GET /screenshot)
+	legacySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/screenshot" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(fakePng)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer legacySrv.Close()
+	t.Setenv("LOCALMCP_ANDROID_BRIDGE", legacySrv.URL)
+
+	resLegacy := tool.Handler(map[string]any{}, core.AuthContext{Kind: "local"})
+	if resLegacy.IsError || len(resLegacy.Content) != 2 || resLegacy.Content[0].Type != "image" {
+		t.Fatalf("legacy fallback failed: %+v", resLegacy.Content)
+	}
+}

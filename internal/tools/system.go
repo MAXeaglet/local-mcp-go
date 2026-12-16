@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -454,28 +455,106 @@ func buildSystemTools(
 		},
 		{
 			Name:        "take_screenshot",
-			Description: "Capture screen as PNG.",
+			Description: "Capture screen as PNG. On Android, also returns on-device OCR text and interactive UI elements with screen coordinates in the text payload so text-only channels can read text and button positions.",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"includeOcr":    map[string]any{"type": "boolean", "description": "On Android, run on-device OCR on the screenshot to return visible text with bounding boxes and center tap coordinates (default true)."},
+					"includeUiTree": map[string]any{"type": "boolean", "description": "On Android, include visible interactive UI elements (buttons, inputs, labels) with bounding boxes and center tap coordinates (default true)."},
+					"includeImage":  map[string]any{"type": "boolean", "description": "Include base64 PNG image block in MCP response (default true)."},
+					"maxWidth":      map[string]any{"type": "integer", "minimum": 320, "maximum": 4096, "description": "Optional max width in pixels to downscale the returned PNG image (OCR and UI coordinates remain in original screen pixels)."},
+					"savePath":      map[string]any{"type": "string", "description": "Optional path inside allowed roots to save the captured PNG file."},
+				},
 			},
-			Handler: func(_ map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
 				if !cfg.State().AllowScreenshot {
 					return core.ErrorResult(fmt.Errorf("screenshot is disabled (ALLOW_SCREENSHOT=0)"))
 				}
+				includeImage := boolArg(args, "includeImage", true)
+				includeOcr := boolArg(args, "includeOcr", true)
+				includeUiTree := boolArg(args, "includeUiTree", true)
+				maxWidth := intArg(args, "maxWidth", 0)
+				rawSave := strings.TrimSpace(strArg(args, "savePath"))
+
+				if androidBridgeURL() != "" {
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					needImgBytes := includeImage || rawSave != ""
+					res, statusCode, err := callAndroidBridgeScreenshotAnalyze(ctx, needImgBytes, includeOcr, includeUiTree, maxWidth)
+					if err != nil {
+						if statusCode == 404 {
+							// Graceful fallback for older Android bridge without /screenshot/analyze
+							data, berr := callAndroidBridgeBytes(ctx, "/screenshot")
+							if berr != nil {
+								return core.ErrorResult(berr)
+							}
+							return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), fmt.Sprintf("Captured Android screenshot (%d bytes)", len(data)))
+						}
+						return core.ErrorResult(err)
+					}
+
+					savedPath := ""
+					if rawSave != "" {
+						if !cfg.State().AllowWrites {
+							return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
+						}
+						target, perr := cfg.ResolveAllowedPath(rawSave, false, "")
+						if perr != nil {
+							return core.ErrorResult(perr)
+						}
+						pngBytes, derr := base64.StdEncoding.DecodeString(res.ImageBase64)
+						if derr != nil {
+							return core.ErrorResult(fmt.Errorf("failed to decode screenshot image: %w", derr))
+						}
+						if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+							return core.ErrorResult(err)
+						}
+						if err := os.WriteFile(target, pngBytes, 0o644); err != nil {
+							return core.ErrorResult(err)
+						}
+						savedPath = target
+					}
+
+					summary := map[string]any{
+						"ok":            true,
+						"platform":      "android",
+						"captureMethod": res.CaptureMethod,
+						"width":         res.Width,
+						"height":        res.Height,
+						"imageBytes":    res.ImageBytes,
+					}
+					if res.Package != "" {
+						summary["package"] = res.Package
+					}
+					if res.WindowTitle != "" {
+						summary["windowTitle"] = res.WindowTitle
+					}
+					if savedPath != "" {
+						summary["savedPath"] = savedPath
+					}
+					if res.UI != nil {
+						summary["ui"] = res.UI
+					}
+					if res.OCR != nil {
+						summary["ocr"] = res.OCR
+					}
+					summaryBytes, _ := json.Marshal(summary)
+					if includeImage && res.ImageBase64 != "" {
+						mime := res.MimeType
+						if mime == "" {
+							mime = "image/png"
+						}
+						return core.ImageResult(mime, res.ImageBase64, string(summaryBytes))
+					}
+					return core.TextResult(string(summaryBytes))
+				}
+
 				tmp := filepath.Join(os.TempDir(), fmt.Sprintf("localmcp-shot-%d.png", time.Now().UnixNano()))
 				defer os.Remove(tmp)
 
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				if androidBridgeURL() != "" {
-					data, err := callAndroidBridgeBytes(ctx, "/screenshot")
-					if err != nil {
-						return core.ErrorResult(err)
-					}
-					return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), fmt.Sprintf("Captured Android screenshot (%d bytes)", len(data)))
-				}
 				var err error
 				switch runtime.GOOS {
 				case "android":
@@ -506,7 +585,27 @@ func buildSystemTools(
 				if err != nil {
 					return core.ErrorResult(err)
 				}
-				return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), fmt.Sprintf("Captured screenshot (%d bytes)", len(data)))
+				caption := fmt.Sprintf("Captured screenshot (%d bytes)", len(data))
+				if rawSave != "" {
+					if !cfg.State().AllowWrites {
+						return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
+					}
+					target, perr := cfg.ResolveAllowedPath(rawSave, false, "")
+					if perr != nil {
+						return core.ErrorResult(perr)
+					}
+					if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+						return core.ErrorResult(err)
+					}
+					if err := os.WriteFile(target, data, 0o644); err != nil {
+						return core.ErrorResult(err)
+					}
+					caption += fmt.Sprintf(" saved to %s", target)
+				}
+				if !includeImage {
+					return core.TextResult(caption)
+				}
+				return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), caption)
 			},
 		},
 		{

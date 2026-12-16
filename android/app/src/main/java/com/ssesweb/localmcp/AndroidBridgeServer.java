@@ -2,7 +2,10 @@ package com.ssesweb.localmcp;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedInputStream;
@@ -62,7 +65,7 @@ public class AndroidBridgeServer {
 
     private void handleClient(Socket sock) {
         try (Socket s = sock) {
-            s.setSoTimeout(15_000);
+            s.setSoTimeout(20_000);
             BufferedInputStream input = new BufferedInputStream(s.getInputStream());
             OutputStream output = s.getOutputStream();
 
@@ -117,6 +120,7 @@ public class AndroidBridgeServer {
                 writeJson(output, 200, new JSONObject()
                     .put("ok", true)
                     .put("accessibility", LocalMcpAccessibilityService.getInstance() != null)
+                    .put("ocr", true)
                     .put("shizuku", ShizukuHelper.isAvailable())
                     .put("shizukuGranted", ShizukuHelper.hasPermission())
                     .put("shizukuUid", ShizukuHelper.getUid())
@@ -127,6 +131,9 @@ public class AndroidBridgeServer {
                 handleOpen(output, bodyJson);
             } else if ("GET".equals(method) && "/screenshot".equals(path)) {
                 handleScreenshot(output);
+            } else if ("POST".equals(method) && "/screenshot/analyze".equals(path)) {
+                s.setSoTimeout(30_000);
+                handleScreenshotAnalyze(output, bodyJson);
             } else if ("POST".equals(method) && "/inspect".equals(path)) {
                 handleInspect(output, bodyJson);
             } else if ("POST".equals(method) && "/act".equals(path)) {
@@ -185,6 +192,100 @@ public class AndroidBridgeServer {
         writeBytes(output, 200, "image/png", png);
     }
 
+    private void handleScreenshotAnalyze(OutputStream output, JSONObject body) throws Exception {
+        boolean includeImage = body.optBoolean("includeImage", true);
+        boolean includeOcr = body.optBoolean("includeOcr", true);
+        boolean includeUiTree = body.optBoolean("includeUiTree", true);
+        int maxWidth = body.optInt("maxWidth", 0);
+
+        Bitmap bmp = null;
+        byte[] rawPng = null;
+        String captureMethod = "";
+        LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
+
+        if (svc != null) {
+            bmp = svc.captureScreenshotBitmap();
+            if (bmp != null) {
+                captureMethod = "accessibility";
+            }
+        }
+        if (bmp == null && ShizukuHelper.hasPermission()) {
+            rawPng = ShizukuHelper.captureScreenshotPng();
+            if (rawPng != null) {
+                bmp = BitmapFactory.decodeByteArray(rawPng, 0, rawPng.length);
+                captureMethod = "shizuku";
+            }
+        }
+        if (bmp == null && rawPng == null) {
+            writeJson(output, 503, new JSONObject().put("error", "screenshot failed (enable Accessibility Service or grant Shizuku)"));
+            return;
+        }
+
+        try {
+            int width = bmp != null ? bmp.getWidth() : 0;
+            int height = bmp != null ? bmp.getHeight() : 0;
+
+            JSONObject res = new JSONObject()
+                .put("ok", true)
+                .put("captureMethod", captureMethod)
+                .put("width", width)
+                .put("height", height);
+
+            if (includeUiTree && svc != null) {
+                try {
+                    JSONObject ui = svc.captureUiElementsSummary(width, height);
+                    res.put("ui", ui);
+                    if (ui.optBoolean("ok", false)) {
+                        res.put("package", ui.optString("package", ""));
+                        res.put("windowTitle", ui.optString("windowTitle", ""));
+                    }
+                } catch (Throwable e) {
+                    res.put("ui", new JSONObject().put("ok", false).put("error", String.valueOf(e.getMessage())));
+                }
+            }
+
+            if (includeOcr && bmp != null) {
+                res.put("ocr", ScreenOcrHelper.recognize(bmp));
+            }
+
+            if (includeImage) {
+                byte[] outPng = null;
+                if (bmp != null) {
+                    Bitmap encodeBmp = bmp;
+                    boolean scaled = false;
+                    if (maxWidth >= 320 && bmp.getWidth() > maxWidth) {
+                        int scaledH = Math.max(1, Math.round((float) bmp.getHeight() * maxWidth / bmp.getWidth()));
+                        encodeBmp = Bitmap.createScaledBitmap(bmp, maxWidth, scaledH, true);
+                        scaled = true;
+                    }
+                    if (!scaled && rawPng != null) {
+                        outPng = rawPng;
+                    } else {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        encodeBmp.compress(Bitmap.CompressFormat.PNG, 95, baos);
+                        outPng = baos.toByteArray();
+                    }
+                    if (scaled) {
+                        encodeBmp.recycle();
+                    }
+                } else {
+                    outPng = rawPng;
+                }
+                if (outPng != null) {
+                    res.put("mimeType", "image/png");
+                    res.put("imageBytes", outPng.length);
+                    res.put("imageBase64", Base64.encodeToString(outPng, Base64.NO_WRAP));
+                }
+            }
+
+            writeJson(output, 200, res);
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) {
+                bmp.recycle();
+            }
+        }
+    }
+
     private void handleShizukuExec(OutputStream output, JSONObject body, int timeoutMs) throws Exception {
         if (!ShizukuHelper.isAvailable()) {
             writeJson(output, 503, new JSONObject().put("error", "Shizuku service is not running"));
@@ -218,36 +319,87 @@ public class AndroidBridgeServer {
             writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
             return;
         }
-        int maxDepth = Math.max(1, Math.min(16, body.optInt("maxDepth", 8)));
+        int maxDepth = Math.max(1, Math.min(32, body.optInt("maxDepth", 20)));
         int maxNodes = Math.max(10, Math.min(500, body.optInt("maxNodes", 150)));
+        boolean includeEmpty = body.optBoolean("includeEmpty", false);
         JSONObject res = svc.inspectUi(
             body.optString("mode", "windows"),
             body.optString("app", ""),
             body.optString("query", ""),
             body.optString("controlType", ""),
             maxDepth,
-            maxNodes
+            maxNodes,
+            includeEmpty
         );
         writeJson(output, 200, res);
     }
 
     private void handleAct(OutputStream output, JSONObject body) throws Exception {
-        LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
-        if (svc == null) {
-            writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
+        String action = body.optString("action", "").trim().toLowerCase(Locale.ROOT);
+        String name = body.optString("name", "");
+        String automationId = body.optString("automationId", "");
+        String controlType = body.optString("controlType", "");
+        String value = body.optString("value", "");
+        int x = body.optInt("x", -1);
+        int y = body.optInt("y", -1);
+        int endX = body.optInt("endX", -1);
+        int endY = body.optInt("endY", -1);
+        int durationMs = body.optInt("durationMs", 0);
+        String direction = body.optString("direction", "");
+
+        if ("keyevent".equals(action)) {
+            if (value.trim().isEmpty()) {
+                writeJson(output, 400, new JSONObject().put("ok", false).put("error", "keyevent requires value (e.g. ENTER, BACK, DEL)"));
+                return;
+            }
+            if (!ShizukuHelper.hasPermission()) {
+                writeJson(output, 403, new JSONObject().put("ok", false).put("error", "keyevent requires Shizuku permission"));
+                return;
+            }
+            JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "keyevent", value.trim()}, "", 10_000);
+            boolean ok = shRes.optInt("exitCode", -1) == 0;
+            writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "keyevent").put("value", value.trim()).put("via", "shizuku"));
             return;
         }
-        JSONObject res = svc.performUiAction(
-            body.optString("action", ""),
-            body.optString("name", ""),
-            body.optString("automationId", ""),
-            body.optString("controlType", ""),
-            body.optString("value", ""),
-            body.optInt("x", -1),
-            body.optInt("y", -1)
-        );
-        int status = res.optBoolean("ok", false) ? 200 : 400;
-        writeJson(output, status, res);
+
+        LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
+        if (svc != null) {
+            JSONObject res = svc.performUiAction(action, name, automationId, controlType, value, x, y, endX, endY, durationMs, direction);
+            int status = res.optBoolean("ok", false) ? 200 : 400;
+            writeJson(output, status, res);
+            return;
+        }
+
+        // Shizuku fallback for coordinate/global actions when Accessibility is unavailable
+        if (ShizukuHelper.hasPermission()) {
+            if ("click".equals(action) && x >= 0 && y >= 0) {
+                JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "tap", String.valueOf(x), String.valueOf(y)}, "", 10_000);
+                boolean ok = shRes.optInt("exitCode", -1) == 0;
+                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "click").put("x", x).put("y", y).put("via", "shizuku"));
+                return;
+            }
+            if ("swipe".equals(action) && x >= 0 && y >= 0 && endX >= 0 && endY >= 0) {
+                int dur = durationMs > 0 ? Math.max(50, Math.min(3000, durationMs)) : 320;
+                JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "swipe", String.valueOf(x), String.valueOf(y), String.valueOf(endX), String.valueOf(endY), String.valueOf(dur)}, "", 10_000);
+                boolean ok = shRes.optInt("exitCode", -1) == 0;
+                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "swipe").put("x", x).put("y", y).put("endX", endX).put("endY", endY).put("via", "shizuku"));
+                return;
+            }
+            if ("back".equals(action) || "close".equals(action)) {
+                JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "keyevent", "KEYCODE_BACK"}, "", 10_000);
+                boolean ok = shRes.optInt("exitCode", -1) == 0;
+                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "back").put("via", "shizuku"));
+                return;
+            }
+            if ("home".equals(action) || "minimize".equals(action)) {
+                JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "keyevent", "KEYCODE_HOME"}, "", 10_000);
+                boolean ok = shRes.optInt("exitCode", -1) == 0;
+                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "home").put("via", "shizuku"));
+                return;
+            }
+        }
+
+        writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
     }
 
     private void handleAudioCapture(OutputStream output, JSONObject body, int durSec) throws Exception {

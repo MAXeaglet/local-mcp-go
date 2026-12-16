@@ -15,12 +15,28 @@ import (
 type androidBridgeHealth struct {
 	OK                       bool `json:"ok"`
 	Accessibility            bool `json:"accessibility"`
+	OCR                      bool `json:"ocr"`
 	Shizuku                  bool `json:"shizuku"`
 	ShizukuGranted           bool `json:"shizukuGranted"`
 	ShizukuUID               int  `json:"shizukuUid"`
 	MicGranted               bool `json:"micGranted"`
 	PlaybackCaptureSupported bool `json:"playbackCaptureSupported"`
 	PlaybackCaptureReady     bool `json:"playbackCaptureReady"`
+}
+
+type androidScreenshotAnalyzeResult struct {
+	OK            bool           `json:"ok"`
+	CaptureMethod string         `json:"captureMethod,omitempty"`
+	Width         int            `json:"width,omitempty"`
+	Height        int            `json:"height,omitempty"`
+	Package       string         `json:"package,omitempty"`
+	WindowTitle   string         `json:"windowTitle,omitempty"`
+	MimeType      string         `json:"mimeType,omitempty"`
+	ImageBytes    int            `json:"imageBytes,omitempty"`
+	ImageBase64   string         `json:"imageBase64,omitempty"`
+	UI            map[string]any `json:"ui,omitempty"`
+	OCR           map[string]any `json:"ocr,omitempty"`
+	Error         string         `json:"error,omitempty"`
 }
 
 type androidAudioCaptureResult struct {
@@ -236,4 +252,52 @@ func callAndroidBridgeAudioCapture(ctx context.Context, source string, durationS
 		DurationMs: resp.Header.Get("X-Audio-Duration-Ms"),
 		PeakDb:     resp.Header.Get("X-Audio-Peak-Db"),
 	}, nil
+}
+
+func callAndroidBridgeScreenshotAnalyze(ctx context.Context, includeImage, includeOcr, includeUiTree bool, maxWidth int) (androidScreenshotAnalyzeResult, int, error) {
+	base := androidBridgeURL()
+	if base == "" {
+		return androidScreenshotAnalyzeResult{}, 0, fmt.Errorf("Android bridge is not configured (LOCALMCP_ANDROID_BRIDGE)")
+	}
+	payload := map[string]any{
+		"includeImage":  includeImage,
+		"includeOcr":    includeOcr,
+		"includeUiTree": includeUiTree,
+	}
+	if maxWidth > 0 {
+		payload["maxWidth"] = maxWidth
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return androidScreenshotAnalyzeResult{}, 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/screenshot/analyze", bytes.NewReader(body))
+	if err != nil {
+		return androidScreenshotAnalyzeResult{}, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := strings.TrimSpace(os.Getenv("LOCALMCP_ANDROID_BRIDGE_TOKEN")); tok != "" {
+		req.Header.Set("X-Bridge-Token", tok)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return androidScreenshotAnalyzeResult{}, 0, fmt.Errorf("android screenshot analyze request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 24*1024*1024))
+	if err != nil {
+		return androidScreenshotAnalyzeResult{}, resp.StatusCode, err
+	}
+	var out androidScreenshotAnalyzeResult
+	_ = json.Unmarshal(raw, &out)
+	if resp.StatusCode >= 400 {
+		if out.Error != "" {
+			return out, resp.StatusCode, fmt.Errorf("%s", out.Error)
+		}
+		return out, resp.StatusCode, fmt.Errorf("android bridge HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if !out.OK {
+		return out, resp.StatusCode, fmt.Errorf("android bridge invalid screenshot analyze response")
+	}
+	return out, resp.StatusCode, nil
 }

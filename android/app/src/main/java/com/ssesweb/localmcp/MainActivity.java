@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -27,16 +28,21 @@ import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
     private WebView webView;
+    private View statusDot;
     private TextView statusView;
-    private Button toggleBtn;
+    private TextView toggleBtn;
+    private TextView storageBtn;
+    private TextView a11yBtn;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private String lastLoadedUrl = "";
+    private boolean isZh;
 
     private final Runnable stateListener = () -> mainHandler.post(this::refreshUi);
 
@@ -44,6 +50,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        isZh = Locale.getDefault().getLanguage().toLowerCase(Locale.ROOT).startsWith("zh");
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -56,42 +63,65 @@ public class MainActivity extends Activity {
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.parseColor("#111827"));
-        int hPad = dp(12);
+        topBar.setBackgroundColor(Color.parseColor("#0F141F"));
+        int hPad = dp(14);
         int vPad = dp(8);
         topBar.setPadding(hPad, vPad, hPad, vPad);
 
+        LinearLayout statusWrap = new LinearLayout(this);
+        statusWrap.setOrientation(LinearLayout.HORIZONTAL);
+        statusWrap.setGravity(Gravity.CENTER_VERTICAL);
+        statusWrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusWrap.setOnClickListener(v -> {
+            String err = LocalMcpService.getLastError();
+            if (!err.isEmpty()) {
+                Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+            }
+        });
+
+        statusDot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dotLp.rightMargin = dp(7);
+        statusDot.setLayoutParams(dotLp);
+        statusDot.setBackground(makeCircle(Color.parseColor("#64748B")));
+
         statusView = new TextView(this);
-        statusView.setText("LocalMCP: Starting...");
-        statusView.setTextColor(Color.parseColor("#E2E8F0"));
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        statusView.setText(isZh ? "启动中..." : "Starting...");
+        statusView.setTextColor(Color.parseColor("#E5E7EB"));
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        statusView.setTypeface(Typeface.DEFAULT_BOLD);
         statusView.setSingleLine(true);
         statusView.setEllipsize(TextUtils.TruncateAt.END);
-        statusView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        toggleBtn = makeBarButton("Stop", () -> {
+        statusWrap.addView(statusDot);
+        statusWrap.addView(statusView);
+
+        storageBtn = makeChip(isZh ? "存储" : "Storage", this::openStorageSettings);
+        a11yBtn = makeChip(isZh ? "无障碍" : "A11y", () ->
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        TextView reloadBtn = makeChip("↻", () -> {
+            lastLoadedUrl = "";
+            loadAdminPage();
+        });
+        reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        reloadBtn.setPadding(dp(9), dp(3), dp(9), dp(3));
+
+        toggleBtn = makeChip(isZh ? "停止" : "Stop", () -> {
             if (LocalMcpService.isRunning()) {
                 startService(new Intent(this, LocalMcpService.class).setAction(LocalMcpService.ACTION_STOP));
             } else {
                 startMcpService();
             }
         });
-        Button storageBtn = makeBarButton("Storage", this::openStorageSettings);
-        Button a11yBtn = makeBarButton("UI Access", () ->
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        Button reloadBtn = makeBarButton("Reload", () -> {
-            lastLoadedUrl = "";
-            loadAdminPage();
-        });
 
-        topBar.addView(statusView);
-        topBar.addView(toggleBtn);
+        topBar.addView(statusWrap);
         topBar.addView(storageBtn);
         topBar.addView(a11yBtn);
         topBar.addView(reloadBtn);
+        topBar.addView(toggleBtn);
 
         View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#1F2937"));
+        divider.setBackgroundColor(Color.parseColor("#1D2535"));
         divider.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
 
         webView = new WebView(this);
@@ -130,6 +160,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        refreshUi();
+    }
+
+    @Override
     protected void onStop() {
         LocalMcpService.removeStateListener(stateListener);
         super.onStop();
@@ -157,18 +193,50 @@ public class MainActivity extends Activity {
     private void refreshUi() {
         boolean running = LocalMcpService.isRunning();
         boolean a11yOn = LocalMcpAccessibilityService.getInstance() != null;
+        boolean storageOk = hasStorageAccess();
         String err = LocalMcpService.getLastError();
+
         if (running) {
-            statusView.setText("Running | UI:" + (a11yOn ? "ON" : "OFF"));
+            statusDot.setBackground(makeCircle(Color.parseColor("#22C55E")));
+            statusView.setText(isZh ? "运行中" : "Running");
+            statusView.setTextColor(Color.parseColor("#F1F5F9"));
+            styleChip(toggleBtn, "#2A151B", "#5B2330", "#FCA5A5");
+            toggleBtn.setText(isZh ? "停止" : "Stop");
         } else if (!err.isEmpty()) {
-            statusView.setText("Stopped: " + err);
+            statusDot.setBackground(makeCircle(Color.parseColor("#EF4444")));
+            statusView.setText(isZh ? "异常（点击查看）" : "Error (tap)");
+            statusView.setTextColor(Color.parseColor("#FCA5A5"));
+            styleChip(toggleBtn, "#F8FAFC", "#F8FAFC", "#0B0F17");
+            toggleBtn.setText(isZh ? "启动" : "Start");
         } else {
-            statusView.setText("Stopped");
+            statusDot.setBackground(makeCircle(Color.parseColor("#64748B")));
+            statusView.setText(isZh ? "已停止" : "Stopped");
+            statusView.setTextColor(Color.parseColor("#94A3B8"));
+            styleChip(toggleBtn, "#F8FAFC", "#F8FAFC", "#0B0F17");
+            toggleBtn.setText(isZh ? "启动" : "Start");
         }
-        toggleBtn.setText(running ? "Stop" : "Start");
+
+        if (storageOk) {
+            styleChip(storageBtn, "#0F241B", "#1E4633", "#86EFAC");
+        } else {
+            styleChip(storageBtn, "#161D2B", "#263145", "#CBD5E1");
+        }
+        if (a11yOn) {
+            styleChip(a11yBtn, "#0F241B", "#1E4633", "#86EFAC");
+        } else {
+            styleChip(a11yBtn, "#161D2B", "#263145", "#CBD5E1");
+        }
+
         if (running) {
             loadAdminPage();
         }
+    }
+
+    private boolean hasStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void loadAdminPage() {
@@ -198,6 +266,8 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
                 }
+            } else {
+                Toast.makeText(this, isZh ? "已授予全部文件访问权限" : "Storage access granted", Toast.LENGTH_SHORT).show();
             }
         } else {
             requestPermissions(
@@ -219,7 +289,7 @@ public class MainActivity extends Activity {
             }
         } else {
             @SuppressWarnings("deprecation")
-            int darkBg = Color.parseColor("#111827");
+            int darkBg = Color.parseColor("#0F141F");
             getWindow().setStatusBarColor(darkBg);
             getWindow().setNavigationBarColor(Color.parseColor("#0B0F17"));
         }
@@ -261,33 +331,41 @@ public class MainActivity extends Activity {
         root.requestApplyInsets();
     }
 
-    private Button makeBarButton(String label, Runnable onClick) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setSingleLine(true);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        b.setTextColor(Color.parseColor("#E2E8F0"));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#1E293B"));
-        bg.setCornerRadius(dp(7));
-        bg.setStroke(Math.max(1, dp(1)), Color.parseColor("#334155"));
-        b.setBackground(bg);
-        int hPad = dp(9);
-        int vPad = dp(4);
-        b.setPadding(hPad, vPad, hPad, vPad);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setMinHeight(dp(30));
-        b.setMinimumHeight(dp(30));
+    private TextView makeChip(String label, Runnable onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setSingleLine(true);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        styleChip(tv, "#161D2B", "#263145", "#CBD5E1");
+        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
         lp.leftMargin = dp(6);
-        b.setLayoutParams(lp);
-        b.setOnClickListener(v -> onClick.run());
-        return b;
+        tv.setLayoutParams(lp);
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        tv.setOnClickListener(v -> onClick.run());
+        return tv;
+    }
+
+    private void styleChip(TextView tv, String fillHex, String strokeHex, String textHex) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor(fillHex));
+        bg.setCornerRadius(dp(8));
+        bg.setStroke(Math.max(1, dp(1)), Color.parseColor(strokeHex));
+        tv.setBackground(bg);
+        tv.setTextColor(Color.parseColor(textHex));
+    }
+
+    private GradientDrawable makeCircle(int color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(color);
+        return d;
     }
 
     private int dp(int v) {

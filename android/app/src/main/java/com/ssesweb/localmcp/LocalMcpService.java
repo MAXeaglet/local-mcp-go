@@ -173,7 +173,9 @@ public class LocalMcpService extends Service {
                     lastError = "LocalMCP exited with code " + code;
                 }
             } catch (Exception e) {
-                lastError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                if (running) {
+                    lastError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                }
             } finally {
                 running = false;
                 starting.set(false);

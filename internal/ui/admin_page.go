@@ -42,7 +42,7 @@ const adminConsoleTemplate = `<!doctype html>
 <link rel="icon" type="image/png" href="/favicon.png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <script>
-window.__I18N_INIT__=__I18N_INIT__;
+window.localMcpI18n=__I18N_INIT__;
 (function(){
   const saved = localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto';
   if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
@@ -1457,7 +1457,7 @@ tr:hover td{background:var(--surface-2)}
 <div class="toasts" id="toasts"></div>
 
 <script>
-let I18N = window.__I18N_INIT__ || { lang: 'en', configured: 'auto', htmlTag: 'en', languages: [], dict: {} };
+let I18N = window.localMcpI18n || { lang: 'en', configured: 'auto', htmlTag: 'en', languages: [], dict: {} };
 const _i18nOrigText = new WeakMap();
 
 function i18nHtmlTag() {

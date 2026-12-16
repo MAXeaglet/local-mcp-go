@@ -1,15 +1,10 @@
 package core
 
 import (
-	"archive/tar"
-	"archive/zip"
 	"bufio"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,6 +58,7 @@ type TunnelSnapshot struct {
 	HasCFToken       bool                 `json:"hasCfToken"`
 	HasFRPToken      bool                 `json:"hasFrpToken"`
 	HasTSAuthKey     bool                 `json:"hasTsAuthKey"`
+	Download         *DownloadProgress    `json:"download,omitempty"`
 	Providers        []TunnelProviderInfo `json:"providers"`
 }
 
@@ -79,6 +75,7 @@ type TunnelManager struct {
 	resolvedProvider string
 	publicURL        string
 	lastError        string
+	download         *DownloadProgress
 	startedAt        time.Time
 	opts             TunnelOptions
 	parentCtx        context.Context
@@ -257,7 +254,7 @@ func ResolveTunnelBinary(artifactDir, name string) string {
 		}
 	}
 	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Size() >= 1024 {
 			return c
 		}
 	}
@@ -265,46 +262,6 @@ func ResolveTunnelBinary(artifactDir, name string) string {
 		return p
 	}
 	return ""
-}
-
-func downloadToFile(ctx context.Context, rawURL, destPath string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	client := tunnelHTTPClient(90 * time.Second)
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d downloading %s", resp.StatusCode, rawURL)
-	}
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-		return err
-	}
-	tmp := destPath + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 128*1024*1024))
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmp)
-		return copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		return closeErr
-	}
-	if n < 1024 {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("downloaded file too small (%d bytes)", n)
-	}
-	return os.Rename(tmp, destPath)
 }
 
 func targetBinPath(artifactDir, name string) string {
@@ -319,6 +276,10 @@ func targetBinPath(artifactDir, name string) string {
 
 // EnsureCloudflared finds or automatically downloads cloudflared into artifactDir/bin.
 func EnsureCloudflared(ctx context.Context, artifactDir string) (string, error) {
+	return ensureCloudflared(ctx, artifactDir, nil)
+}
+
+func ensureCloudflared(ctx context.Context, artifactDir string, onProgress func(DownloadProgress)) (string, error) {
 	if p := ResolveTunnelBinary(artifactDir, "cloudflared"); p != "" {
 		return p, nil
 	}
@@ -330,19 +291,40 @@ func EnsureCloudflared(ctx context.Context, artifactDir string) (string, error) 
 	switch runtime.GOOS {
 	case "windows":
 		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-%s.exe", arch)
-		if err := downloadToFile(ctx, u, dest); err != nil {
+		if _, err := DownloadFileWithFallback(ctx, DownloadOptions{
+			Name:         "cloudflared",
+			URL:          u,
+			DestPath:     dest,
+			MinBytes:     64 * 1024,
+			ExpectBinary: true,
+			OnProgress:   onProgress,
+		}); err != nil {
 			return "", fmt.Errorf(i18n.T("tunnel.err.download_cloudflared"), err)
 		}
 		return dest, nil
 	case "linux", "android":
 		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-%s", arch)
-		if err := downloadToFile(ctx, u, dest); err != nil {
+		if _, err := DownloadFileWithFallback(ctx, DownloadOptions{
+			Name:         "cloudflared",
+			URL:          u,
+			DestPath:     dest,
+			MinBytes:     64 * 1024,
+			ExpectBinary: true,
+			OnProgress:   onProgress,
+		}); err != nil {
 			return "", fmt.Errorf(i18n.T("tunnel.err.download_cloudflared"), err)
 		}
 		return dest, nil
 	case "darwin":
 		u := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-%s.tgz", arch)
-		if err := downloadAndExtractTarGz(ctx, u, "cloudflared", dest); err != nil {
+		if _, err := DownloadAndExtractTarGzWithFallback(ctx, DownloadOptions{
+			Name:         "cloudflared",
+			URL:          u,
+			DestPath:     dest,
+			MinBytes:     64 * 1024,
+			ExpectBinary: true,
+			OnProgress:   onProgress,
+		}, "cloudflared"); err != nil {
 			return "", fmt.Errorf(i18n.T("tunnel.err.download_cloudflared"), err)
 		}
 		return dest, nil
@@ -353,6 +335,10 @@ func EnsureCloudflared(ctx context.Context, artifactDir string) (string, error) 
 
 // EnsureFrpc finds or automatically downloads frpc into artifactDir/bin.
 func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
+	return ensureFrpc(ctx, artifactDir, nil)
+}
+
+func ensureFrpc(ctx context.Context, artifactDir string, onProgress func(DownloadProgress)) (string, error) {
 	if p := ResolveTunnelBinary(artifactDir, "frpc"); p != "" {
 		return p, nil
 	}
@@ -364,7 +350,14 @@ func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
 	dest := targetBinPath(artifactDir, "frpc")
 	if runtime.GOOS == "windows" {
 		u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_windows_%s.zip", frpVer, frpVer, arch)
-		if err := downloadAndExtractZip(ctx, u, "frpc.exe", dest); err != nil {
+		if _, err := DownloadAndExtractZipWithFallback(ctx, DownloadOptions{
+			Name:         "frpc",
+			URL:          u,
+			DestPath:     dest,
+			MinBytes:     64 * 1024,
+			ExpectBinary: true,
+			OnProgress:   onProgress,
+		}, "frpc.exe"); err != nil {
 			return "", fmt.Errorf(i18n.T("tunnel.err.download_frpc"), err)
 		}
 		return dest, nil
@@ -374,7 +367,14 @@ func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
 		frpOS = "linux"
 	}
 	u := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_%s_%s.tar.gz", frpVer, frpVer, frpOS, arch)
-	if err := downloadAndExtractTarGz(ctx, u, "frpc", dest); err != nil {
+	if _, err := DownloadAndExtractTarGzWithFallback(ctx, DownloadOptions{
+		Name:         "frpc",
+		URL:          u,
+		DestPath:     dest,
+		MinBytes:     64 * 1024,
+		ExpectBinary: true,
+		OnProgress:   onProgress,
+	}, "frpc"); err != nil {
 		return "", fmt.Errorf(i18n.T("tunnel.err.download_frpc"), err)
 	}
 	return dest, nil
@@ -383,6 +383,10 @@ func EnsureFrpc(ctx context.Context, artifactDir string) (string, error) {
 // EnsureTailscaleOrTsfunnel returns (binaryPath, isStandaloneTsfunnel, error).
 // Prefers system tailscale if installed; otherwise finds or downloads upstream's standalone localmcp-tsfunnel.
 func EnsureTailscaleOrTsfunnel(ctx context.Context, artifactDir string) (string, bool, error) {
+	return ensureTailscaleOrTsfunnel(ctx, artifactDir, nil)
+}
+
+func ensureTailscaleOrTsfunnel(ctx context.Context, artifactDir string, onProgress func(DownloadProgress)) (string, bool, error) {
 	if p := ResolveTunnelBinary(artifactDir, "tailscale"); p != "" {
 		return p, false, nil
 	}
@@ -404,108 +408,17 @@ func EnsureTailscaleOrTsfunnel(ctx context.Context, artifactDir string) (string,
 	}
 	u := "https://github.com/ssesweb/local-mcp/releases/latest/download/" + asset
 	dest := targetBinPath(artifactDir, "localmcp-tsfunnel")
-	if err := downloadToFile(ctx, u, dest); err != nil {
+	if _, err := DownloadFileWithFallback(ctx, DownloadOptions{
+		Name:         "localmcp-tsfunnel",
+		URL:          u,
+		DestPath:     dest,
+		MinBytes:     64 * 1024,
+		ExpectBinary: true,
+		OnProgress:   onProgress,
+	}); err != nil {
 		return "", true, fmt.Errorf(i18n.T("tunnel.err.tailscale_missing"), err)
 	}
 	return dest, true, nil
-}
-
-func downloadAndExtractZip(ctx context.Context, rawURL, targetBase, destPath string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := tunnelHTTPClient(90 * time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024*1024))
-	if err != nil {
-		return err
-	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return err
-	}
-	for _, f := range zr.File {
-		if strings.EqualFold(filepath.Base(f.Name), targetBase) {
-			rc, err := f.Open()
-			if err != nil {
-				return err
-			}
-			defer rc.Close()
-			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-				return err
-			}
-			tmp := destPath + ".tmp"
-			out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-			if err != nil {
-				return err
-			}
-			_, copyErr := io.Copy(out, rc)
-			_ = out.Close()
-			if copyErr != nil {
-				_ = os.Remove(tmp)
-				return copyErr
-			}
-			return os.Rename(tmp, destPath)
-		}
-	}
-	return fmt.Errorf("archive missing %s", targetBase)
-}
-
-func downloadAndExtractTarGz(ctx context.Context, rawURL, targetBase, destPath string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := tunnelHTTPClient(90 * time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	gz, err := gzip.NewReader(resp.Body)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if strings.EqualFold(filepath.Base(hdr.Name), targetBase) {
-			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-				return err
-			}
-			tmp := destPath + ".tmp"
-			out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-			if err != nil {
-				return err
-			}
-			_, copyErr := io.Copy(out, tr)
-			_ = out.Close()
-			if copyErr != nil {
-				_ = os.Remove(tmp)
-				return copyErr
-			}
-			return os.Rename(tmp, destPath)
-		}
-	}
-	return fmt.Errorf("archive missing %s", targetBase)
 }
 
 func cleanTunnelEnv() []string {
@@ -562,6 +475,11 @@ func (m *TunnelManager) Snapshot() TunnelSnapshot {
 	if !m.startedAt.IsZero() && m.status == "connected" {
 		started = m.startedAt.UTC().Format(time.RFC3339)
 	}
+	var dlCopy *DownloadProgress
+	if m.download != nil {
+		c := *m.download
+		dlCopy = &c
+	}
 	return TunnelSnapshot{
 		Status:           m.status,
 		Mode:             m.mode,
@@ -578,8 +496,20 @@ func (m *TunnelManager) Snapshot() TunnelSnapshot {
 		HasCFToken:       m.opts.CFToken != "",
 		HasFRPToken:      m.opts.FRPToken != "",
 		HasTSAuthKey:     m.opts.TSAuthKey != "",
+		Download:         dlCopy,
 		Providers:        DetectTunnelProviders(st.ArtifactDir),
 	}
+}
+
+func (m *TunnelManager) setDownloadProgress(p *DownloadProgress) {
+	m.mu.Lock()
+	if p == nil {
+		m.download = nil
+	} else {
+		c := *p
+		m.download = &c
+	}
+	m.mu.Unlock()
 }
 
 // Stop terminates any running tunnel process and switches back to local mode.
@@ -593,6 +523,7 @@ func (m *TunnelManager) Stop() {
 	m.resolvedProvider = ""
 	m.publicURL = ""
 	m.lastError = ""
+	m.download = nil
 	m.startedAt = time.Time{}
 	m.mu.Unlock()
 
@@ -744,6 +675,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	m.mode = mode
 	m.lastError = ""
 	m.publicURL = ""
+	m.download = nil
 	m.mu.Unlock()
 
 	st := m.config.State()
@@ -756,6 +688,13 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		} else {
 			resolved = "cloudflare_quick"
 		}
+	}
+	m.mu.Lock()
+	m.resolvedProvider = resolved
+	m.mu.Unlock()
+
+	onDownloadProgress := func(p DownloadProgress) {
+		m.setDownloadProgress(&p)
 	}
 
 	ctx, cancel := context.WithCancel(parent)
@@ -770,7 +709,8 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	switch resolved {
 	case "cloudflare_quick":
-		bin, err := EnsureCloudflared(ctx, st.ArtifactDir)
+		bin, err := ensureCloudflared(ctx, st.ArtifactDir, onDownloadProgress)
+		m.setDownloadProgress(nil)
 		if err != nil {
 			cancel()
 			m.setError(mode, resolved, err)
@@ -821,7 +761,8 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
-		bin, err := EnsureCloudflared(ctx, st.ArtifactDir)
+		bin, err := ensureCloudflared(ctx, st.ArtifactDir, onDownloadProgress)
+		m.setDownloadProgress(nil)
 		if err != nil {
 			cancel()
 			m.setError(mode, resolved, err)
@@ -858,7 +799,8 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
-		bin, err := EnsureFrpc(ctx, st.ArtifactDir)
+		bin, err := ensureFrpc(ctx, st.ArtifactDir, onDownloadProgress)
+		m.setDownloadProgress(nil)
 		if err != nil {
 			cancel()
 			m.setError(mode, resolved, err)
@@ -899,7 +841,8 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		cmd.Env = cleanTunnelEnv()
 
 	case "tailscale_funnel":
-		bin, isStandalone, err := EnsureTailscaleOrTsfunnel(ctx, st.ArtifactDir)
+		bin, isStandalone, err := ensureTailscaleOrTsfunnel(ctx, st.ArtifactDir, onDownloadProgress)
+		m.setDownloadProgress(nil)
 		if err != nil {
 			cancel()
 			m.setError(mode, resolved, err)
@@ -1111,6 +1054,7 @@ func (m *TunnelManager) setError(mode, resolved string, err error) {
 	m.mode = mode
 	m.resolvedProvider = resolved
 	m.publicURL = ""
+	m.download = nil
 	m.lastError = RedactProxyURL(err.Error())
 	m.mu.Unlock()
 }

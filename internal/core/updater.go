@@ -2,13 +2,10 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,11 +41,15 @@ type SelfUpdateStatus struct {
 	ReleaseNotes    string `json:"releaseNotes,omitempty"`
 	PublishedAt     string `json:"publishedAt,omitempty"`
 	CheckedAt       string `json:"checkedAt"`
-	State           string `json:"state"` // idle, checking, downloading, verifying, applying, restarting, updated, error
-	DownloadedBytes int64  `json:"downloadedBytes,omitempty"`
-	TotalBytes      int64  `json:"totalBytes,omitempty"`
-	Percent         int    `json:"percent,omitempty"`
-	Error           string `json:"error,omitempty"`
+	State            string `json:"state"` // idle, checking, downloading, verifying, applying, restarting, updated, error
+	DownloadSource   string `json:"downloadSource,omitempty"`
+	Attempt          int    `json:"attempt,omitempty"`
+	TotalAttempts    int    `json:"totalAttempts,omitempty"`
+	DownloadedBytes  int64  `json:"downloadedBytes,omitempty"`
+	TotalBytes       int64  `json:"totalBytes,omitempty"`
+	SpeedBytesPerSec int64  `json:"speedBytesPerSec,omitempty"`
+	Percent          int    `json:"percent,omitempty"`
+	Error            string `json:"error,omitempty"`
 }
 
 type githubReleasePayload struct {
@@ -180,7 +181,7 @@ func fetchGithubLatestRelease(ctx context.Context, apiBase, repo string) (*githu
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newDownloadHTTPClient(6*time.Second, 8*time.Second).Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -195,8 +196,98 @@ func fetchGithubLatestRelease(ctx context.Context, apiBase, repo string) (*githu
 	return &rel, resp.StatusCode, nil
 }
 
+func extractReleaseTagFromLocation(loc string) string {
+	const marker = "/releases/tag/"
+	idx := strings.Index(loc, marker)
+	if idx < 0 {
+		return ""
+	}
+	tag := loc[idx+len(marker):]
+	if cut := strings.IndexAny(tag, "?#/"); cut >= 0 {
+		tag = tag[:cut]
+	}
+	return strings.TrimSpace(tag)
+}
+
+// fetchGithubLatestReleaseViaRedirect discovers the latest release tag via HTTP 302 redirect
+// on github.com/<repo>/releases/latest (with mirror fallback), bypassing api.github.com blocks
+// and unauthenticated rate limits.
+func fetchGithubLatestReleaseViaRedirect(ctx context.Context, repo string) (*githubReleasePayload, error) {
+	latestURL := fmt.Sprintf("https://github.com/%s/releases/latest", repo)
+	candidates := buildGitHubDownloadCandidates(latestURL)
+	var lastErr error
+	for idx, cand := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		dialTimeout, headerTimeout := candidateTimeouts(cand, idx, len(candidates))
+		client := newDownloadHTTPClient(dialTimeout, headerTimeout)
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cand.URL, nil)
+		if err != nil {
+			cancel()
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "local-mcp-go/"+Version)
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			continue
+		}
+		loc := resp.Header.Get("Location")
+		_ = resp.Body.Close()
+		cancel()
+
+		tag := extractReleaseTagFromLocation(loc)
+		if tag == "" {
+			lastErr = fmt.Errorf("%s: HTTP %d (no release tag redirect)", cand.Label, resp.StatusCode)
+			continue
+		}
+		rememberDownloadSource(cand)
+		ext := ""
+		if runtime.GOOS == "windows" {
+			ext = ".exe"
+		}
+		assetName := fmt.Sprintf("localmcp-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
+		dlBase := fmt.Sprintf("https://github.com/%s/releases/download/%s", repo, tag)
+		rel := &githubReleasePayload{
+			TagName: tag,
+			HTMLURL: fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag),
+		}
+		rel.Assets = append(rel.Assets,
+			struct {
+				Name               string `json:"name"`
+				Size               int64  `json:"size"`
+				BrowserDownloadURL string `json:"browser_download_url"`
+			}{
+				Name:               assetName,
+				BrowserDownloadURL: dlBase + "/" + assetName,
+			},
+			struct {
+				Name               string `json:"name"`
+				Size               int64  `json:"size"`
+				BrowserDownloadURL string `json:"browser_download_url"`
+			}{
+				Name:               "checksums.txt",
+				BrowserDownloadURL: dlBase + "/checksums.txt",
+			},
+		)
+		return rel, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("redirect lookup failed")
+	}
+	return nil, lastErr
+}
+
 // CheckSelfUpdate queries GitHub Releases for the configured repo (default x500x/local-mcp-go),
-// falling back to ssesweb/local-mcp if the Go repo has no published release yet.
+// falling back to redirect-based discovery (with mirror fallback) when api.github.com is unreachable
+// or rate-limited, and to ssesweb/local-mcp if the Go repo has no published release yet.
 func CheckSelfUpdate(ctx context.Context) SelfUpdateStatus {
 	repo := updateRepo()
 	apiBase := updateAPIBase()
@@ -213,6 +304,12 @@ func CheckSelfUpdate(ctx context.Context) SelfUpdateStatus {
 	}
 
 	rel, statusCode, err := fetchGithubLatestRelease(ctx, apiBase, repo)
+	if err != nil && statusCode != http.StatusNotFound && apiBase == "https://api.github.com" {
+		if redirRel, redirErr := fetchGithubLatestReleaseViaRedirect(ctx, repo); redirErr == nil {
+			rel = redirRel
+			err = nil
+		}
+	}
 	if err != nil && statusCode == http.StatusNotFound && repo != UpstreamFallbackRepo && os.Getenv("LOCALMCP_UPDATE_REPO") == "" {
 		// No GitHub Release published on x500x/local-mcp-go yet; fall back to upstream for version visibility.
 		if upRel, _, upErr := fetchGithubLatestRelease(ctx, apiBase, UpstreamFallbackRepo); upErr == nil {
@@ -226,7 +323,7 @@ func CheckSelfUpdate(ctx context.Context) SelfUpdateStatus {
 	if err != nil {
 		st.OK = false
 		st.State = "error"
-		st.Error = i18n.T("updater.err.check_failed", err.Error())
+		st.Error = i18n.T("updater.err.check_failed", RedactProxyURL(err.Error()))
 		setUpdaterState(func(cur *SelfUpdateStatus) {
 			if !updaterBusy {
 				*cur = st
@@ -319,22 +416,11 @@ func fetchExpectedSHA256(ctx context.Context, checksumURL, assetName string) (st
 	if checksumURL == "" || assetName == "" {
 		return "", nil
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, checksumURL, nil)
+	data, _, err := FetchBytesWithFallback(ctx, checksumURL, 512*1024)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", nil
-	}
-	sc := bufio.NewScanner(resp.Body)
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) >= 2 {
@@ -348,8 +434,8 @@ func fetchExpectedSHA256(ctx context.Context, checksumURL, assetName string) (st
 	return "", nil
 }
 
-// DownloadAndSwapBinary downloads a new binary from downloadURL, verifies its executable header
-// and optional SHA-256 checksum, and atomically replaces targetExe (with rollback on failure).
+// DownloadAndSwapBinary downloads a new binary from downloadURL (with system proxy & GitHub mirror fallback),
+// verifies its executable header and optional SHA-256 checksum, and atomically replaces targetExe (with rollback on failure).
 func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetName, targetExe string) error {
 	if strings.TrimSpace(downloadURL) == "" {
 		return fmt.Errorf("missing downloadUrl")
@@ -367,104 +453,52 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 
 	setUpdaterState(func(st *SelfUpdateStatus) {
 		st.State = "downloading"
+		st.DownloadSource = ""
+		st.Attempt = 0
+		st.TotalAttempts = 0
 		st.DownloadedBytes = 0
 		st.TotalBytes = 0
+		st.SpeedBytesPerSec = 0
 		st.Percent = 0
 		st.Error = ""
 	})
 
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, downloadURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf(i18n.T("updater.err.download_failed"), err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf(i18n.T("updater.err.download_http"), resp.StatusCode)
-	}
-
-	dir := filepath.Dir(targetExe)
-	var rb [4]byte
-	_, _ = rand.Read(rb[:])
-	tmpPath := filepath.Join(dir, ".localmcp-update-"+hex.EncodeToString(rb[:])+".tmp")
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return fmt.Errorf(i18n.T("updater.err.create_temp"), err)
-	}
-	cleanupTmp := func() {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-	}
-
-	hasher := sha256.New()
-	total := resp.ContentLength
-	var downloaded int64
-	headerBuf := make([]byte, 0, 8)
-	buf := make([]byte, 32*1024)
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if len(headerBuf) < 8 {
-				need := 8 - len(headerBuf)
-				if need > len(chunk) {
-					need = len(chunk)
-				}
-				headerBuf = append(headerBuf, chunk[:need]...)
-			}
-			if _, werr := f.Write(chunk); werr != nil {
-				cleanupTmp()
-				return fmt.Errorf(i18n.T("updater.err.write_temp"), werr)
-			}
-			_, _ = hasher.Write(chunk)
-			downloaded += int64(n)
-			pct := 0
-			if total > 0 {
-				pct = int((downloaded * 100) / total)
-				if pct > 100 {
-					pct = 100
-				}
-			}
+	tmpPath := randomTempPath(filepath.Join(filepath.Dir(targetExe), ".localmcp-update"))
+	res, err := DownloadFileWithFallback(ctx, DownloadOptions{
+		Name:         assetName,
+		URL:          downloadURL,
+		DestPath:     tmpPath,
+		ManualDest:   targetExe,
+		MinBytes:     4,
+		ExpectBinary: true,
+		OnProgress: func(p DownloadProgress) {
 			setUpdaterState(func(st *SelfUpdateStatus) {
-				st.DownloadedBytes = downloaded
-				st.TotalBytes = total
-				st.Percent = pct
+				st.DownloadSource = p.Source
+				st.Attempt = p.Attempt
+				st.TotalAttempts = p.TotalAttempts
+				st.DownloadedBytes = p.DownloadedBytes
+				st.TotalBytes = p.TotalBytes
+				st.SpeedBytesPerSec = p.SpeedBytesPerSec
+				st.Percent = p.Percent
 			})
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			cleanupTmp()
-			return fmt.Errorf(i18n.T("updater.err.download_interrupted"), rerr)
-		}
-	}
-	if err := f.Close(); err != nil {
+		},
+	})
+	if err != nil {
 		_ = os.Remove(tmpPath)
-		return err
+		return fmt.Errorf(i18n.T("updater.err.download_failed"), err)
 	}
 
 	setUpdaterState(func(st *SelfUpdateStatus) {
 		st.State = "verifying"
+		st.DownloadSource = res.Source
 		st.Percent = 100
 	})
-	if err := validateBinaryMagic(headerBuf); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf(i18n.T("updater.err.verify_failed"), err)
-	}
 	if checksumURL != "" && assetName != "" {
 		expectedHash, err := fetchExpectedSHA256(ctx, checksumURL, assetName)
 		if err == nil && expectedHash != "" {
-			actualHash := hex.EncodeToString(hasher.Sum(nil))
-			if !strings.EqualFold(actualHash, expectedHash) {
+			if !strings.EqualFold(res.SHA256, expectedHash) {
 				_ = os.Remove(tmpPath)
-				return fmt.Errorf(i18n.T("updater.err.sha256_mismatch"), expectedHash[:12], actualHash[:12])
+				return fmt.Errorf(i18n.T("updater.err.sha256_mismatch"), expectedHash[:12], res.SHA256[:12])
 			}
 		}
 	}

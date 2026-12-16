@@ -706,7 +706,13 @@ tr:hover td{background:var(--surface-2)}
             <div id="tunnelLocalHint" style="font-size:13.5px;color:var(--text-2);line-height:1.55">
               当前仅监听本机回环地址（127.0.0.1）。在下方选择任意隧道方式并点击「开启公网隧道」，即可获取 HTTPS 公网地址。
             </div>
-            <div id="tunnelErrorBox" style="display:none;margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:13px"></div>
+            <div id="tunnelDownloadWrap" style="display:none;margin-top:12px">
+              <div style="height:6px;border-radius:999px;background:var(--border);overflow:hidden">
+                <div id="tunnelDownloadBar" style="height:100%;width:0%;background:var(--focus);transition:width .2s"></div>
+              </div>
+              <div id="tunnelDownloadText" class="row-desc mono" style="margin-top:6px;font-size:12.5px"></div>
+            </div>
+            <div id="tunnelErrorBox" style="display:none;margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:13px;white-space:pre-wrap;word-break:break-word;line-height:1.55"></div>
           </div>
         </div>
 
@@ -1852,6 +1858,32 @@ function renderTunnel() {
     errBox.style.display = 'none';
   }
 
+  const dlWrap = document.getElementById('tunnelDownloadWrap');
+  const dlBar = document.getElementById('tunnelDownloadBar');
+  const dlText = document.getElementById('tunnelDownloadText');
+  if (dlWrap && dlBar && dlText) {
+    if (t.download && t.status === 'connecting') {
+      const dl = t.download;
+      dlWrap.style.display = '';
+      const pct = dl.stage === 'extracting' ? 100 : Math.max(4, Number(dl.percent || 0));
+      dlBar.style.width = pct + '%';
+      const src = dl.source ? (' (' + dl.source + (dl.totalAttempts > 1 ? (' ' + (dl.attempt || 1) + '/' + dl.totalAttempts) : '') + ')') : '';
+      if (dl.stage === 'extracting') {
+        dlText.textContent = window.t('正在解压并校验 {0}...', dl.name || 'client');
+      } else if (dl.stage === 'downloading') {
+        const mb = ((dl.downloadedBytes || 0) / 1048576).toFixed(1);
+        const tot = dl.totalBytes ? (' / ' + (dl.totalBytes / 1048576).toFixed(1) + ' MB') : ' MB';
+        const spd = dl.speedBytesPerSec ? (' · ' + formatSpeed(dl.speedBytesPerSec)) : '';
+        const pctStr = dl.totalBytes ? (' (' + (dl.percent || 0) + '%)') : '';
+        dlText.textContent = window.t('正在下载 {0}', (dl.name || 'client') + src + ': ' + mb + tot + pctStr + spd);
+      } else {
+        dlText.textContent = window.t('正在连接下载源 {0}...', (dl.name || 'client') + src);
+      }
+    } else {
+      dlWrap.style.display = 'none';
+    }
+  }
+
   const cfHost = document.getElementById('cfHostInput');
   if (document.activeElement !== cfHost) cfHost.value = t.cfHostname || '';
   const frpSrv = document.getElementById('frpServerInput');
@@ -1915,6 +1947,13 @@ function selectTunnelMode(mode) {
   saveTunnelConfig(true);
 }
 
+function formatSpeed(bps) {
+  const n = Number(bps || 0);
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB/s';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB/s';
+  return n + ' B/s';
+}
+
 async function startSelectedTunnel() {
   if (state.tunnelBusy) return;
   const mode = state.selectedTunnelMode;
@@ -1925,7 +1964,16 @@ async function startSelectedTunnel() {
   state.tunnelBusy = true;
   const btn = document.getElementById('tunnelStartBtn');
   btn.disabled = true;
-  btn.innerHTML = '<span class="spin"></span><span>' + esc(t('正在建立公网隧道（最多 15 秒）...')) + '</span>';
+  btn.innerHTML = '<span class="spin"></span><span>' + esc(t('正在准备并建立公网隧道...')) + '</span>';
+  const poll = setInterval(async () => {
+    try {
+      const snap = await api('/api/ui/admin/state');
+      if (snap && snap.tunnel && state.data) {
+        state.data.tunnel = snap.tunnel;
+        renderTunnel();
+      }
+    } catch (_) {}
+  }, 500);
   try {
     const payload = {
       mode,
@@ -1949,6 +1997,7 @@ async function startSelectedTunnel() {
     await loadAll(false);
     toast(err.message || '开启隧道失败', true);
   } finally {
+    clearInterval(poll);
     state.tunnelBusy = false;
     renderTunnel();
   }
@@ -2611,8 +2660,10 @@ async function applySelfUpdate() {
         if (bar) bar.style.width = pct + '%';
         if (st.state === 'downloading') {
           const dl = ((st.downloadedBytes || 0) / 1048576).toFixed(1);
-          const tot = st.totalBytes ? (' / ' + (st.totalBytes / 1048576).toFixed(1) + ' MB') : '';
-          if (ptxt) ptxt.textContent = t('正在下载更新包：{0}', dl + tot + ' (' + pct + '%)');
+          const tot = st.totalBytes ? (' / ' + (st.totalBytes / 1048576).toFixed(1) + ' MB') : ' MB';
+          const src = st.downloadSource ? ('[' + st.downloadSource + (st.totalAttempts > 1 ? (' ' + (st.attempt || 1) + '/' + st.totalAttempts) : '') + '] ') : '';
+          const spd = st.speedBytesPerSec ? (' · ' + formatSpeed(st.speedBytesPerSec)) : '';
+          if (ptxt) ptxt.textContent = t('正在下载更新包：{0}', src + dl + tot + ' (' + pct + '%)' + spd);
         } else if (st.state === 'verifying') {
           if (ptxt) ptxt.textContent = t('正在校验可执行文件与 SHA-256...');
         } else if (st.state === 'applying') {

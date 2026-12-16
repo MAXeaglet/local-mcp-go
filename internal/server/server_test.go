@@ -401,6 +401,54 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 	}
 }
 
+func TestMCPSessionIdEcho(t *testing.T) {
+	srv, _, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	// 1. initialize issues a fresh authoritative Mcp-Session-Id (ignores client-sent session ID)
+	initReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	initReq.Header.Set("Content-Type", "application/json")
+	initReq.Header.Set("X-Local-MCP-Key", secret)
+	initReq.Header.Set("Mcp-Session-Id", "client-supplied-ignored")
+	initRec := httptest.NewRecorder()
+	h.ServeHTTP(initRec, initReq)
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initialize failed: %d %s", initRec.Code, initRec.Body.String())
+	}
+	issuedSID := initRec.Header().Get("Mcp-Session-Id")
+	if issuedSID == "" || issuedSID == "client-supplied-ignored" {
+		t.Fatalf("expected fresh Mcp-Session-Id on initialize, got %q", issuedSID)
+	}
+
+	// 2. Non-initialize RPC (ping) echoes client's Mcp-Session-Id
+	pingReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	pingReq.Header.Set("Content-Type", "application/json")
+	pingReq.Header.Set("X-Local-MCP-Key", secret)
+	pingReq.Header.Set("Mcp-Session-Id", issuedSID)
+	pingRec := httptest.NewRecorder()
+	h.ServeHTTP(pingRec, pingReq)
+	if pingRec.Code != http.StatusOK {
+		t.Fatalf("ping failed: %d %s", pingRec.Code, pingRec.Body.String())
+	}
+	if got := pingRec.Header().Get("Mcp-Session-Id"); got != issuedSID {
+		t.Fatalf("expected echoed Mcp-Session-Id %q, got %q", issuedSID, got)
+	}
+
+	// 3. Notification (202 Accepted) echoes client's Mcp-Session-Id
+	notifReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
+	notifReq.Header.Set("Content-Type", "application/json")
+	notifReq.Header.Set("X-Local-MCP-Key", secret)
+	notifReq.Header.Set("Mcp-Session-Id", issuedSID)
+	notifRec := httptest.NewRecorder()
+	h.ServeHTTP(notifRec, notifReq)
+	if notifRec.Code != http.StatusAccepted {
+		t.Fatalf("notification failed: %d %s", notifRec.Code, notifRec.Body.String())
+	}
+	if got := notifRec.Header().Get("Mcp-Session-Id"); got != issuedSID {
+		t.Fatalf("expected echoed Mcp-Session-Id %q on 202 notification, got %q", issuedSID, got)
+	}
+}
+
 func TestFileShareUploadAndLocalSkills(t *testing.T) {
 	tmpSkills := t.TempDir()
 	skillDir := filepath.Join(tmpSkills, "demo-skill")

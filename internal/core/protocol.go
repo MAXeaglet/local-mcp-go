@@ -199,6 +199,10 @@ func HandleMCPRPC(w http.ResponseWriter, r *http.Request, handler MCPHandler, au
 	}
 
 	headers := CORSHeaders()
+	reqSessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if strings.ContainsAny(reqSessionID, "\r\n\x00") {
+		reqSessionID = ""
+	}
 	isBatch := trimmed[0] == '['
 	var reqs []RPCRequest
 	if isBatch {
@@ -222,7 +226,11 @@ func HandleMCPRPC(w http.ResponseWriter, r *http.Request, handler MCPHandler, au
 	}
 
 	responses := make([]RPCResponse, 0, len(reqs))
+	hasInitialize := false
 	for _, req := range reqs {
+		if req.Method == "initialize" {
+			hasInitialize = true
+		}
 		resp, isNotification, sessionID := dispatchSingleRPC(req, handler, auth, authCtx)
 		if sessionID != "" {
 			headers["Mcp-Session-Id"] = sessionID
@@ -230,6 +238,9 @@ func HandleMCPRPC(w http.ResponseWriter, r *http.Request, handler MCPHandler, au
 		if !isNotification {
 			responses = append(responses, resp)
 		}
+	}
+	if headers["Mcp-Session-Id"] == "" && !hasInitialize && reqSessionID != "" {
+		headers["Mcp-Session-Id"] = reqSessionID
 	}
 
 	if len(responses) == 0 {

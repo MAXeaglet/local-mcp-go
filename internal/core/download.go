@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,10 +30,12 @@ type DownloadProgress struct {
 	Attempt          int    `json:"attempt,omitempty"`
 	TotalAttempts    int    `json:"totalAttempts,omitempty"`
 	DownloadedBytes  int64  `json:"downloadedBytes,omitempty"`
+	ResumedBytes     int64  `json:"resumedBytes,omitempty"`
 	TotalBytes       int64  `json:"totalBytes,omitempty"`
 	Percent          int    `json:"percent,omitempty"`
 	SpeedBytesPerSec int64  `json:"speedBytesPerSec,omitempty"`
-	Stage            string `json:"stage,omitempty"` // connecting, downloading, extracting, retrying
+	ETASeconds       int    `json:"etaSeconds,omitempty"`
+	Stage            string `json:"stage,omitempty"` // probing, connecting, downloading, extracting, retrying
 	Message          string `json:"message,omitempty"`
 }
 
@@ -48,6 +51,9 @@ type DownloadOptions struct {
 	ExtractCompanionDLLs bool   // when extracting a zip, also extract sibling *.dll files into DestPath's directory
 	ArchiveFormat        string // "", "zip", or "gzip"
 	StallTimeout         time.Duration
+	MinSpeedBytesPerSec  int64         // low-speed cutoff when fallback mirrors remain (0 = default 64 KB/s, <0 = disable)
+	MinSpeedWarmup       time.Duration // grace period before enforcing MinSpeedBytesPerSec (0 = default 6s)
+	DisableProbe         bool          // skip parallel fastest-mirror probe
 	OnProgress           func(DownloadProgress)
 }
 
@@ -67,24 +73,57 @@ type downloadCandidate struct {
 
 var (
 	defaultGitHubMirrors = []string{
+		"https://gh-proxy.org/",
 		"https://gh-proxy.com/",
-		"https://ghfast.top/",
+		"https://hk.gh-proxy.com/",
+		"https://cdn.gh-proxy.com/",
 		"https://ghproxy.net/",
-		"https://mirror.ghproxy.com/",
+		"https://ghfast.top/",
 	}
 
 	preferredMirrorMu sync.RWMutex
 	preferredMirror   string // "" = none remembered, "direct" = direct worked, or mirror prefix URL
+	failedMirrorUntil = map[string]time.Time{}
 )
 
+func candidateSourceKey(c downloadCandidate) string {
+	if c.Direct {
+		return "direct"
+	}
+	if c.MirrorPrefix != "" {
+		return c.MirrorPrefix
+	}
+	return c.URL
+}
+
 func rememberDownloadSource(c downloadCandidate) {
+	key := candidateSourceKey(c)
 	preferredMirrorMu.Lock()
 	if c.Direct {
 		preferredMirror = "direct"
 	} else if c.MirrorPrefix != "" {
 		preferredMirror = c.MirrorPrefix
 	}
+	delete(failedMirrorUntil, key)
 	preferredMirrorMu.Unlock()
+}
+
+func markDownloadSourceFailed(c downloadCandidate) {
+	key := candidateSourceKey(c)
+	preferredMirrorMu.Lock()
+	failedMirrorUntil[key] = time.Now().Add(5 * time.Minute)
+	if preferredMirror == key {
+		preferredMirror = ""
+	}
+	preferredMirrorMu.Unlock()
+}
+
+func isDownloadSourceCoolingDown(c downloadCandidate) bool {
+	key := candidateSourceKey(c)
+	preferredMirrorMu.RLock()
+	until, ok := failedMirrorUntil[key]
+	preferredMirrorMu.RUnlock()
+	return ok && time.Now().Before(until)
 }
 
 func getRememberedDownloadSource() string {
@@ -97,6 +136,7 @@ func getRememberedDownloadSource() string {
 func resetRememberedDownloadSource() {
 	preferredMirrorMu.Lock()
 	preferredMirror = ""
+	failedMirrorUntil = map[string]time.Time{}
 	preferredMirrorMu.Unlock()
 }
 
@@ -215,6 +255,23 @@ func buildGitHubDownloadCandidates(rawURL string) []downloadCandidate {
 	for _, m := range defaultGitHubMirrors {
 		add(makeMirror(m))
 	}
+
+	// Demote recently failed sources to the end so healthy mirrors are tried first,
+	// while still keeping them as last-resort fallbacks.
+	if len(out) > 1 {
+		healthy := make([]downloadCandidate, 0, len(out))
+		cooling := make([]downloadCandidate, 0, len(out))
+		for _, c := range out {
+			if isDownloadSourceCoolingDown(c) {
+				cooling = append(cooling, c)
+			} else {
+				healthy = append(healthy, c)
+			}
+		}
+		if len(healthy) > 0 && len(cooling) > 0 {
+			out = append(healthy, cooling...)
+		}
+	}
 	return out
 }
 
@@ -303,8 +360,15 @@ func candidateTimeouts(c downloadCandidate, idx, total int) (dialTimeout, header
 	return 10 * time.Second, 15 * time.Second
 }
 
+// streamCopyOpts controls optional low-speed cutoff and resume progress offsets.
+type streamCopyOpts struct {
+	baseBytes      int64
+	minSpeed       int64         // bytes/sec threshold; 0 disables low-speed cutoff
+	minSpeedWarmup time.Duration // grace window before enforcing minSpeed
+}
+
 // copyStreamWithProgress reads from body into w, enforcing stallTimeout between reads
-// and computing SHA-256 + first 512 bytes for content validation.
+// and optional low-speed cutoff, while computing SHA-256 + first 512 bytes for validation.
 func copyStreamWithProgress(
 	attemptCancel context.CancelFunc,
 	body io.Reader,
@@ -312,7 +376,8 @@ func copyStreamWithProgress(
 	maxBytes int64,
 	totalBytes int64,
 	stallTimeout time.Duration,
-	onChunk func(downloaded int64, speed int64, percent int),
+	onChunk func(downloaded int64, speed int64, percent int, etaSec int),
+	extra ...streamCopyOpts,
 ) (written int64, head []byte, sumHex string, err error) {
 	if stallTimeout <= 0 {
 		stallTimeout = 15 * time.Second
@@ -320,6 +385,14 @@ func copyStreamWithProgress(
 	if maxBytes <= 0 {
 		maxBytes = 128 * 1024 * 1024
 	}
+	var cfg streamCopyOpts
+	if len(extra) > 0 {
+		cfg = extra[0]
+	}
+	if cfg.minSpeed > 0 && cfg.minSpeedWarmup <= 0 {
+		cfg.minSpeedWarmup = 6 * time.Second
+	}
+
 	limited := io.LimitReader(body, maxBytes)
 	hasher := sha256.New()
 	buf := make([]byte, 32*1024)
@@ -327,9 +400,32 @@ func copyStreamWithProgress(
 
 	startTime := time.Now()
 	lastReport := time.Time{}
+	windowStart := startTime
+	var windowBytes int64
 
 	stallTimer := time.AfterFunc(stallTimeout, attemptCancel)
 	defer stallTimer.Stop()
+
+	calcMetrics := func() (downloaded, speed int64, pct, eta int) {
+		downloaded = cfg.baseBytes + written
+		elapsed := time.Since(startTime).Seconds()
+		if elapsed > 0.05 {
+			speed = int64(float64(written) / elapsed)
+		}
+		if totalBytes > 0 {
+			pct = int((downloaded * 100) / totalBytes)
+			if pct > 100 {
+				pct = 100
+			}
+			if speed > 0 && downloaded < totalBytes {
+				eta = int((totalBytes - downloaded) / speed)
+				if eta < 1 {
+					eta = 1
+				}
+			}
+		}
+		return downloaded, speed, pct, eta
+	}
 
 	for {
 		stallTimer.Reset(stallTimeout)
@@ -348,21 +444,22 @@ func copyStreamWithProgress(
 			}
 			_, _ = hasher.Write(chunk)
 			written += int64(n)
+			windowBytes += int64(n)
+
+			if cfg.minSpeed > 0 && time.Since(windowStart) >= cfg.minSpeedWarmup {
+				winSec := time.Since(windowStart).Seconds()
+				winSpeed := int64(float64(windowBytes) / winSec)
+				if winSpeed < cfg.minSpeed {
+					attemptCancel()
+					return written, head, "", fmt.Errorf("transfer too slow (%d KB/s < %d KB/s)", winSpeed/1024, cfg.minSpeed/1024)
+				}
+				windowStart = time.Now()
+				windowBytes = 0
+			}
 
 			if onChunk != nil && (lastReport.IsZero() || time.Since(lastReport) >= 150*time.Millisecond) {
-				elapsed := time.Since(startTime).Seconds()
-				var speed int64
-				if elapsed > 0.05 {
-					speed = int64(float64(written) / elapsed)
-				}
-				pct := 0
-				if totalBytes > 0 {
-					pct = int((written * 100) / totalBytes)
-					if pct > 100 {
-						pct = 100
-					}
-				}
-				onChunk(written, speed, pct)
+				dl, spd, pct, eta := calcMetrics()
+				onChunk(dl, spd, pct, eta)
 				lastReport = time.Now()
 			}
 		}
@@ -375,18 +472,159 @@ func copyStreamWithProgress(
 	}
 
 	if onChunk != nil {
-		elapsed := time.Since(startTime).Seconds()
-		var speed int64
-		if elapsed > 0.05 {
-			speed = int64(float64(written) / elapsed)
+		dl, spd, pct, eta := calcMetrics()
+		if totalBytes <= 0 {
+			pct = 100
 		}
-		pct := 100
-		if totalBytes > 0 && written < totalBytes {
-			pct = int((written * 100) / totalBytes)
-		}
-		onChunk(written, speed, pct)
+		onChunk(dl, spd, pct, eta)
 	}
 	return written, head, hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// probeFastestCandidates races up to 5 candidates in parallel using a 1-byte Range GET
+// to quickly promote the fastest reachable mirror and demote dead/blocked sources.
+func probeFastestCandidates(ctx context.Context, candidates []downloadCandidate, expectNonHTML bool) []downloadCandidate {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	probeCount := len(candidates)
+	if probeCount > 5 {
+		probeCount = 5
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	defer cancel()
+
+	type probeResult struct {
+		idx int
+		ok  bool
+	}
+	resCh := make(chan probeResult, probeCount)
+	client := newDownloadHTTPClient(3*time.Second, 3*time.Second)
+
+	for i := 0; i < probeCount; i++ {
+		go func(idx int, c downloadCandidate) {
+			req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, c.URL, nil)
+			if err != nil {
+				resCh <- probeResult{idx: idx, ok: false}
+				return
+			}
+			req.Header.Set("User-Agent", "local-mcp-go/"+Version)
+			req.Header.Set("Range", "bytes=0-0")
+			resp, err := client.Do(req)
+			if err != nil {
+				resCh <- probeResult{idx: idx, ok: false}
+				return
+			}
+			ok := (resp.StatusCode == http.StatusPartialContent || resp.StatusCode == http.StatusOK) &&
+				!(expectNonHTML && isHTMLResponse(resp.Header.Get("Content-Type"), nil))
+			_ = resp.Body.Close()
+			resCh <- probeResult{idx: idx, ok: ok}
+		}(i, candidates[i])
+	}
+
+	winner := -1
+	failed := make(map[int]bool, probeCount)
+	for received := 0; received < probeCount; received++ {
+		select {
+		case r := <-resCh:
+			if r.ok {
+				winner = r.idx
+				cancel()
+				break
+			}
+			failed[r.idx] = true
+		case <-probeCtx.Done():
+			break
+		}
+		if winner >= 0 {
+			break
+		}
+	}
+
+	if winner <= 0 && len(failed) == 0 {
+		return candidates
+	}
+	reordered := make([]downloadCandidate, 0, len(candidates))
+	if winner >= 0 {
+		reordered = append(reordered, candidates[winner])
+	}
+	for i, c := range candidates {
+		if i == winner || failed[i] {
+			continue
+		}
+		reordered = append(reordered, c)
+	}
+	for i, c := range candidates {
+		if i != winner && failed[i] {
+			reordered = append(reordered, c)
+		}
+	}
+	return reordered
+}
+
+func parseContentRangeTotal(header string, expectedStart int64) (int64, bool) {
+	// Format: "bytes <start>-<end>/<total>"
+	h := strings.TrimSpace(header)
+	if !strings.HasPrefix(strings.ToLower(h), "bytes ") {
+		return 0, false
+	}
+	rest := strings.TrimSpace(h[len("bytes "):])
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return 0, false
+	}
+	rangePart := rest[:slash]
+	totalPart := rest[slash+1:]
+	dash := strings.IndexByte(rangePart, '-')
+	if dash <= 0 {
+		return 0, false
+	}
+	start, err := strconv.ParseInt(rangePart[:dash], 10, 64)
+	if err != nil || start != expectedStart {
+		return 0, false
+	}
+	if totalPart == "*" {
+		return 0, true
+	}
+	total, err := strconv.ParseInt(totalPart, 10, 64)
+	if err != nil || total <= expectedStart {
+		return 0, false
+	}
+	return total, true
+}
+
+func hashAndHeadFile(path string) (head []byte, sumHex string, size int64, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	defer f.Close()
+
+	hasher := sha256.New()
+	buf := make([]byte, 32*1024)
+	head = make([]byte, 0, 512)
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if len(head) < 512 {
+				need := 512 - len(head)
+				if need > len(chunk) {
+					need = len(chunk)
+				}
+				head = append(head, chunk[:need]...)
+			}
+			_, _ = hasher.Write(chunk)
+			size += int64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, "", 0, rerr
+		}
+	}
+	return head, hex.EncodeToString(hasher.Sum(nil)), size, nil
 }
 
 func randomTempPath(destPath string) string {
@@ -410,8 +648,8 @@ func validateArchiveMagic(format string, head []byte) error {
 }
 
 // DownloadFileWithFallback downloads a file using system proxy and GitHub mirror fallback,
-// validates the downloaded content (anti-HTML + optional executable magic check),
-// and atomically moves it to opts.DestPath.
+// racing candidate sources, enforcing low-speed cutoffs, resuming partial downloads across
+// mirrors via HTTP Range, validating downloaded content, and atomically moving to opts.DestPath.
 func DownloadFileWithFallback(ctx context.Context, opts DownloadOptions) (DownloadResult, error) {
 	candidates := buildGitHubDownloadCandidates(opts.URL)
 	minBytes := opts.MinBytes
@@ -426,6 +664,29 @@ func DownloadFileWithFallback(ctx context.Context, opts DownloadOptions) (Downlo
 		return DownloadResult{}, err
 	}
 
+	expectNonHTML := opts.ExpectBinary || opts.ArchiveFormat != ""
+	if len(candidates) > 1 && !opts.DisableProbe && getRememberedDownloadSource() == "" && isGitHubDownloadURL(opts.URL) {
+		if opts.OnProgress != nil {
+			opts.OnProgress(DownloadProgress{
+				Name:          opts.Name,
+				TotalAttempts: len(candidates),
+				Stage:         "probing",
+			})
+		}
+		candidates = probeFastestCandidates(ctx, candidates, expectNonHTML)
+	}
+
+	minSpeed := opts.MinSpeedBytesPerSec
+	if minSpeed == 0 {
+		minSpeed = 64 * 1024 // 64 KB/s low-speed fallback when other mirrors remain
+	} else if minSpeed < 0 {
+		minSpeed = 0
+	}
+
+	partPath := randomTempPath(opts.DestPath) + ".part"
+	defer os.Remove(partPath)
+	var partSize int64
+
 	var attemptErrs []string
 	for idx, cand := range candidates {
 		if ctx.Err() != nil {
@@ -437,11 +698,13 @@ func DownloadFileWithFallback(ctx context.Context, opts DownloadOptions) (Downlo
 		}
 		if opts.OnProgress != nil {
 			opts.OnProgress(DownloadProgress{
-				Name:          opts.Name,
-				Source:        cand.Label,
-				Attempt:       idx + 1,
-				TotalAttempts: len(candidates),
-				Stage:         stage,
+				Name:            opts.Name,
+				Source:          cand.Label,
+				Attempt:         idx + 1,
+				TotalAttempts:   len(candidates),
+				DownloadedBytes: partSize,
+				ResumedBytes:    partSize,
+				Stage:           stage,
 			})
 		}
 
@@ -456,36 +719,77 @@ func DownloadFileWithFallback(ctx context.Context, opts DownloadOptions) (Downlo
 			continue
 		}
 		req.Header.Set("User-Agent", "local-mcp-go/"+Version)
+		wantResume := partSize >= 64*1024
+		if wantResume {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", partSize))
+		}
 
 		resp, err := client.Do(req)
 		if err != nil {
 			attemptCancel()
+			if ctx.Err() == nil {
+				markDownloadSourceFailed(cand)
+			}
 			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: %s", cand.Label, shortDownloadErr(err)))
 			continue
 		}
 
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && wantResume {
+			_ = resp.Body.Close()
+			attemptCancel()
+			_ = os.Remove(partPath)
+			partSize = 0
+			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: HTTP 416 (reset partial)", cand.Label))
+			continue
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			_ = resp.Body.Close()
 			attemptCancel()
+			markDownloadSourceFailed(cand)
 			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: HTTP %d", cand.Label, resp.StatusCode))
 			continue
 		}
-		if (opts.ExpectBinary || opts.ArchiveFormat != "") && isHTMLResponse(resp.Header.Get("Content-Type"), nil) {
+		if expectNonHTML && isHTMLResponse(resp.Header.Get("Content-Type"), nil) {
 			_ = resp.Body.Close()
 			attemptCancel()
+			markDownloadSourceFailed(cand)
 			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: unexpected HTML response", cand.Label))
 			continue
 		}
 
-		tmpPath := randomTempPath(opts.DestPath)
-		f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		resumed := false
+		total := resp.ContentLength
+		if wantResume && resp.StatusCode == http.StatusPartialContent {
+			if rangeTotal, ok := parseContentRangeTotal(resp.Header.Get("Content-Range"), partSize); ok {
+				resumed = true
+				if rangeTotal > 0 {
+					total = rangeTotal
+				} else if resp.ContentLength > 0 {
+					total = partSize + resp.ContentLength
+				}
+			}
+		}
+
+		var f *os.File
+		var baseBytes int64
+		if resumed {
+			baseBytes = partSize
+			f, err = os.OpenFile(partPath, os.O_WRONLY|os.O_APPEND, 0o755)
+		} else {
+			partSize = 0
+			f, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		}
 		if err != nil {
 			_ = resp.Body.Close()
 			attemptCancel()
 			return DownloadResult{}, err
 		}
 
-		total := resp.ContentLength
+		attemptMinSpeed := int64(0)
+		if idx+1 < len(candidates) && minSpeed > 0 {
+			attemptMinSpeed = minSpeed
+		}
+
 		n, head, sumHex, copyErr := copyStreamWithProgress(
 			attemptCancel,
 			resp.Body,
@@ -493,7 +797,7 @@ func DownloadFileWithFallback(ctx context.Context, opts DownloadOptions) (Downlo
 			opts.MaxBytes,
 			total,
 			opts.StallTimeout,
-			func(downloaded, speed int64, pct int) {
+			func(downloaded, speed int64, pct, eta int) {
 				if opts.OnProgress != nil {
 					opts.OnProgress(DownloadProgress{
 						Name:             opts.Name,
@@ -501,12 +805,19 @@ func DownloadFileWithFallback(ctx context.Context, opts DownloadOptions) (Downlo
 						Attempt:          idx + 1,
 						TotalAttempts:    len(candidates),
 						DownloadedBytes:  downloaded,
+						ResumedBytes:     baseBytes,
 						TotalBytes:       total,
 						Percent:          pct,
 						SpeedBytesPerSec: speed,
+						ETASeconds:       eta,
 						Stage:            "downloading",
 					})
 				}
+			},
+			streamCopyOpts{
+				baseBytes:      baseBytes,
+				minSpeed:       attemptMinSpeed,
+				minSpeedWarmup: opts.MinSpeedWarmup,
 			},
 		)
 		closeErr := f.Close()
@@ -514,45 +825,88 @@ func DownloadFileWithFallback(ctx context.Context, opts DownloadOptions) (Downlo
 		attemptCancel()
 
 		if copyErr != nil {
-			_ = os.Remove(tmpPath)
+			if ctx.Err() == nil {
+				markDownloadSourceFailed(cand)
+			}
+			// Retain valid partial progress so the next mirror can resume via Range.
+			newPartSize := baseBytes + n
+			keepPartial := newPartSize >= 64*1024 && closeErr == nil
+			if keepPartial && !resumed {
+				if expectNonHTML && isHTMLResponse(resp.Header.Get("Content-Type"), head) {
+					keepPartial = false
+				}
+				if keepPartial && opts.ArchiveFormat != "" && validateArchiveMagic(opts.ArchiveFormat, head) != nil {
+					keepPartial = false
+				}
+				if keepPartial && opts.ExpectBinary && validateBinaryMagic(head) != nil {
+					keepPartial = false
+				}
+			}
+			if keepPartial {
+				partSize = newPartSize
+			} else {
+				_ = os.Remove(partPath)
+				partSize = 0
+			}
 			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: %s", cand.Label, shortDownloadErr(copyErr)))
 			continue
 		}
 		if closeErr != nil {
-			_ = os.Remove(tmpPath)
+			_ = os.Remove(partPath)
+			partSize = 0
 			return DownloadResult{}, closeErr
 		}
-		if n < minBytes {
-			_ = os.Remove(tmpPath)
-			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: file too small (%d bytes)", cand.Label, n))
+
+		finalBytes := baseBytes + n
+		if resumed {
+			var hashErr error
+			head, sumHex, finalBytes, hashErr = hashAndHeadFile(partPath)
+			if hashErr != nil {
+				_ = os.Remove(partPath)
+				partSize = 0
+				return DownloadResult{}, hashErr
+			}
+		}
+
+		if finalBytes < minBytes {
+			_ = os.Remove(partPath)
+			partSize = 0
+			markDownloadSourceFailed(cand)
+			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: file too small (%d bytes)", cand.Label, finalBytes))
 			continue
 		}
-		if (opts.ExpectBinary || opts.ArchiveFormat != "") && isHTMLResponse(resp.Header.Get("Content-Type"), head) {
-			_ = os.Remove(tmpPath)
+		if expectNonHTML && isHTMLResponse(resp.Header.Get("Content-Type"), head) {
+			_ = os.Remove(partPath)
+			partSize = 0
+			markDownloadSourceFailed(cand)
 			attemptErrs = append(attemptErrs, fmt.Sprintf("%s: received HTML error page", cand.Label))
 			continue
 		}
 		if opts.ArchiveFormat != "" {
 			if err := validateArchiveMagic(opts.ArchiveFormat, head); err != nil {
-				_ = os.Remove(tmpPath)
+				_ = os.Remove(partPath)
+				partSize = 0
+				markDownloadSourceFailed(cand)
 				attemptErrs = append(attemptErrs, fmt.Sprintf("%s: %s", cand.Label, err.Error()))
 				continue
 			}
 		}
 		if opts.ExpectBinary {
 			if err := validateBinaryMagic(head); err != nil {
-				_ = os.Remove(tmpPath)
+				_ = os.Remove(partPath)
+				partSize = 0
+				markDownloadSourceFailed(cand)
 				attemptErrs = append(attemptErrs, fmt.Sprintf("%s: %s", cand.Label, err.Error()))
 				continue
 			}
 		}
 
-		if err := os.Rename(tmpPath, opts.DestPath); err != nil {
-			_ = os.Remove(tmpPath)
+		if err := os.Rename(partPath, opts.DestPath); err != nil {
+			_ = os.Remove(partPath)
 			return DownloadResult{}, err
 		}
 		rememberDownloadSource(cand)
-		return DownloadResult{Source: cand.Label, Bytes: n, SHA256: sumHex}, nil
+		return DownloadResult{Source: cand.Label, Bytes: finalBytes, SHA256: sumHex}, nil
 	}
 
 	hintDest := opts.DestPath

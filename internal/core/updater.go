@@ -48,6 +48,8 @@ type SelfUpdateStatus struct {
 	DownloadedBytes  int64  `json:"downloadedBytes,omitempty"`
 	TotalBytes       int64  `json:"totalBytes,omitempty"`
 	SpeedBytesPerSec int64  `json:"speedBytesPerSec,omitempty"`
+	ETASeconds       int    `json:"etaSeconds,omitempty"`
+	Stage            string `json:"stage,omitempty"`
 	Percent          int    `json:"percent,omitempty"`
 	Error            string `json:"error,omitempty"`
 }
@@ -459,6 +461,8 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 		st.DownloadedBytes = 0
 		st.TotalBytes = 0
 		st.SpeedBytesPerSec = 0
+		st.ETASeconds = 0
+		st.Stage = "probing"
 		st.Percent = 0
 		st.Error = ""
 	})
@@ -479,6 +483,8 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 				st.DownloadedBytes = p.DownloadedBytes
 				st.TotalBytes = p.TotalBytes
 				st.SpeedBytesPerSec = p.SpeedBytesPerSec
+				st.ETASeconds = p.ETASeconds
+				st.Stage = p.Stage
 				st.Percent = p.Percent
 			})
 		},

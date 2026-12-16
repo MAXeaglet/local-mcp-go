@@ -1868,14 +1868,18 @@ function renderTunnel() {
       const pct = dl.stage === 'extracting' ? 100 : Math.max(4, Number(dl.percent || 0));
       dlBar.style.width = pct + '%';
       const src = dl.source ? (' (' + dl.source + (dl.totalAttempts > 1 ? (' ' + (dl.attempt || 1) + '/' + dl.totalAttempts) : '') + ')') : '';
-      if (dl.stage === 'extracting') {
+      if (dl.stage === 'probing') {
+        dlText.textContent = window.t('正在并行测速选择最快下载源 ({0})...', dl.name || 'client');
+      } else if (dl.stage === 'extracting') {
         dlText.textContent = window.t('正在解压并校验 {0}...', dl.name || 'client');
       } else if (dl.stage === 'downloading') {
         const mb = ((dl.downloadedBytes || 0) / 1048576).toFixed(1);
         const tot = dl.totalBytes ? (' / ' + (dl.totalBytes / 1048576).toFixed(1) + ' MB') : ' MB';
         const spd = dl.speedBytesPerSec ? (' · ' + formatSpeed(dl.speedBytesPerSec)) : '';
+        const eta = dl.etaSeconds > 0 ? (' · ' + window.t('剩余约 {0}s', dl.etaSeconds)) : '';
+        const resumed = dl.resumedBytes > 0 ? (' · ' + window.t('断点续传')) : '';
         const pctStr = dl.totalBytes ? (' (' + (dl.percent || 0) + '%)') : '';
-        dlText.textContent = window.t('正在下载 {0}', (dl.name || 'client') + src + ': ' + mb + tot + pctStr + spd);
+        dlText.textContent = window.t('正在下载 {0}', (dl.name || 'client') + src + ': ' + mb + tot + pctStr + spd + eta + resumed);
       } else {
         dlText.textContent = window.t('正在连接下载源 {0}...', (dl.name || 'client') + src);
       }
@@ -2659,11 +2663,16 @@ async function applySelfUpdate() {
         const pct = Math.max(5, Number(st.percent || 0));
         if (bar) bar.style.width = pct + '%';
         if (st.state === 'downloading') {
-          const dl = ((st.downloadedBytes || 0) / 1048576).toFixed(1);
-          const tot = st.totalBytes ? (' / ' + (st.totalBytes / 1048576).toFixed(1) + ' MB') : ' MB';
-          const src = st.downloadSource ? ('[' + st.downloadSource + (st.totalAttempts > 1 ? (' ' + (st.attempt || 1) + '/' + st.totalAttempts) : '') + '] ') : '';
-          const spd = st.speedBytesPerSec ? (' · ' + formatSpeed(st.speedBytesPerSec)) : '';
-          if (ptxt) ptxt.textContent = t('正在下载更新包：{0}', src + dl + tot + ' (' + pct + '%)' + spd);
+          if (st.stage === 'probing') {
+            if (ptxt) ptxt.textContent = t('正在并行测速选择最快下载源...');
+          } else {
+            const dl = ((st.downloadedBytes || 0) / 1048576).toFixed(1);
+            const tot = st.totalBytes ? (' / ' + (st.totalBytes / 1048576).toFixed(1) + ' MB') : ' MB';
+            const src = st.downloadSource ? ('[' + st.downloadSource + (st.totalAttempts > 1 ? (' ' + (st.attempt || 1) + '/' + st.totalAttempts) : '') + '] ') : '';
+            const spd = st.speedBytesPerSec ? (' · ' + formatSpeed(st.speedBytesPerSec)) : '';
+            const eta = st.etaSeconds > 0 ? (' · ' + t('剩余约 {0}s', st.etaSeconds)) : '';
+            if (ptxt) ptxt.textContent = t('正在下载更新包：{0}', src + dl + tot + ' (' + pct + '%)' + spd + eta);
+          }
         } else if (st.state === 'verifying') {
           if (ptxt) ptxt.textContent = t('正在校验可执行文件与 SHA-256...');
         } else if (st.state === 'applying') {

@@ -18,9 +18,12 @@ function Download-WithMirrorFallback {
         }
     }
     $candidates += $Url
+    $candidates += "https://gh-proxy.org/$Url"
     $candidates += "https://gh-proxy.com/$Url"
-    $candidates += "https://ghfast.top/$Url"
+    $candidates += "https://hk.gh-proxy.com/$Url"
+    $candidates += "https://cdn.gh-proxy.com/$Url"
     $candidates += "https://ghproxy.net/$Url"
+    $candidates += "https://ghfast.top/$Url"
 
     $tmp = "$OutFile.tmp"
     foreach ($cand in $candidates) {

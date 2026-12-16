@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -315,6 +318,183 @@ func TestDetectTunnelProvidersSSHAlwaysAvailable(t *testing.T) {
 		if !p.Available {
 			t.Fatalf("expected %s to be available (auto-download or built-in SSH)", id)
 		}
+	}
+}
+
+func TestDownloadFileWithFallbackResumesAcrossMirrors(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	payload := fakePlatformBinary(128 * 1024)
+	for i := 16; i < len(payload); i++ {
+		payload[i] = byte(i % 251)
+	}
+	wantSum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(wantSum[:])
+	cut := 80 * 1024
+
+	// Mirror 1: sends first 80KB then drops connection mid-stream.
+	flakyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload[:cut])
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer flakyMirror.Close()
+
+	// Mirror 2: verifies Range header and serves remaining bytes with 206 Partial Content.
+	gotRange := ""
+	resumeMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		if gotRange == fmt.Sprintf("bytes=%d-", cut) {
+			rem := payload[cut:]
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", cut, len(payload)-1, len(payload)))
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(rem)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(rem)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer resumeMirror.Close()
+
+	t.Setenv("LOCALMCP_GITHUB_MIRROR", flakyMirror.URL+","+resumeMirror.URL)
+	dest := filepath.Join(t.TempDir(), "resumed"+exeExt())
+	res, err := DownloadFileWithFallback(context.Background(), DownloadOptions{
+		Name:         "resumed",
+		URL:          "https://github.com/example/repo/releases/latest/download/bin",
+		DestPath:     dest,
+		MinBytes:     64 * 1024,
+		ExpectBinary: true,
+		DisableProbe: true,
+	})
+	if err != nil {
+		t.Fatalf("DownloadFileWithFallback failed: %v", err)
+	}
+	if gotRange != fmt.Sprintf("bytes=%d-", cut) {
+		t.Fatalf("expected Range bytes=%d-, got %q", cut, gotRange)
+	}
+	if res.Bytes != int64(len(payload)) || res.SHA256 != wantHex {
+		t.Fatalf("unexpected resumed result: bytes=%d sha=%s (want %d / %s)", res.Bytes, res.SHA256, len(payload), wantHex)
+	}
+	gotBytes, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("resumed file content mismatch (err=%v)", err)
+	}
+}
+
+func TestDownloadFileWithFallbackLowSpeedSwitchesMirror(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	payload := fakePlatformBinary(128 * 1024)
+
+	// Slow mirror: trickles 1KB every 120ms (~8 KB/s) -> should trigger low-speed cutoff.
+	slowMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		fl, _ := w.(http.Flusher)
+		for off := 0; off < len(payload); off += 1024 {
+			if r.Context().Err() != nil {
+				return
+			}
+			end := off + 1024
+			if end > len(payload) {
+				end = len(payload)
+			}
+			_, _ = w.Write(payload[off:end])
+			if fl != nil {
+				fl.Flush()
+			}
+			time.Sleep(120 * time.Millisecond)
+		}
+	}))
+	defer slowMirror.Close()
+
+	fastMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer fastMirror.Close()
+
+	t.Setenv("LOCALMCP_GITHUB_MIRROR", slowMirror.URL+","+fastMirror.URL)
+	dest := filepath.Join(t.TempDir(), "fast"+exeExt())
+	res, err := DownloadFileWithFallback(context.Background(), DownloadOptions{
+		Name:                "fast",
+		URL:                 "https://github.com/example/repo/releases/latest/download/bin",
+		DestPath:            dest,
+		MinBytes:            64 * 1024,
+		ExpectBinary:        true,
+		DisableProbe:        true,
+		MinSpeedBytesPerSec: 64 * 1024,
+		MinSpeedWarmup:      250 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected fast mirror fallback after low-speed cutoff, got error: %v", err)
+	}
+	if !strings.Contains(fastMirror.URL, res.Source) {
+		t.Fatalf("expected fast mirror %s, got %s", fastMirror.URL, res.Source)
+	}
+}
+
+func TestProbeFastestCandidatesPromotesFastMirror(t *testing.T) {
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer deadSrv.Close()
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1200 * time.Millisecond)
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	defer slowSrv.Close()
+
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte{'M'})
+	}))
+	defer fastSrv.Close()
+
+	cands := []downloadCandidate{
+		{Label: "dead", URL: deadSrv.URL + "/bin"},
+		{Label: "slow", URL: slowSrv.URL + "/bin"},
+		{Label: "fast", URL: fastSrv.URL + "/bin"},
+	}
+	reordered := probeFastestCandidates(context.Background(), cands, true)
+	if reordered[0].Label != "fast" {
+		t.Fatalf("expected fast mirror promoted to index 0, got %+v", reordered)
+	}
+}
+
+func TestDownloadSourceCooldownDemotesFailedMirror(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	t.Setenv("LOCALMCP_GITHUB_MIRROR", "https://bad.example.com,https://good.example.com")
+	markDownloadSourceFailed(downloadCandidate{MirrorPrefix: "https://bad.example.com/"})
+
+	cands := buildGitHubDownloadCandidates("https://github.com/example/repo/releases/latest/download/bin")
+	if len(cands) < 2 {
+		t.Fatalf("expected multiple candidates, got %d", len(cands))
+	}
+	if cands[0].Label != "good.example.com" {
+		t.Fatalf("expected healthy mirror first, got %s", cands[0].Label)
+	}
+	if cands[len(cands)-1].Label != "bad.example.com" {
+		t.Fatalf("expected failed mirror demoted to end, got %s", cands[len(cands)-1].Label)
 	}
 }
 

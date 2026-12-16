@@ -37,9 +37,12 @@ download_with_fallback() {
 
   if [ "${CUSTOM_MIRROR}" != "off" ] && [ "${CUSTOM_MIRROR}" != "none" ] && [ "${CUSTOM_MIRROR}" != "0" ]; then
     urls+=(
+      "https://gh-proxy.org/${raw_url}"
       "https://gh-proxy.com/${raw_url}"
-      "https://ghfast.top/${raw_url}"
+      "https://hk.gh-proxy.com/${raw_url}"
+      "https://cdn.gh-proxy.com/${raw_url}"
       "https://ghproxy.net/${raw_url}"
+      "https://ghfast.top/${raw_url}"
       "https://mirror.ghproxy.com/${raw_url}"
     )
   fi

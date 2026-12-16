@@ -268,7 +268,7 @@ func downloadToFile(ctx context.Context, rawURL, destPath string) error {
 		return err
 	}
 	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	client := &http.Client{Timeout: 90 * time.Second}
+	client := tunnelHTTPClient(90 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -411,7 +411,7 @@ func downloadAndExtractZip(ctx context.Context, rawURL, targetBase, destPath str
 		return err
 	}
 	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	resp, err := tunnelHTTPClient(90 * time.Second).Do(req)
 	if err != nil {
 		return err
 	}
@@ -460,7 +460,7 @@ func downloadAndExtractTarGz(ctx context.Context, rawURL, targetBase, destPath s
 		return err
 	}
 	req.Header.Set("User-Agent", "local-mcp-go/"+Version)
-	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	resp, err := tunnelHTTPClient(90 * time.Second).Do(req)
 	if err != nil {
 		return err
 	}
@@ -686,8 +686,13 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
-		cmd = exec.CommandContext(ctx, bin, "tunnel", "--url", fmt.Sprintf("http://127.0.0.1:%d", st.Port), "--no-autoupdate")
-		cmd.Env = cleanTunnelEnv()
+		env, usingProxy := buildTunnelEnv(true)
+		args := []string{"tunnel", "--url", fmt.Sprintf("http://127.0.0.1:%d", st.Port), "--no-autoupdate"}
+		if usingProxy {
+			args = append(args, "--protocol", "http2")
+		}
+		cmd = exec.CommandContext(ctx, bin, args...)
+		cmd.Env = env
 
 	case "cloudflare_auth":
 		if merged.CFToken == "" || merged.CFHostname == "" {
@@ -702,8 +707,14 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
-		cmd = exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "run", "--token", merged.CFToken)
-		cmd.Env = cleanTunnelEnv()
+		env, usingProxy := buildTunnelEnv(true)
+		args := []string{"tunnel", "--no-autoupdate"}
+		if usingProxy {
+			args = append(args, "--protocol", "http2")
+		}
+		args = append(args, "run", "--token", merged.CFToken)
+		cmd = exec.CommandContext(ctx, bin, args...)
+		cmd.Env = env
 		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.CFHostname, "https://"), "http://")
 
 	case "frp_custom":
@@ -768,14 +779,15 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			stateDir := filepath.Join(st.ArtifactDir, "tsfunnel-state")
 			_ = os.MkdirAll(stateDir, 0o700)
 			cmd = exec.CommandContext(ctx, bin, "--hostname", host, "--state-dir", stateDir, "--target", fmt.Sprintf("http://127.0.0.1:%d", st.Port), "--retry-interval", "3s")
-			env := cleanTunnelEnv()
+			env, _ := buildTunnelEnv(true)
 			if merged.TSAuthKey != "" {
 				env = append(env, "TS_AUTHKEY="+merged.TSAuthKey)
 			}
 			cmd.Env = env
 		} else {
 			cmd = exec.CommandContext(ctx, bin, "funnel", fmt.Sprintf("%d", st.Port))
-			cmd.Env = cleanTunnelEnv()
+			env, _ := buildTunnelEnv(true)
+			cmd.Env = env
 		}
 
 	default:
@@ -811,7 +823,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	var outMu sync.Mutex
 	var outTail []string
 	record := func(line string) {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(RedactProxyURL(line))
 		if line == "" {
 			return
 		}
@@ -932,7 +944,7 @@ func (m *TunnelManager) setError(mode, resolved string, err error) {
 	m.mode = mode
 	m.resolvedProvider = resolved
 	m.publicURL = ""
-	m.lastError = err.Error()
+	m.lastError = RedactProxyURL(err.Error())
 	m.mu.Unlock()
 }
 

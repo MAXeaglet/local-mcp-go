@@ -178,12 +178,13 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
-	// Favicon, apple-touch-icon & manifest directly from embedded public/
-	if p == "/apple-touch-icon.png" {
-		return ServeEmbeddedAsset(w, r, "favicon.png")
+	// Favicon, apple-touch-icon & manifest dynamically resolved by preset or platform
+	if p == "/apple-touch-icon.png" || p == "/favicon.png" || p == "/favicon.ico" {
+		s := u.config.State()
+		return ServeDeviceIcon(w, r, s.CustomIconPath, s.Platform)
 	}
-	if p == "/favicon.ico" || p == "/favicon.png" || p == "/icon.svg" {
-		return ServeEmbeddedAsset(w, r, strings.TrimPrefix(p, "/"))
+	if p == "/icon.svg" {
+		return ServeEmbeddedAsset(w, r, "icon.svg")
 	}
 
 	// Asset version metadata
@@ -319,12 +320,14 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"deviceId":       s.DeviceID,
+			"deviceName":     s.DeviceName,
 			"serverName":       s.ServerName,
 			"uiLanguage":       s.UILanguage,
 			"resolvedLanguage": lang,
 			"languages":        i18n.Languages(),
 			"version":          s.Version,
 			"platform":       s.Platform,
+			"platformLabel":  core.PlatformLabel(s.Platform),
 			"executablePath": exePath,
 			"port":           s.Port,
 			"host":           s.Host,

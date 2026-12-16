@@ -38,8 +38,7 @@ const adminConsoleTemplate = `<!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>__PAGE_TITLE__</title>
-<link rel="icon" type="image/svg+xml" href="/icon.svg" />
-<link rel="icon" type="image/png" href="/favicon.png" />
+<link rel="icon" type="image/png" id="pageFavicon" href="/favicon.png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <script>
 window.localMcpI18n=__I18N_INIT__;
@@ -494,7 +493,7 @@ tr:hover td{background:var(--surface-2)}
   <aside class="sidebar">
     <div class="brand">
       <div class="mark">
-        <img src="/icon.svg" alt="LocalMCP" style="width:100%;height:100%;border-radius:inherit;display:block" />
+        <img id="brandIcon" src="/favicon.png" alt="LocalMCP" style="width:100%;height:100%;border-radius:inherit;display:block" />
       </div>
       <div style="min-width:0">
         <div class="brand-title" id="sideName">__SERVER_NAME__</div>
@@ -2198,8 +2197,9 @@ function renderSettings() {
   }
 
   // Preset icons
-  const presets = ['windows', 'mac', 'linux', 'server', 'cloud'];
-  const curPreset = d.iconPreset || '';
+  const presets = ['windows', 'mac', 'linux', 'android', 'server', 'cloud'];
+  const platformPresetMap = { win32: 'windows', windows: 'windows', darwin: 'mac', android: 'android', linux: 'linux' };
+  const curPreset = d.iconPreset || platformPresetMap[d.platform] || '';
   document.getElementById('presetIcons').innerHTML = presets.map(p =>
     '<button type="button" class="preset-icon' + (curPreset === p ? ' active' : '') + '" onclick="setIconPreset(\'' + p + '\')">' +
       '<img src="/assets/presets/' + p + '.png" alt="' + p + '" /><span>' + p + '</span>' +
@@ -2565,6 +2565,11 @@ async function setIconPreset(preset) {
       body: JSON.stringify({ iconPreset: preset })
     });
     await loadAll(false);
+    const ts = Date.now();
+    const bi = document.getElementById('brandIcon');
+    if (bi) bi.src = '/favicon.png?t=' + ts;
+    const fav = document.getElementById('pageFavicon');
+    if (fav) fav.href = '/favicon.png?t=' + ts;
     toast('已更新设备图标预设');
   } catch (err) { toast(err.message || '更新失败', true); }
 }

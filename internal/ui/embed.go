@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -88,4 +90,67 @@ func ServeEmbeddedAsset(w http.ResponseWriter, r *http.Request, relPath string) 
 		_, _ = w.Write(data)
 	}
 	return true
+}
+
+var presetIconNames = map[string]struct{}{
+	"windows": {},
+	"mac":     {},
+	"linux":   {},
+	"android": {},
+	"server":  {},
+	"cloud":   {},
+}
+
+// DefaultIconPreset returns the default preset icon name for a runtime platform.
+func DefaultIconPreset(platform string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "win32", "windows":
+		return "windows"
+	case "darwin", "mac", "macos":
+		return "mac"
+	case "android":
+		return "android"
+	case "linux":
+		return "linux"
+	default:
+		return ""
+	}
+}
+
+// ServeDeviceIcon serves the active device icon (user-selected preset, custom local icon file,
+// or platform default preset icon) with graceful fallback to favicon.png.
+func ServeDeviceIcon(w http.ResponseWriter, r *http.Request, customIcon, platform string) bool {
+	custom := strings.TrimSpace(customIcon)
+	if custom != "" {
+		lower := strings.ToLower(custom)
+		if _, ok := presetIconNames[lower]; ok {
+			if ServeEmbeddedAsset(w, r, "presets/"+lower+".png") {
+				return true
+			}
+		}
+		if data, err := os.ReadFile(custom); err == nil && len(data) > 0 {
+			ext := strings.ToLower(filepath.Ext(custom))
+			ct := mime.TypeByExtension(ext)
+			if ext == ".svg" {
+				ct = "image/svg+xml"
+			} else if ext == ".ico" {
+				ct = "image/x-icon"
+			} else if ct == "" {
+				ct = http.DetectContentType(data)
+			}
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Cache-Control", "no-cache")
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(data)
+			}
+			return true
+		}
+	}
+	if preset := DefaultIconPreset(platform); preset != "" {
+		if ServeEmbeddedAsset(w, r, "presets/"+preset+".png") {
+			return true
+		}
+	}
+	return ServeEmbeddedAsset(w, r, "favicon.png")
 }

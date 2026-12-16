@@ -3,6 +3,7 @@ package core
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildFRPCConfigUniqueProxyNameAndDomainNormalization(t *testing.T) {
@@ -63,5 +64,67 @@ func TestParseCloudflaredTunnelList(t *testing.T) {
 	}
 	if _, err := ParseCloudflaredTunnelList("not-json"); err == nil {
 		t.Fatalf("expected error on invalid stdout")
+	}
+}
+
+func TestIsFakeIPAddressAndPublicIPv4(t *testing.T) {
+	for _, fake := range []string{"198.18.0.1", "198.18.255.254", "198.19.12.34"} {
+		if !IsFakeIPAddress(fake) {
+			t.Fatalf("expected %s to be detected as FakeIP", fake)
+		}
+		if isPublicIPv4(fake) {
+			t.Fatalf("FakeIP %s must not be treated as public IPv4", fake)
+		}
+	}
+	for _, real := range []string{"1.1.1.1", "104.16.132.229", "198.20.0.1", "198.17.255.255"} {
+		if IsFakeIPAddress(real) {
+			t.Fatalf("expected %s not to be FakeIP", real)
+		}
+		if !isPublicIPv4(real) {
+			t.Fatalf("expected %s to be public IPv4", real)
+		}
+	}
+	for _, nonPub := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "100.64.0.1", "::1"} {
+		if isPublicIPv4(nonPub) {
+			t.Fatalf("expected %s not to be public IPv4", nonPub)
+		}
+	}
+}
+
+func TestTsfunnelCertReadyAndRetryDelay(t *testing.T) {
+	if !isTsfunnelCertReadyEvent(`{"event":"cert_ready","fqdn":"demo.tail123.ts.net"}`) {
+		t.Fatalf("expected cert_ready event to match")
+	}
+	if isTsfunnelCertReadyEvent(`{"event":"ready","url":"https://demo.tail123.ts.net"}`) {
+		t.Fatalf("non cert_ready event should not match")
+	}
+	if d := tunnelRetryDelay(0); d != 5*time.Second {
+		t.Fatalf("attempt 0 delay = %v, want 5s", d)
+	}
+	if d := tunnelRetryDelay(5); d != 60*time.Second {
+		t.Fatalf("attempt 5 delay = %v, want 60s", d)
+	}
+	if d := tunnelRetryDelay(6); d < 3*time.Minute || d >= 3*time.Minute+16*time.Second {
+		t.Fatalf("fallback delay = %v, want [3m, 3m16s)", d)
+	}
+
+	// Verify Stop cancels scheduled recovery timer cleanly
+	cfg := NewRuntimeConfig(t.TempDir())
+	tm := NewTunnelManager(cfg)
+	tm.mu.Lock()
+	tm.mode = "cloudflare_quick"
+	tm.status = "error"
+	tm.scheduleRecoveryLocked()
+	if !tm.autoRecoverable || tm.retryTimer == nil {
+		tm.mu.Unlock()
+		t.Fatalf("expected autoRecoverable=true and non-nil retryTimer")
+	}
+	tm.mu.Unlock()
+
+	tm.Stop()
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tm.autoRecoverable || tm.retryTimer != nil {
+		t.Fatalf("expected Stop() to clear recovery state and timer")
 	}
 }

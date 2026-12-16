@@ -81,6 +81,11 @@ type TunnelManager struct {
 	lastError        string
 	startedAt        time.Time
 	opts             TunnelOptions
+	parentCtx        context.Context
+	autoRecoverable  bool
+	retryAttempt     int
+	retryTimer       *time.Timer
+	certReadyCh      chan struct{}
 }
 
 var tunnelHTTPSURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+(?:\.[a-zA-Z]{2,})+(?:/[^\s"'<>]*)?`)
@@ -580,6 +585,8 @@ func (m *TunnelManager) Snapshot() TunnelSnapshot {
 // Stop terminates any running tunnel process and switches back to local mode.
 func (m *TunnelManager) Stop() {
 	m.mu.Lock()
+	m.autoRecoverable = false
+	m.retryAttempt = 0
 	m.stopLocked()
 	m.status = "local"
 	m.mode = "local"
@@ -598,6 +605,10 @@ func (m *TunnelManager) Stop() {
 }
 
 func (m *TunnelManager) stopLocked() {
+	if m.retryTimer != nil {
+		m.retryTimer.Stop()
+		m.retryTimer = nil
+	}
 	if m.cancel != nil {
 		m.cancel()
 		m.cancel = nil
@@ -612,6 +623,82 @@ func (m *TunnelManager) stopLocked() {
 		m.releaseChild()
 		m.releaseChild = nil
 	}
+}
+
+// tunnelRetryDelay returns the next reconnect delay: 6 fast exponential rounds
+// (5s..60s), followed by a 3-minute low-frequency fallback interval so long
+// network outages or router reboots recover automatically.
+func tunnelRetryDelay(attempt int) time.Duration {
+	fast := []time.Duration{
+		5 * time.Second,
+		10 * time.Second,
+		20 * time.Second,
+		40 * time.Second,
+		60 * time.Second,
+		60 * time.Second,
+	}
+	if attempt >= 0 && attempt < len(fast) {
+		return fast[attempt]
+	}
+	// Low-frequency fallback: 3 minutes + small deterministic jitter (0..15s)
+	jitter := time.Duration((attempt*7)%16) * time.Second
+	return 3*time.Minute + jitter
+}
+
+// scheduleRecoveryLocked schedules an automatic reconnect attempt when the
+// tunnel exits unexpectedly. Caller must hold m.mu.
+func (m *TunnelManager) scheduleRecoveryLocked() {
+	if m.status == "local" || m.mode == "" || m.mode == "local" {
+		return
+	}
+	if m.parentCtx != nil && m.parentCtx.Err() != nil {
+		return
+	}
+	m.autoRecoverable = true
+	delay := tunnelRetryDelay(m.retryAttempt)
+	m.retryAttempt++
+	if m.retryTimer != nil {
+		m.retryTimer.Stop()
+	}
+	opts := m.opts
+	parent := m.parentCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	m.retryTimer = time.AfterFunc(delay, func() {
+		m.mu.Lock()
+		if !m.autoRecoverable || m.status == "local" || m.cmd != nil {
+			m.mu.Unlock()
+			return
+		}
+		m.retryTimer = nil
+		m.mu.Unlock()
+		_, _ = m.Start(parent, opts)
+	})
+}
+
+// TriggerRecoveryIfNeeded immediately wakes a recoverable error state (e.g. on
+// OS sleep/wake or screen unlock) without waiting for the 3-minute timer.
+func (m *TunnelManager) TriggerRecoveryIfNeeded() bool {
+	m.mu.Lock()
+	if !m.autoRecoverable || m.status != "error" || m.cmd != nil || m.mode == "" || m.mode == "local" {
+		m.mu.Unlock()
+		return false
+	}
+	if m.retryTimer != nil {
+		m.retryTimer.Stop()
+		m.retryTimer = nil
+	}
+	opts := m.opts
+	parent := m.parentCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	m.mu.Unlock()
+	go func() {
+		_, _ = m.Start(parent, opts)
+	}()
+	return true
 }
 
 // Start stops any existing tunnel and starts the requested provider (auto-downloading client binaries if needed).
@@ -650,6 +737,8 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		merged.TSHostname = strings.TrimSpace(req.TSHostname)
 	}
 	m.opts = merged
+	m.parentCtx = parent
+	m.certReadyCh = make(chan struct{})
 	m.stopLocked()
 	m.status = "connecting"
 	m.mode = mode
@@ -844,6 +933,17 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		for sc.Scan() {
 			line := sc.Text()
 			record(line)
+			if isTsfunnelCertReadyEvent(line) {
+				m.mu.Lock()
+				if m.certReadyCh != nil {
+					select {
+					case <-m.certReadyCh:
+					default:
+						close(m.certReadyCh)
+					}
+				}
+				m.mu.Unlock()
+			}
 			if match := tunnelHTTPSURLRe.FindString(line); match != "" {
 				if strings.Contains(match, "trycloudflare.com") || strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
 					u := strings.TrimRight(match, "/")
@@ -888,6 +988,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 				m.config.UpdateState(func(cs *ConfigState) {
 					cs.PublicMcpURL = ""
 				})
+				m.scheduleRecoveryLocked()
 			}
 		}
 		m.mu.Unlock()
@@ -925,6 +1026,12 @@ func (m *TunnelManager) applyConnectedURL(mode, resolved, baseURL string) {
 	m.resolvedProvider = resolved
 	m.publicURL = baseURL
 	m.lastError = ""
+	m.autoRecoverable = false
+	m.retryAttempt = 0
+	if m.retryTimer != nil {
+		m.retryTimer.Stop()
+		m.retryTimer = nil
+	}
 	if m.startedAt.IsZero() {
 		m.startedAt = time.Now().UTC()
 	}

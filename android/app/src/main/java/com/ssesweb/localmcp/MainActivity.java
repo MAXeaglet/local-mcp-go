@@ -92,6 +92,7 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame() && LocalMcpService.isRunning()) {
+                    lastLoadedUrl = "";
                     mainHandler.postDelayed(MainActivity.this::loadAdminPage, 800);
                 }
             }

@@ -420,7 +420,8 @@ func main() {
 		}
 	})
 
-	// Start tunnel if configured
+	// Start HTTP server immediately; start configured tunnel asynchronously so
+	// port 8787 and /admin are reachable right away without blocking on network/tunnel setup.
 	defer srv.Close()
 	defer srv.Tunnel.Stop()
 	st := cfg.State()
@@ -428,6 +429,27 @@ func main() {
 	if st.ConnectionMode == "local" {
 		tMode = "local"
 	}
+
+	localBase := fmt.Sprintf("http://%s:%d", st.Host, st.Port)
+	adminURL := localBase + "/admin?secret-key=" + st.SecretKey
+	writeRuntime := func() {
+		cs := cfg.State()
+		_ = cli.WriteRuntimeState(workDir, cli.RuntimeState{
+			PID:          os.Getpid(),
+			Port:         cs.Port,
+			Host:         cs.Host,
+			McpPath:      cs.McpPath,
+			DeviceID:     cs.DeviceID,
+			SecretKey:    cs.SecretKey,
+			PublicMcpURL: cs.PublicMcpURL,
+			AdminURL:     adminURL,
+			TunnelMode:   tMode,
+			StartedAt:    time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	writeRuntime()
+	defer cli.ClearRuntimeState(workDir)
+
 	if tMode != "" && tMode != "local" {
 		pick := func(cliVal, envVal string) string {
 			if strings.TrimSpace(cliVal) != "" {
@@ -439,7 +461,7 @@ func main() {
 		if effFrpPort <= 0 || *frpPort != 7000 {
 			effFrpPort = *frpPort
 		}
-		if _, err := srv.Tunnel.Start(ctx, core.TunnelOptions{
+		tunnelOpts := core.TunnelOptions{
 			Mode:       tMode,
 			CFToken:    pick(*cfToken, st.CFTunnelToken),
 			CFHostname: pick(*cfHost, st.CFTunnelHostname),
@@ -449,28 +471,23 @@ func main() {
 			FRPDomain:  pick(*frpDomain, st.FRPCustomDomain),
 			TSAuthKey:  pick(*tsAuthKey, st.TSAuthKey),
 			TSHostname: pick(*tsHost, st.TSHostname),
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "[local-mcp-go] Tunnel (%s) warning: %v (continuing locally)\n", tMode, err)
 		}
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			if ctx.Err() != nil {
+				return
+			}
+			snap, err := srv.Tunnel.Start(ctx, tunnelOpts)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[local-mcp-go] Tunnel (%s) warning: %v (continuing locally)\n", tMode, err)
+				return
+			}
+			writeRuntime()
+			if snap.PublicMcpURL != "" {
+				fmt.Printf("  Public MCP URL:   %s?secret-key=%s\n", snap.PublicMcpURL, cfg.State().SecretKey)
+			}
+		}()
 	}
-
-	st = cfg.State()
-	localBase := fmt.Sprintf("http://%s:%d", st.Host, st.Port)
-	adminURL := localBase + "/admin?secret-key=" + st.SecretKey
-
-	_ = cli.WriteRuntimeState(workDir, cli.RuntimeState{
-		PID:          os.Getpid(),
-		Port:         st.Port,
-		Host:         st.Host,
-		McpPath:      st.McpPath,
-		DeviceID:     st.DeviceID,
-		SecretKey:    st.SecretKey,
-		PublicMcpURL: st.PublicMcpURL,
-		AdminURL:     adminURL,
-		TunnelMode:   tMode,
-		StartedAt:    time.Now().UTC().Format(time.RFC3339),
-	})
-	defer cli.ClearRuntimeState(workDir)
 
 	printBanner := func() {
 		cs := cfg.State()

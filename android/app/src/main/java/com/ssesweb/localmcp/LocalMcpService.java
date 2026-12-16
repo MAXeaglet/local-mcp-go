@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.ProxyInfo;
 import android.os.Build;
 import android.os.Environment;
 import android.os.IBinder;
@@ -137,6 +138,12 @@ public class LocalMcpService extends Service {
                 if (!dnsList.isEmpty()) {
                     env.put("LOCALMCP_DNS_SERVERS", String.join(",", dnsList));
                 }
+                String activeProxy = detectActiveHttpProxy();
+                if (!activeProxy.isEmpty()) {
+                    env.put("HTTP_PROXY", activeProxy);
+                    env.put("HTTPS_PROXY", activeProxy);
+                    env.put("NO_PROXY", "127.0.0.1,localhost,::1");
+                }
 
                 Process proc = pb.start();
                 process = proc;
@@ -211,6 +218,21 @@ public class LocalMcpService extends Service {
         }
         result.addAll(seen);
         return result;
+    }
+
+    private String detectActiveHttpProxy() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return "";
+        Network active = cm.getActiveNetwork();
+        if (active == null) return "";
+        LinkProperties lp = cm.getLinkProperties(active);
+        if (lp == null) return "";
+        ProxyInfo proxy = lp.getHttpProxy();
+        if (proxy == null) return "";
+        String host = proxy.getHost();
+        int port = proxy.getPort();
+        if (host == null || host.trim().isEmpty() || port <= 0) return "";
+        return "http://" + host.trim() + ":" + port;
     }
 
     private static String randomHex(int bytes) {

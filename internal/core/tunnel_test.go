@@ -1,6 +1,9 @@
 package core
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +129,46 @@ func TestTsfunnelCertReadyAndRetryDelay(t *testing.T) {
 	defer tm.mu.Unlock()
 	if tm.autoRecoverable || tm.retryTimer != nil {
 		t.Fatalf("expected Stop() to clear recovery state and timer")
+	}
+}
+
+func TestWriteCloudflareQuickFiles(t *testing.T) {
+	dir := t.TempDir()
+	creds := quickTunnelCredentials{
+		ID:         "41bff321-17fa-4a09-a073-b169174d2ca2",
+		Hostname:   "demo-quick.trycloudflare.com",
+		AccountTag: "5ab4e9dfbd435d24068829fda0077963",
+		Secret:     "dGVzdC1zZWNyZXQ=",
+	}
+	cfgPath, err := writeCloudflareQuickFiles(dir, creds, 8787)
+	if err != nil {
+		t.Fatalf("writeCloudflareQuickFiles error: %v", err)
+	}
+	credsBytes, err := os.ReadFile(filepath.Join(dir, "cf-quick-creds.json"))
+	if err != nil {
+		t.Fatalf("read creds json: %v", err)
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal(credsBytes, &parsed); err != nil {
+		t.Fatalf("unmarshal creds json: %v", err)
+	}
+	if parsed["AccountTag"] != creds.AccountTag || parsed["TunnelID"] != creds.ID || parsed["TunnelSecret"] != creds.Secret {
+		t.Fatalf("unexpected creds json: %+v", parsed)
+	}
+	cfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read config yml: %v", err)
+	}
+	cfgText := string(cfgBytes)
+	for _, want := range []string{
+		"tunnel: " + creds.ID,
+		"protocol: http2",
+		"hostname: " + creds.Hostname,
+		"service: http://127.0.0.1:8787",
+		"service: http_status:404",
+	} {
+		if !strings.Contains(cfgText, want) {
+			t.Fatalf("config yml missing %q:\n%s", want, cfgText)
+		}
 	}
 }

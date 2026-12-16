@@ -761,6 +761,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	ctx, cancel := context.WithCancel(parent)
 	var cmd *exec.Cmd
 	var fixedURL string
+	var readyURL string
 
 	knownHostsOpt := "UserKnownHostsFile=/dev/null"
 	if runtime.GOOS == "windows" {
@@ -776,12 +777,42 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			return m.Snapshot(), err
 		}
 		env, usingProxy := buildTunnelEnv(true)
-		args := []string{"tunnel", "--url", fmt.Sprintf("http://127.0.0.1:%d", st.Port), "--no-autoupdate"}
-		if usingProxy {
-			args = append(args, "--protocol", "http2")
+		if IsAndroidRuntime() {
+			qt, err := provisionCloudflareQuickTunnel(ctx)
+			if err != nil {
+				cancel()
+				m.setError(mode, resolved, err)
+				return m.Snapshot(), err
+			}
+			cfgPath, err := writeCloudflareQuickFiles(st.ArtifactDir, qt, st.Port)
+			if err != nil {
+				cancel()
+				m.setError(mode, resolved, err)
+				return m.Snapshot(), err
+			}
+			edges, err := resolveCloudflareEdgeAddrs(ctx)
+			if err != nil {
+				cancel()
+				m.setError(mode, resolved, err)
+				return m.Snapshot(), err
+			}
+			args := []string{"tunnel", "--config", cfgPath, "--protocol", "http2", "--edge-ip-version", "4", "--no-autoupdate"}
+			for _, edge := range edges {
+				args = append(args, "--edge", edge)
+			}
+			args = append(args, "run", qt.ID)
+			cmd = exec.CommandContext(ctx, bin, args...)
+			cmd.Dir = st.ArtifactDir
+			cmd.Env = env
+			readyURL = "https://" + qt.Hostname
+		} else {
+			args := []string{"tunnel", "--url", fmt.Sprintf("http://127.0.0.1:%d", st.Port), "--no-autoupdate"}
+			if usingProxy {
+				args = append(args, "--protocol", "http2")
+			}
+			cmd = exec.CommandContext(ctx, bin, args...)
+			cmd.Env = env
 		}
-		cmd = exec.CommandContext(ctx, bin, args...)
-		cmd.Env = env
 
 	case "cloudflare_auth":
 		if merged.CFToken == "" || merged.CFHostname == "" {
@@ -798,11 +829,25 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		}
 		env, usingProxy := buildTunnelEnv(true)
 		args := []string{"tunnel", "--no-autoupdate"}
-		if usingProxy {
+		if IsAndroidRuntime() {
+			edges, err := resolveCloudflareEdgeAddrs(ctx)
+			if err != nil {
+				cancel()
+				m.setError(mode, resolved, err)
+				return m.Snapshot(), err
+			}
+			args = append(args, "--protocol", "http2", "--edge-ip-version", "4")
+			for _, edge := range edges {
+				args = append(args, "--edge", edge)
+			}
+		} else if usingProxy {
 			args = append(args, "--protocol", "http2")
 		}
 		args = append(args, "run", "--token", merged.CFToken)
 		cmd = exec.CommandContext(ctx, bin, args...)
+		if IsAndroidRuntime() {
+			cmd.Dir = st.ArtifactDir
+		}
 		cmd.Env = env
 		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.CFHostname, "https://"), "http://")
 
@@ -925,6 +970,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	}
 
 	urlCh := make(chan string, 1)
+	exitCh := make(chan struct{})
 	scan := func(r io.Reader) {
 		if r == nil {
 			return
@@ -943,6 +989,13 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 					}
 				}
 				m.mu.Unlock()
+			}
+			if readyURL != "" && strings.Contains(line, "Registered tunnel connection") {
+				select {
+				case urlCh <- readyURL:
+				default:
+				}
+				m.applyConnectedURL(mode, resolved, readyURL)
 			}
 			if match := tunnelHTTPSURLRe.FindString(line); match != "" {
 				if strings.Contains(match, "trycloudflare.com") || strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
@@ -995,6 +1048,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		if release != nil {
 			release()
 		}
+		close(exitCh)
 	}()
 
 	if fixedURL != "" {
@@ -1006,6 +1060,12 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	case u := <-urlCh:
 		m.applyConnectedURL(mode, resolved, u)
 		return m.Snapshot(), nil
+	case <-exitCh:
+		snap := m.Snapshot()
+		if snap.LastError != "" {
+			return snap, fmt.Errorf("%s", snap.LastError)
+		}
+		return snap, fmt.Errorf("%s", i18n.T("tunnel.err.process_exited_unexpected"))
 	case <-time.After(25 * time.Second):
 		m.mu.Lock()
 		if m.publicURL == "" {

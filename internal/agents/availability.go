@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,9 +208,10 @@ func DetectEngines(sessionCounts map[string]int) []EngineStatus {
 	return out
 }
 
-// GetModelCatalog returns default model lists per engine.
+// GetModelCatalog returns default model lists per engine, enriched with live
+// Antigravity online Hub discovery when available.
 func GetModelCatalog() map[string][]ModelInfo {
-	return map[string][]ModelInfo{
+	cat := map[string][]ModelInfo{
 		"claude": {
 			{ID: "claude-sonnet-4-5", Label: "Claude Sonnet 4.5", Default: true},
 			{ID: "claude-opus-4-1", Label: "Claude Opus 4.1"},
@@ -237,4 +239,10 @@ func GetModelCatalog() map[string][]ModelInfo {
 			{ID: "kimi-k2", Label: "Kimi K2", Default: true},
 		},
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if agy := DiscoverAntigravityModels(ctx, "", false); len(agy) > 0 {
+		cat["antigravity"] = agy
+	}
+	return cat
 }

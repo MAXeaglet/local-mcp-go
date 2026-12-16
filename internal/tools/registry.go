@@ -33,6 +33,11 @@ var (
 	androidOnlyTools = map[string]struct{}{
 		"capture_audio": {},
 	}
+	androidHiddenTools = map[string]struct{}{
+		"code_diagnostics": {}, "local_skills": {},
+		"agent_list": {}, "agent_project": {}, "agent_register": {},
+		"agent_dispatch": {}, "agent_result": {}, "agent_notify": {},
+	}
 	agentTools = map[string]struct{}{
 		"agent_list": {}, "agent_project": {}, "agent_register": {},
 		"agent_dispatch": {}, "agent_result": {}, "agent_notify": {},
@@ -149,7 +154,11 @@ func isToolVisible(name, platform string, allowAgents bool) bool {
 			return false
 		}
 	}
-	if platform != "android" && androidBridgeURL() == "" {
+	if platform == "android" || androidBridgeURL() != "" {
+		if _, ok := androidHiddenTools[name]; ok {
+			return false
+		}
+	} else {
 		if _, ok := androidOnlyTools[name]; ok {
 			return false
 		}

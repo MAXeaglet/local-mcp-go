@@ -15,7 +15,6 @@ import (
 type androidBridgeHealth struct {
 	OK                         bool `json:"ok"`
 	Accessibility              bool `json:"accessibility"`
-	OCR                        bool `json:"ocr"`
 	FloatingWindow             bool `json:"floatingWindow"`
 	BatteryOptimizationIgnored bool `json:"batteryOptimizationIgnored"`
 	Shizuku                    bool `json:"shizuku"`
@@ -37,7 +36,6 @@ type androidScreenshotAnalyzeResult struct {
 	ImageBytes    int            `json:"imageBytes,omitempty"`
 	ImageBase64   string         `json:"imageBase64,omitempty"`
 	UI            map[string]any `json:"ui,omitempty"`
-	OCR           map[string]any `json:"ocr,omitempty"`
 	Error         string         `json:"error,omitempty"`
 }
 
@@ -256,14 +254,13 @@ func callAndroidBridgeAudioCapture(ctx context.Context, source string, durationS
 	}, nil
 }
 
-func callAndroidBridgeScreenshotAnalyze(ctx context.Context, includeImage, includeOcr, includeUiTree bool, maxWidth int) (androidScreenshotAnalyzeResult, int, error) {
+func callAndroidBridgeScreenshotAnalyze(ctx context.Context, includeImage, includeUiTree bool, maxWidth int) (androidScreenshotAnalyzeResult, int, error) {
 	base := androidBridgeURL()
 	if base == "" {
 		return androidScreenshotAnalyzeResult{}, 0, fmt.Errorf("Android bridge is not configured (LOCALMCP_ANDROID_BRIDGE)")
 	}
 	payload := map[string]any{
 		"includeImage":  includeImage,
-		"includeOcr":    includeOcr,
 		"includeUiTree": includeUiTree,
 	}
 	if maxWidth > 0 {

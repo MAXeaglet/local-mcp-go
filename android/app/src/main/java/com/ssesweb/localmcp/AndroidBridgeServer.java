@@ -2,6 +2,8 @@ package com.ssesweb.localmcp;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
@@ -17,6 +19,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -120,7 +123,6 @@ public class AndroidBridgeServer {
                 writeJson(output, 200, new JSONObject()
                     .put("ok", true)
                     .put("accessibility", LocalMcpAccessibilityService.getInstance() != null)
-                    .put("ocr", true)
                     .put("floatingWindow", LocalMcpService.isOverlayShowing())
                     .put("batteryOptimizationIgnored", LocalMcpService.isIgnoringBatteryOptimizations(context))
                     .put("shizuku", ShizukuHelper.isAvailable())
@@ -161,10 +163,44 @@ public class AndroidBridgeServer {
             return;
         }
         Intent intent;
+        String resolvedPackage = "";
+        String resolvedLabel = "";
         if (target.contains("://")) {
             intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
         } else {
-            intent = context.getPackageManager().getLaunchIntentForPackage(target);
+            PackageManager pm = context.getPackageManager();
+            intent = pm.getLaunchIntentForPackage(target);
+            if (intent != null) {
+                resolvedPackage = target;
+            } else {
+                String lower = target.toLowerCase(Locale.ROOT);
+                Intent launcherQuery = new Intent(Intent.ACTION_MAIN);
+                launcherQuery.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> apps = pm.queryIntentActivities(launcherQuery, 0);
+                ResolveInfo exactMatch = null;
+                ResolveInfo partialMatch = null;
+                for (ResolveInfo info : apps) {
+                    if (info == null || info.activityInfo == null) continue;
+                    String pkg = info.activityInfo.packageName;
+                    CharSequence labelCs = info.loadLabel(pm);
+                    String label = labelCs != null ? labelCs.toString().trim() : "";
+                    String labelLower = label.toLowerCase(Locale.ROOT);
+                    if (labelLower.equals(lower) || (pkg != null && pkg.toLowerCase(Locale.ROOT).equals(lower))) {
+                        exactMatch = info;
+                        resolvedLabel = label;
+                        break;
+                    }
+                    if (partialMatch == null && (labelLower.contains(lower) || (pkg != null && pkg.toLowerCase(Locale.ROOT).contains(lower)))) {
+                        partialMatch = info;
+                        resolvedLabel = label;
+                    }
+                }
+                ResolveInfo chosen = exactMatch != null ? exactMatch : partialMatch;
+                if (chosen != null && chosen.activityInfo != null) {
+                    resolvedPackage = chosen.activityInfo.packageName;
+                    intent = pm.getLaunchIntentForPackage(resolvedPackage);
+                }
+            }
             if (intent == null) {
                 intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
             }
@@ -172,7 +208,10 @@ public class AndroidBridgeServer {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             context.startActivity(intent);
-            writeJson(output, 200, new JSONObject().put("ok", true).put("opened", target));
+            JSONObject out = new JSONObject().put("ok", true).put("opened", target);
+            if (!resolvedPackage.isEmpty()) out.put("resolvedPackage", resolvedPackage);
+            if (!resolvedLabel.isEmpty()) out.put("appName", resolvedLabel);
+            writeJson(output, 200, out);
         } catch (Exception e) {
             writeJson(output, 500, new JSONObject().put("error", String.valueOf(e.getMessage())));
         }
@@ -196,7 +235,6 @@ public class AndroidBridgeServer {
 
     private void handleScreenshotAnalyze(OutputStream output, JSONObject body) throws Exception {
         boolean includeImage = body.optBoolean("includeImage", true);
-        boolean includeOcr = body.optBoolean("includeOcr", true);
         boolean includeUiTree = body.optBoolean("includeUiTree", true);
         int maxWidth = body.optInt("maxWidth", 0);
 
@@ -244,10 +282,6 @@ public class AndroidBridgeServer {
                 } catch (Throwable e) {
                     res.put("ui", new JSONObject().put("ok", false).put("error", String.valueOf(e.getMessage())));
                 }
-            }
-
-            if (includeOcr && bmp != null) {
-                res.put("ocr", ScreenOcrHelper.recognize(bmp));
             }
 
             if (includeImage) {

@@ -15,13 +15,21 @@ import (
 )
 
 func TestCaptureAudioToolAndVisibility(t *testing.T) {
-	// Without android bridge on desktop, capture_audio is hidden.
+	// Without android bridge on desktop, capture_audio is hidden, desktop tools are visible.
 	t.Setenv("LOCALMCP_ANDROID_BRIDGE", "")
 	if isToolVisible("capture_audio", "win32", true) {
 		t.Fatalf("capture_audio should be hidden on desktop without android bridge")
 	}
+	if !isToolVisible("code_diagnostics", "win32", true) || !isToolVisible("agent_list", "win32", true) {
+		t.Fatalf("desktop tools should be visible on win32")
+	}
 	if !isToolVisible("capture_audio", "android", true) {
 		t.Fatalf("capture_audio should be visible on android")
+	}
+	for _, hidden := range []string{"code_diagnostics", "local_skills", "agent_list", "agent_dispatch"} {
+		if isToolVisible(hidden, "android", true) {
+			t.Fatalf("%s should be hidden on android", hidden)
+		}
 	}
 
 	fakeWav := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), bytes.Repeat([]byte{0x00}, 32)...)
@@ -73,6 +81,7 @@ func TestCaptureAudioToolAndVisibility(t *testing.T) {
 		"source":          "playback",
 		"durationSeconds": 3,
 		"sampleRate":      16000,
+		"includeBase64":   true,
 		"savePath":        savePath,
 	}, core.AuthContext{Kind: "local"})
 
@@ -89,8 +98,15 @@ func TestCaptureAudioToolAndVisibility(t *testing.T) {
 	if err != nil || !bytes.Equal(decoded, fakeWav) {
 		t.Fatalf("decoded wav mismatch: err=%v len=%d", err, len(decoded))
 	}
-	if !strings.Contains(res.Content[1].Text, "source=playback") || !strings.Contains(res.Content[1].Text, "peak=-12.4dBFS") {
-		t.Fatalf("unexpected caption: %s", res.Content[1].Text)
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(res.Content[1].Text), &meta); err != nil {
+		t.Fatalf("audio text block is not valid JSON: %v (%s)", err, res.Content[1].Text)
+	}
+	if meta["url"] != nil || meta["localUrl"] != nil {
+		t.Fatalf("capture_audio must not generate temporary download links: %v", meta)
+	}
+	if b64Text, _ := meta["dataBase64"].(string); b64Text != base64.StdEncoding.EncodeToString(fakeWav) {
+		t.Fatalf("dataBase64 mismatch in JSON metadata")
 	}
 	saved, err := os.ReadFile(savePath)
 	if err != nil || !bytes.Equal(saved, fakeWav) {
@@ -98,14 +114,12 @@ func TestCaptureAudioToolAndVisibility(t *testing.T) {
 	}
 }
 
-func TestAndroidTakeScreenshotAnalyzeAndFallback(t *testing.T) {
+func TestAndroidTakeScreenshotRawAndFallback(t *testing.T) {
 	fakePng := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
 	b64Png := base64.StdEncoding.EncodeToString(fakePng)
 
-	var gotReq map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/screenshot/analyze" {
-			_ = json.NewDecoder(r.Body).Decode(&gotReq)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":            true,
@@ -127,19 +141,6 @@ func TestAndroidTakeScreenshotAnalyzeAndFallback(t *testing.T) {
 							"clickable":   true,
 							"bounds":      map[string]int{"x": 400, "y": 2400, "width": 472, "height": 120},
 							"center":      map[string]int{"x": 636, "y": 2460},
-						},
-					},
-				},
-				"ocr": map[string]any{
-					"ok":        true,
-					"engine":    "mlkit-chinese",
-					"lineCount": 1,
-					"fullText":  "新工科大学英语",
-					"lines": []map[string]any{
-						{
-							"text":   "新工科大学英语",
-							"bounds": map[string]int{"x": 238, "y": 161, "width": 437, "height": 105},
-							"center": map[string]int{"x": 456, "y": 213},
 						},
 					},
 				},
@@ -169,18 +170,25 @@ func TestAndroidTakeScreenshotAnalyzeAndFallback(t *testing.T) {
 	if len(res.Content) != 2 || res.Content[0].Type != "image" || res.Content[1].Type != "text" {
 		t.Fatalf("unexpected content blocks: %+v", res.Content)
 	}
-	if !strings.Contains(res.Content[1].Text, "新工科大学英语") || !strings.Contains(res.Content[1].Text, "提交") || !strings.Contains(res.Content[1].Text, `"x":636`) {
-		t.Fatalf("text summary missing OCR or UI button coords: %s", res.Content[1].Text)
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(res.Content[1].Text), &meta); err != nil {
+		t.Fatalf("screenshot text block is not valid JSON: %v", err)
+	}
+	if meta["url"] != nil || meta["localUrl"] != nil {
+		t.Fatalf("take_screenshot must not generate temporary download links: %v", meta)
+	}
+	if !strings.Contains(res.Content[1].Text, "提交") || !strings.Contains(res.Content[1].Text, `"x":636`) {
+		t.Fatalf("text summary missing UI button coords: %s", res.Content[1].Text)
 	}
 	saved, err := os.ReadFile(savePath)
 	if err != nil || !bytes.Equal(saved, fakePng) {
 		t.Fatalf("saved png mismatch: err=%v len=%d", err, len(saved))
 	}
 
-	// Text-only mode (includeImage: false)
-	resTextOnly := tool.Handler(map[string]any{"includeImage": false}, core.AuthContext{Kind: "local"})
-	if resTextOnly.IsError || len(resTextOnly.Content) != 1 || resTextOnly.Content[0].Type != "text" {
-		t.Fatalf("expected single text block when includeImage=false, got %+v", resTextOnly.Content)
+	// Text-only mode with includeBase64=true returns raw PNG base64 directly without links.
+	resTextOnly := tool.Handler(map[string]any{"includeImage": false, "includeBase64": true}, core.AuthContext{Kind: "local"})
+	if resTextOnly.IsError || len(resTextOnly.Content) != 1 || resTextOnly.Content[0].Type != "text" || !strings.Contains(resTextOnly.Content[0].Text, b64Png) {
+		t.Fatalf("expected raw dataBase64 in text block when includeBase64=true, got %+v", resTextOnly.Content)
 	}
 
 	// Legacy bridge fallback (404 on /screenshot/analyze -> GET /screenshot)

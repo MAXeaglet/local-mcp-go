@@ -148,6 +148,16 @@ func buildSystemTools(
 				case "check":
 					return core.JSONResult(core.CheckSelfUpdate(context.Background()))
 				case "apply":
+					if s.Platform == "android" || androidBridgeURL() != "" {
+						check := core.CheckSelfUpdate(context.Background())
+						return core.JSONResult(map[string]any{
+							"ok":                   false,
+							"platform":             "android",
+							"manualUpdateRequired": true,
+							"message":              "Android APK cannot self-overwrite in place; download and install the latest APK from Releases.",
+							"update":               check,
+						})
+					}
 					st, err := core.StartSelfUpdateAsync("", "", "", true)
 					if err != nil {
 						return core.JSONResult(map[string]any{"ok": false, "error": err.Error(), "status": st})
@@ -455,15 +465,15 @@ func buildSystemTools(
 		},
 		{
 			Name:        "take_screenshot",
-			Description: "Capture screen as PNG. On Android, also returns on-device OCR text and interactive UI elements with screen coordinates in the text payload so text-only channels can read text and button positions.",
+			Description: "Capture screen as PNG and return native MCP image (plus Android UI elements with tap coordinates when available) without generating download links.",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"includeOcr":    map[string]any{"type": "boolean", "description": "On Android, run on-device OCR on the screenshot to return visible text with bounding boxes and center tap coordinates (default true)."},
-					"includeUiTree": map[string]any{"type": "boolean", "description": "On Android, include visible interactive UI elements (buttons, inputs, labels) with bounding boxes and center tap coordinates (default true)."},
-					"includeImage":  map[string]any{"type": "boolean", "description": "Include base64 PNG image block in MCP response (default true)."},
-					"maxWidth":      map[string]any{"type": "integer", "minimum": 320, "maximum": 4096, "description": "Optional max width in pixels to downscale the returned PNG image (OCR and UI coordinates remain in original screen pixels)."},
+					"includeUiTree": map[string]any{"type": "boolean", "description": "On Android, include visible interactive UI elements with bounding boxes and center tap coordinates (default true)."},
+					"includeImage":  map[string]any{"type": "boolean", "description": "Include native MCP image block in response (default true)."},
+					"includeBase64": map[string]any{"type": "boolean", "description": "Also include raw PNG dataBase64 in the JSON text payload for text-only MCP channels (default false)."},
+					"maxWidth":      map[string]any{"type": "integer", "minimum": 320, "maximum": 4096, "description": "Optional max width in pixels to downscale the returned PNG image."},
 					"savePath":      map[string]any{"type": "string", "description": "Optional path inside allowed roots to save the captured PNG file."},
 				},
 			},
@@ -472,7 +482,7 @@ func buildSystemTools(
 					return core.ErrorResult(fmt.Errorf("screenshot is disabled (ALLOW_SCREENSHOT=0)"))
 				}
 				includeImage := boolArg(args, "includeImage", true)
-				includeOcr := boolArg(args, "includeOcr", true)
+				includeBase64 := boolArg(args, "includeBase64", false)
 				includeUiTree := boolArg(args, "includeUiTree", true)
 				maxWidth := intArg(args, "maxWidth", 0)
 				rawSave := strings.TrimSpace(strArg(args, "savePath"))
@@ -480,8 +490,8 @@ func buildSystemTools(
 				if androidBridgeURL() != "" {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
-					needImgBytes := includeImage || rawSave != ""
-					res, statusCode, err := callAndroidBridgeScreenshotAnalyze(ctx, needImgBytes, includeOcr, includeUiTree, maxWidth)
+					needImgBytes := includeImage || includeBase64 || rawSave != ""
+					res, statusCode, err := callAndroidBridgeScreenshotAnalyze(ctx, needImgBytes, includeUiTree, maxWidth)
 					if err != nil {
 						if statusCode == 404 {
 							// Graceful fallback for older Android bridge without /screenshot/analyze
@@ -489,7 +499,21 @@ func buildSystemTools(
 							if berr != nil {
 								return core.ErrorResult(berr)
 							}
-							return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), fmt.Sprintf("Captured Android screenshot (%d bytes)", len(data)))
+							b64 := base64.StdEncoding.EncodeToString(data)
+							summary := map[string]any{
+								"ok":         true,
+								"platform":   "android",
+								"mimeType":   "image/png",
+								"imageBytes": len(data),
+							}
+							if includeBase64 {
+								summary["dataBase64"] = b64
+							}
+							summaryBytes, _ := json.Marshal(summary)
+							if !includeImage {
+								return core.TextResult(string(summaryBytes))
+							}
+							return core.ImageResult("image/png", b64, string(summaryBytes))
 						}
 						return core.ErrorResult(err)
 					}
@@ -516,13 +540,21 @@ func buildSystemTools(
 						savedPath = target
 					}
 
+					mimeType := res.MimeType
+					if mimeType == "" {
+						mimeType = "image/png"
+					}
 					summary := map[string]any{
 						"ok":            true,
 						"platform":      "android",
 						"captureMethod": res.CaptureMethod,
 						"width":         res.Width,
 						"height":        res.Height,
+						"mimeType":      mimeType,
 						"imageBytes":    res.ImageBytes,
+					}
+					if includeBase64 && res.ImageBase64 != "" {
+						summary["dataBase64"] = res.ImageBase64
 					}
 					if res.Package != "" {
 						summary["package"] = res.Package
@@ -536,16 +568,9 @@ func buildSystemTools(
 					if res.UI != nil {
 						summary["ui"] = res.UI
 					}
-					if res.OCR != nil {
-						summary["ocr"] = res.OCR
-					}
 					summaryBytes, _ := json.Marshal(summary)
 					if includeImage && res.ImageBase64 != "" {
-						mime := res.MimeType
-						if mime == "" {
-							mime = "image/png"
-						}
-						return core.ImageResult(mime, res.ImageBase64, string(summaryBytes))
+						return core.ImageResult(mimeType, res.ImageBase64, string(summaryBytes))
 					}
 					return core.TextResult(string(summaryBytes))
 				}
@@ -585,7 +610,7 @@ func buildSystemTools(
 				if err != nil {
 					return core.ErrorResult(err)
 				}
-				caption := fmt.Sprintf("Captured screenshot (%d bytes)", len(data))
+				savedPath := ""
 				if rawSave != "" {
 					if !cfg.State().AllowWrites {
 						return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
@@ -600,17 +625,31 @@ func buildSystemTools(
 					if err := os.WriteFile(target, data, 0o644); err != nil {
 						return core.ErrorResult(err)
 					}
-					caption += fmt.Sprintf(" saved to %s", target)
+					savedPath = target
 				}
+				b64 := base64.StdEncoding.EncodeToString(data)
+				summary := map[string]any{
+					"ok":         true,
+					"platform":   cfg.State().Platform,
+					"mimeType":   "image/png",
+					"imageBytes": len(data),
+				}
+				if includeBase64 {
+					summary["dataBase64"] = b64
+				}
+				if savedPath != "" {
+					summary["savedPath"] = savedPath
+				}
+				summaryBytes, _ := json.Marshal(summary)
 				if !includeImage {
-					return core.TextResult(caption)
+					return core.TextResult(string(summaryBytes))
 				}
-				return core.ImageResult("image/png", base64.StdEncoding.EncodeToString(data), caption)
+				return core.ImageResult("image/png", b64, string(summaryBytes))
 			},
 		},
 		{
 			Name:        "capture_audio",
-			Description: "Capture audio from Android microphone (mic) or playing apps / system playback (playback, Android 10+) as WAV and return native MCP audio.",
+			Description: "Capture audio from Android microphone (mic) or playing apps / system playback (playback, Android 10+) as WAV and return native MCP audio without generating download links.",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
 				"type": "object",
@@ -618,6 +657,7 @@ func buildSystemTools(
 					"source":          map[string]any{"type": "string", "enum": []string{"auto", "mic", "playback"}, "description": "Audio source: auto (prefers playback if active, else mic), mic (microphone), or playback (system/app playback audio, Android 10+)"},
 					"durationSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 60, "description": "Recording duration in seconds (1-60, default 5)"},
 					"sampleRate":      map[string]any{"type": "integer", "minimum": 8000, "maximum": 48000, "description": "Sample rate in Hz (default 16000)"},
+					"includeBase64":   map[string]any{"type": "boolean", "description": "Also include raw WAV dataBase64 in the JSON text payload for text-only MCP channels (default false)."},
 					"savePath":        map[string]any{"type": "string", "description": "Optional path inside allowed roots to also save the captured WAV file"},
 				},
 			},
@@ -667,12 +707,25 @@ func buildSystemTools(
 					savedPath = target
 				}
 
-				caption := fmt.Sprintf("Captured Android audio (source=%s, duration=%sms, sampleRate=%sHz, peak=%sdBFS, %d bytes)",
-					res.Source, res.DurationMs, res.SampleRate, res.PeakDb, len(res.WavBytes))
-				if savedPath != "" {
-					caption += fmt.Sprintf(" saved to %s", savedPath)
+				b64 := base64.StdEncoding.EncodeToString(res.WavBytes)
+				summary := map[string]any{
+					"ok":         true,
+					"platform":   "android",
+					"source":     res.Source,
+					"sampleRate": res.SampleRate,
+					"durationMs": res.DurationMs,
+					"peakDb":     res.PeakDb,
+					"mimeType":   "audio/wav",
+					"bytes":      len(res.WavBytes),
 				}
-				return core.AudioResult("audio/wav", base64.StdEncoding.EncodeToString(res.WavBytes), caption)
+				if boolArg(args, "includeBase64", false) {
+					summary["dataBase64"] = b64
+				}
+				if savedPath != "" {
+					summary["savedPath"] = savedPath
+				}
+				summaryBytes, _ := json.Marshal(summary)
+				return core.AudioResult("audio/wav", b64, string(summaryBytes))
 			},
 		},
 		{

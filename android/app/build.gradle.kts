@@ -43,5 +43,4 @@ dependencies {
     val shizukuVersion = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }

@@ -5,12 +5,121 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 )
+
+const maxCuaDelayMs = 5000
+
+var (
+	qtOrCustomAppRe  = regexp.MustCompile(`(?i)^(weixin|wechat|qq|tim|telegram|feishu|lark|dingtalk|obsidian|clash[-_a-z0-9]*|qbittorrent|vlc|obs64|wireshark|virtualbox)(\.exe)?$`)
+	largeWindowAppRe = regexp.MustCompile(`(?i)^(chrome|msedge|brave|firefox|code|antigravity|cursor|localmcp|weixin|wechat|feishu|lark|dingtalk|obsidian|electron)(\.exe)?$`)
+	qtTreeMarkerRe   = regexp.MustCompile(`(?i)qt_scrollarea|qt_splithandle|qwidget|qmainwindow|qscrollarea|qt[56]qwindow|mmuirendersubwindow`)
+	chromiumMarkerRe = regexp.MustCompile(`(?i)chrome_widgetwin|chrome_renderwidgethost`)
+)
+
+// WindowCompatProfile summarizes detected UI framework & sizing characteristics
+// for Qt/custom-rendered or large windows so callers can adjust interaction strategy.
+type WindowCompatProfile struct {
+	AppName          string `json:"appName,omitempty"`
+	Framework        string `json:"framework"`
+	QtOrCustomScroll bool   `json:"qtOrCustomScroll"`
+	LargeWindow      bool   `json:"largeWindow"`
+	Suggestion       string `json:"suggestion,omitempty"`
+}
+
+func normalizeInspectMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "windows", "list_windows", "desktop_state", "get_desktop_state":
+		return "windows"
+	case "tree", "window_state", "get_window_state":
+		return "tree"
+	case "find":
+		return "find"
+	default:
+		return strings.TrimSpace(mode)
+	}
+}
+
+func clampCuaDelayMs(ms int) int {
+	if ms <= 0 {
+		return 0
+	}
+	if ms > maxCuaDelayMs {
+		return maxCuaDelayMs
+	}
+	return ms
+}
+
+func detectWindowProfile(appName, className string, nodes []any) *WindowCompatProfile {
+	var b strings.Builder
+	b.WriteString(className)
+	limit := len(nodes)
+	if limit > 60 {
+		limit = 60
+	}
+	for i := 0; i < limit; i++ {
+		if m, ok := nodes[i].(map[string]any); ok {
+			if cn, _ := m["className"].(string); cn != "" {
+				b.WriteByte(' ')
+				b.WriteString(cn)
+			}
+			if aid, _ := m["automationId"].(string); aid != "" {
+				b.WriteByte(' ')
+				b.WriteString(aid)
+			}
+		}
+	}
+	blob := b.String()
+	isQtTree := qtTreeMarkerRe.MatchString(blob)
+	isChromium := chromiumMarkerRe.MatchString(blob)
+	isQtApp := qtOrCustomAppRe.MatchString(strings.TrimSpace(appName))
+	large := len(nodes) >= 120 || largeWindowAppRe.MatchString(strings.TrimSpace(appName))
+
+	framework := "native"
+	if isQtTree || isQtApp {
+		framework = "qt_or_custom"
+	} else if isChromium || largeWindowAppRe.MatchString(strings.TrimSpace(appName)) {
+		framework = "chromium_or_electron"
+	}
+	if framework == "native" && !large {
+		return nil
+	}
+	suggestion := ""
+	if isQtTree || isQtApp {
+		suggestion = "Qt/custom-rendered window detected; prefer focusFirst=true or coordinate click/keys if background UIA patterns do not respond."
+	} else if large {
+		suggestion = "Large window UI tree detected; prefer mode=find with query/controlType or smaller maxDepth."
+	}
+	return &WindowCompatProfile{
+		AppName:          strings.TrimSpace(appName),
+		Framework:        framework,
+		QtOrCustomScroll: isQtTree || isQtApp,
+		LargeWindow:      large,
+		Suggestion:       suggestion,
+	}
+}
+
+func attachCompatIfRelevant(res any, fallbackApp string) any {
+	m, ok := res.(map[string]any)
+	if !ok {
+		return res
+	}
+	appName := fallbackApp
+	if p, _ := m["process"].(string); p != "" {
+		appName = p
+	}
+	className, _ := m["className"].(string)
+	nodes, _ := m["nodes"].([]any)
+	if prof := detectWindowProfile(appName, className, nodes); prof != nil {
+		m["_localmcpCompat"] = prof
+	}
+	return m
+}
 
 func runWindowsPSJSON(ctx context.Context, script string) (any, error) {
 	shell := "powershell.exe"
@@ -57,10 +166,7 @@ func buildDesktopCuaTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				if !cfg.State().AllowGui {
 					return core.ErrorResult(fmt.Errorf("GUI/CUA tools are disabled (ALLOW_GUI=0)"))
 				}
-				mode := strArg(args, "mode")
-				if mode == "" {
-					mode = "windows"
-				}
+				mode := normalizeInspectMode(strArg(args, "mode"))
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 
@@ -168,13 +274,14 @@ function Walk($el, $depth) {
   } catch {}
 }
 Walk $target 0
-@{ ok=$true; mode='%s'; window=$target.Current.Name; hwnd=[int64]$target.Current.NativeWindowHandle; count=$nodes.Count; nodes=$nodes } | ConvertTo-Json -Depth 5 -Compress
+$procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
+@{ ok=$true; mode='%s'; window=$target.Current.Name; process=$procName; className=$target.Current.ClassName; hwnd=[int64]$target.Current.NativeWindowHandle; count=$nodes.Count; nodes=$nodes } | ConvertTo-Json -Depth 5 -Compress
 `, hwndArg, hwndArg, appFilter, appFilter, titleFilter, titleFilter, maxNodes, maxDepth, queryFilter, ctrlFilter, mode, mode)
 					res, err := runWindowsPSJSON(ctx, script)
 					if err != nil {
 						return core.ErrorResult(err)
 					}
-					return core.JSONResult(res)
+					return core.JSONResult(attachCompatIfRelevant(res, strArg(args, "app")))
 				}
 
 				if androidBridgeURL() != "" {
@@ -227,6 +334,9 @@ Walk $target 0
 					"value":        map[string]any{"type": "string"},
 					"x":            map[string]any{"type": "integer"},
 					"y":            map[string]any{"type": "integer"},
+					"focusFirst":   map[string]any{"type": "boolean"},
+					"delay_ms":     map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
+					"wait_ms":      map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
 					"control_pin":  map[string]any{"type": "string"},
 				},
 			},
@@ -238,6 +348,13 @@ Walk $target 0
 					return core.ErrorResult(err)
 				}
 				action := strArg(args, "action")
+				delayMs := clampCuaDelayMs(intArg(args, "delay_ms", intArg(args, "wait_ms", 0)))
+				focusFirst := boolArg(args, "focusFirst", false)
+				applyDelay := func() {
+					if delayMs > 0 {
+						time.Sleep(time.Duration(delayMs) * time.Millisecond)
+					}
+				}
 				if androidBridgeURL() != "" {
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
@@ -294,6 +411,7 @@ Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class Lmc
 					if err != nil {
 						return core.ErrorResult(err)
 					}
+					applyDelay()
 					return core.JSONResult(res)
 				}
 
@@ -324,6 +442,10 @@ if ($null -eq $win) {
 if ($null -eq $win) { @{ ok=$false; error='Target window not found' } | ConvertTo-Json -Compress; exit 0 }
 
 $act = '%s'
+$focusFirst = %s
+if ($focusFirst -and $act -notin @('close','minimize','maximize','restore','focus')) {
+  try { $win.SetFocus() } catch {}
+}
 if ($act -in @('close','minimize','maximize','restore')) {
   $wp = $null
   if (-not $win.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$wp)) {
@@ -367,12 +489,14 @@ if ($act -eq 'invoke' -or $act -eq 'click') {
 }
 @{ ok=$false; error='Unsupported action' } | ConvertTo-Json -Compress
 `, hwndArg, hwndArg, appFilter, appFilter, titleFilter, titleFilter, action,
+					map[bool]string{true: "$true", false: "$false"}[focusFirst],
 					autoID, elName, autoID, autoID, elName, elName, valStr)
 
 				res, err := runWindowsPSJSON(ctx, script)
 				if err != nil {
 					return core.ErrorResult(err)
 				}
+				applyDelay()
 				return core.JSONResult(res)
 			},
 		},

@@ -13,11 +13,22 @@ import (
 )
 
 type androidBridgeHealth struct {
-	OK             bool `json:"ok"`
-	Accessibility  bool `json:"accessibility"`
-	Shizuku        bool `json:"shizuku"`
-	ShizukuGranted bool `json:"shizukuGranted"`
-	ShizukuUID     int  `json:"shizukuUid"`
+	OK                       bool `json:"ok"`
+	Accessibility            bool `json:"accessibility"`
+	Shizuku                  bool `json:"shizuku"`
+	ShizukuGranted           bool `json:"shizukuGranted"`
+	ShizukuUID               int  `json:"shizukuUid"`
+	MicGranted               bool `json:"micGranted"`
+	PlaybackCaptureSupported bool `json:"playbackCaptureSupported"`
+	PlaybackCaptureReady     bool `json:"playbackCaptureReady"`
+}
+
+type androidAudioCaptureResult struct {
+	WavBytes   []byte
+	Source     string
+	SampleRate string
+	DurationMs string
+	PeakDb     string
 }
 
 type shizukuExecResult struct {
@@ -173,4 +184,56 @@ func callAndroidBridgeBytes(ctx context.Context, path string) ([]byte, error) {
 		return nil, fmt.Errorf("android bridge HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return raw, nil
+}
+
+func callAndroidBridgeAudioCapture(ctx context.Context, source string, durationSec, sampleRate int) (androidAudioCaptureResult, error) {
+	base := androidBridgeURL()
+	if base == "" {
+		return androidAudioCaptureResult{}, fmt.Errorf("Android bridge is not configured (LOCALMCP_ANDROID_BRIDGE)")
+	}
+	body, err := json.Marshal(map[string]any{
+		"source":          source,
+		"durationSeconds": durationSec,
+		"sampleRate":      sampleRate,
+	})
+	if err != nil {
+		return androidAudioCaptureResult{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/audio/capture", bytes.NewReader(body))
+	if err != nil {
+		return androidAudioCaptureResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := strings.TrimSpace(os.Getenv("LOCALMCP_ANDROID_BRIDGE_TOKEN")); tok != "" {
+		req.Header.Set("X-Bridge-Token", tok)
+	}
+	timeout := time.Duration(durationSec)*time.Second + 15*time.Second
+	if timeout < 20*time.Second {
+		timeout = 20 * time.Second
+	}
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	if err != nil {
+		return androidAudioCaptureResult{}, fmt.Errorf("android audio capture request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 12*1024*1024))
+	if err != nil {
+		return androidAudioCaptureResult{}, err
+	}
+	if resp.StatusCode >= 400 {
+		var errObj struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errObj) == nil && errObj.Error != "" {
+			return androidAudioCaptureResult{}, fmt.Errorf("%s", errObj.Error)
+		}
+		return androidAudioCaptureResult{}, fmt.Errorf("android audio bridge HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return androidAudioCaptureResult{
+		WavBytes:   raw,
+		Source:     resp.Header.Get("X-Audio-Source"),
+		SampleRate: resp.Header.Get("X-Audio-Sample-Rate"),
+		DurationMs: resp.Header.Get("X-Audio-Duration-Ms"),
+		PeakDb:     resp.Header.Get("X-Audio-Peak-Db"),
+	}, nil
 }

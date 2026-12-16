@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -31,6 +33,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LocalMcpService extends Service {
     public static final String ACTION_START = "com.ssesweb.localmcp.ACTION_START";
     public static final String ACTION_STOP = "com.ssesweb.localmcp.ACTION_STOP";
+    public static final String ACTION_ENABLE_PLAYBACK_CAPTURE = "com.ssesweb.localmcp.ACTION_ENABLE_PLAYBACK_CAPTURE";
+    public static final String ACTION_DISABLE_PLAYBACK_CAPTURE = "com.ssesweb.localmcp.ACTION_DISABLE_PLAYBACK_CAPTURE";
+    public static final String ACTION_REFRESH_FOREGROUND_TYPES = "com.ssesweb.localmcp.ACTION_REFRESH_FOREGROUND_TYPES";
+    public static final String EXTRA_RESULT_CODE = "resultCode";
+    public static final String EXTRA_RESULT_DATA = "resultData";
     public static final int DEFAULT_PORT = 8787;
     private static final String CHANNEL_ID = "localmcp_service";
     private static final int NOTIF_ID = 1001;
@@ -63,7 +70,9 @@ public class LocalMcpService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            AudioCaptureHelper.stopMediaProjection();
             stopCore();
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
@@ -71,15 +80,78 @@ public class LocalMcpService extends Service {
         }
 
         createNotificationChannel();
-        Notification notif = buildNotification("Starting LocalMCP on 127.0.0.1:" + DEFAULT_PORT + "...");
+        if (ACTION_DISABLE_PLAYBACK_CAPTURE.equals(action)) {
+            AudioCaptureHelper.stopMediaProjection();
+            promoteForeground(false);
+            notifyListeners();
+            return START_STICKY;
+        }
+
+        if (ACTION_ENABLE_PLAYBACK_CAPTURE.equals(action) && intent != null) {
+            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
+            Intent resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA);
+            if (resultData != null) {
+                promoteForeground(true);
+                try {
+                    MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                    if (mgr != null) {
+                        MediaProjection proj = mgr.getMediaProjection(resultCode, resultData);
+                        if (proj != null) {
+                            AudioCaptureHelper.setMediaProjection(proj, () -> {
+                                promoteForeground(false);
+                                notifyListeners();
+                            });
+                        }
+                    }
+                } catch (Exception e) {
+                    lastError = "MediaProjection error: " + e.getMessage();
+                    promoteForeground(false);
+                }
+                notifyListeners();
+            }
+            if (!running) {
+                startCore();
+            }
+            return START_STICKY;
+        }
+
+        if (ACTION_REFRESH_FOREGROUND_TYPES.equals(action)) {
+            promoteForeground(AudioCaptureHelper.isPlaybackCaptureReady());
+            notifyListeners();
+            return START_STICKY;
+        }
+
+        promoteForeground(AudioCaptureHelper.isPlaybackCaptureReady());
+        startCore();
+        return START_STICKY;
+    }
+
+    private void promoteForeground(boolean includeMediaProjection) {
+        String text = running
+            ? ("Running on http://127.0.0.1:" + DEFAULT_PORT + (includeMediaProjection ? " · Audio Capture" : ""))
+            : ("Starting LocalMCP on 127.0.0.1:" + DEFAULT_PORT + "...");
+        Notification notif = buildNotification(text);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            int fgType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && AudioCaptureHelper.hasMicPermission(this)) {
+                fgType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            if (includeMediaProjection) {
+                fgType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            }
+            try {
+                startForeground(NOTIF_ID, notif, fgType);
+            } catch (SecurityException e) {
+                // Fallback when microphone FGS cannot be started from background on Android 14+.
+                int fallback = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+                if (includeMediaProjection) {
+                    fallback |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+                }
+                startForeground(NOTIF_ID, notif, fallback);
+            }
         } else {
             startForeground(NOTIF_ID, notif);
         }
-
-        startCore();
-        return START_STICKY;
     }
 
     @Override
@@ -191,6 +263,7 @@ public class LocalMcpService extends Service {
 
     private void stopCore() {
         running = false;
+        AudioCaptureHelper.stopMediaProjection();
         if (process != null) {
             try { process.destroy(); } catch (Exception ignored) {}
             process = null;

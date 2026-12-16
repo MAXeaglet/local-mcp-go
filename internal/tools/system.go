@@ -510,6 +510,73 @@ func buildSystemTools(
 			},
 		},
 		{
+			Name:        "capture_audio",
+			Description: "Capture audio from Android microphone (mic) or playing apps / system playback (playback, Android 10+) as WAV and return native MCP audio.",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"source":          map[string]any{"type": "string", "enum": []string{"auto", "mic", "playback"}, "description": "Audio source: auto (prefers playback if active, else mic), mic (microphone), or playback (system/app playback audio, Android 10+)"},
+					"durationSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 60, "description": "Recording duration in seconds (1-60, default 5)"},
+					"sampleRate":      map[string]any{"type": "integer", "minimum": 8000, "maximum": 48000, "description": "Sample rate in Hz (default 16000)"},
+					"savePath":        map[string]any{"type": "string", "description": "Optional path inside allowed roots to also save the captured WAV file"},
+				},
+			},
+			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				if androidBridgeURL() == "" {
+					return core.ErrorResult(fmt.Errorf("capture_audio requires the LocalMCP Android app bridge"))
+				}
+				source := strings.ToLower(strings.TrimSpace(strArg(args, "source")))
+				if source == "" {
+					source = "auto"
+				}
+				durSec := intArg(args, "durationSeconds", 5)
+				if durSec < 1 {
+					durSec = 1
+				} else if durSec > 60 {
+					durSec = 60
+				}
+				sampleRate := intArg(args, "sampleRate", 16000)
+				if sampleRate < 8000 {
+					sampleRate = 8000
+				} else if sampleRate > 48000 {
+					sampleRate = 48000
+				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(durSec)*time.Second+20*time.Second)
+				defer cancel()
+				res, err := callAndroidBridgeAudioCapture(ctx, source, durSec, sampleRate)
+				if err != nil {
+					return core.ErrorResult(err)
+				}
+
+				savedPath := ""
+				if rawSave := strings.TrimSpace(strArg(args, "savePath")); rawSave != "" {
+					if !cfg.State().AllowWrites {
+						return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
+					}
+					target, err := cfg.ResolveAllowedPath(rawSave, false, "")
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+						return core.ErrorResult(err)
+					}
+					if err := os.WriteFile(target, res.WavBytes, 0o644); err != nil {
+						return core.ErrorResult(err)
+					}
+					savedPath = target
+				}
+
+				caption := fmt.Sprintf("Captured Android audio (source=%s, duration=%sms, sampleRate=%sHz, peak=%sdBFS, %d bytes)",
+					res.Source, res.DurationMs, res.SampleRate, res.PeakDb, len(res.WavBytes))
+				if savedPath != "" {
+					caption += fmt.Sprintf(" saved to %s", savedPath)
+				}
+				return core.AudioResult("audio/wav", base64.StdEncoding.EncodeToString(res.WavBytes), caption)
+			},
+		},
+		{
 			Name:        "open_target",
 			Description: "Open a URL, local path, or app.",
 			Destructive: true,

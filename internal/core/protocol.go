@@ -68,6 +68,15 @@ func ImageResult(mimeType, base64Data, caption string) ToolResult {
 	return ToolResult{Content: items}
 }
 
+// AudioResult returns a base64 audio MCP tool result with optional caption text.
+func AudioResult(mimeType, base64Data, caption string) ToolResult {
+	items := []ContentItem{{Type: "audio", Data: base64Data, MimeType: mimeType}}
+	if caption != "" {
+		items = append(items, ContentItem{Type: "text", Text: caption})
+	}
+	return ToolResult{Content: items}
+}
+
 // FileResult returns a native MCP content block (image, audio, or embedded resource blob) plus optional JSON metadata.
 func FileResult(uri, mimeType, base64Data string, meta map[string]any) ToolResult {
 	var primary ContentItem

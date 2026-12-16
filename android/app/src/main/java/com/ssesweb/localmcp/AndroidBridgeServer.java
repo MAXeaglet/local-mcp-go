@@ -119,7 +119,10 @@ public class AndroidBridgeServer {
                     .put("accessibility", LocalMcpAccessibilityService.getInstance() != null)
                     .put("shizuku", ShizukuHelper.isAvailable())
                     .put("shizukuGranted", ShizukuHelper.hasPermission())
-                    .put("shizukuUid", ShizukuHelper.getUid()));
+                    .put("shizukuUid", ShizukuHelper.getUid())
+                    .put("micGranted", AudioCaptureHelper.hasMicPermission(context))
+                    .put("playbackCaptureSupported", AudioCaptureHelper.isPlaybackCaptureSupported())
+                    .put("playbackCaptureReady", AudioCaptureHelper.isPlaybackCaptureReady()));
             } else if ("POST".equals(method) && "/open".equals(path)) {
                 handleOpen(output, bodyJson);
             } else if ("GET".equals(method) && "/screenshot".equals(path)) {
@@ -132,6 +135,10 @@ public class AndroidBridgeServer {
                 int timeoutMs = Math.max(1_000, Math.min(120_000, bodyJson.optInt("timeoutMs", 30_000)));
                 s.setSoTimeout(Math.max(15_000, timeoutMs + 5_000));
                 handleShizukuExec(output, bodyJson, timeoutMs);
+            } else if ("POST".equals(method) && "/audio/capture".equals(path)) {
+                int durSec = Math.max(1, Math.min(60, bodyJson.optInt("durationSeconds", 5)));
+                s.setSoTimeout(Math.max(15_000, durSec * 1_000 + 15_000));
+                handleAudioCapture(output, bodyJson, durSec);
             } else {
                 writeJson(output, 404, new JSONObject().put("error", "not found: " + path));
             }
@@ -243,6 +250,26 @@ public class AndroidBridgeServer {
         writeJson(output, status, res);
     }
 
+    private void handleAudioCapture(OutputStream output, JSONObject body, int durSec) throws Exception {
+        String source = body.optString("source", "auto");
+        int sampleRate = Math.max(8000, Math.min(48000, body.optInt("sampleRate", 16000)));
+        try {
+            AudioCaptureHelper.CaptureResult res = AudioCaptureHelper.captureWav(context, source, durSec, sampleRate);
+            Map<String, String> extraHeaders = new HashMap<>();
+            extraHeaders.put("X-Audio-Source", res.source);
+            extraHeaders.put("X-Audio-Sample-Rate", String.valueOf(res.sampleRate));
+            extraHeaders.put("X-Audio-Duration-Ms", String.valueOf(res.durationMs));
+            extraHeaders.put("X-Audio-Peak-Db", String.format(Locale.US, "%.1f", res.peakDb));
+            writeBytesWithHeaders(output, 200, "audio/wav", res.wavBytes, extraHeaders);
+        } catch (SecurityException e) {
+            writeJson(output, 403, new JSONObject().put("error", String.valueOf(e.getMessage())));
+        } catch (IllegalArgumentException | UnsupportedOperationException e) {
+            writeJson(output, 400, new JSONObject().put("error", String.valueOf(e.getMessage())));
+        } catch (Exception e) {
+            writeJson(output, 500, new JSONObject().put("error", String.valueOf(e.getMessage())));
+        }
+    }
+
     private byte[] readUntilHeaderEnd(BufferedInputStream input) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int state = 0;
@@ -278,6 +305,10 @@ public class AndroidBridgeServer {
     }
 
     private void writeBytes(OutputStream output, int status, String contentType, byte[] data) throws IOException {
+        writeBytesWithHeaders(output, status, contentType, data, null);
+    }
+
+    private void writeBytesWithHeaders(OutputStream output, int status, String contentType, byte[] data, Map<String, String> extraHeaders) throws IOException {
         String reason = switch (status) {
             case 200 -> "OK";
             case 400 -> "Bad Request";
@@ -287,11 +318,17 @@ public class AndroidBridgeServer {
             case 503 -> "Service Unavailable";
             default -> "Error";
         };
-        String header = "HTTP/1.1 " + status + " " + reason + "\r\n"
-            + "Content-Type: " + contentType + "\r\n"
-            + "Content-Length: " + data.length + "\r\n"
-            + "Connection: close\r\n\r\n";
-        output.write(header.getBytes(StandardCharsets.ISO_8859_1));
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(status).append(" ").append(reason).append("\r\n");
+        sb.append("Content-Type: ").append(contentType).append("\r\n");
+        sb.append("Content-Length: ").append(data.length).append("\r\n");
+        if (extraHeaders != null) {
+            for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+            }
+        }
+        sb.append("Connection: close\r\n\r\n");
+        output.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
         output.write(data);
         output.flush();
     }

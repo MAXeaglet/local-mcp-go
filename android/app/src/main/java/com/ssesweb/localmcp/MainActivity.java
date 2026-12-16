@@ -3,12 +3,14 @@ package com.ssesweb.localmcp;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -28,6 +30,7 @@ import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -36,6 +39,8 @@ import rikka.shizuku.Shizuku;
 
 public class MainActivity extends Activity {
     private static final int REQ_SHIZUKU = 201;
+    private static final int REQ_MIC = 202;
+    private static final int REQ_MEDIA_PROJECTION = 203;
     private WebView webView;
     private View statusDot;
     private TextView statusView;
@@ -43,6 +48,8 @@ public class MainActivity extends Activity {
     private TextView storageBtn;
     private TextView a11yBtn;
     private TextView shizukuBtn;
+    private TextView micBtn;
+    private TextView audioBtn;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private String lastLoadedUrl = "";
     private boolean isZh;
@@ -119,6 +126,11 @@ public class MainActivity extends Activity {
         a11yBtn = makeChip(isZh ? "无障碍" : "A11y", () ->
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         shizukuBtn = makeChip("Shizuku", this::handleShizukuClick);
+        micBtn = makeChip(isZh ? "麦克风" : "Mic", this::handleMicClick);
+        audioBtn = makeChip(isZh ? "内录" : "Audio", this::handlePlaybackAudioClick);
+        if (!AudioCaptureHelper.isPlaybackCaptureSupported()) {
+            audioBtn.setVisibility(View.GONE);
+        }
         TextView reloadBtn = makeChip("↻", () -> {
             lastLoadedUrl = "";
             loadAdminPage();
@@ -134,12 +146,34 @@ public class MainActivity extends Activity {
             }
         });
 
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setGravity(Gravity.CENTER_VERTICAL);
+        chipRow.addView(storageBtn);
+        chipRow.addView(a11yBtn);
+        chipRow.addView(shizukuBtn);
+        chipRow.addView(micBtn);
+        chipRow.addView(audioBtn);
+        chipRow.addView(reloadBtn);
+        chipRow.addView(toggleBtn);
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        chipScroll.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        chipScroll.addView(chipRow);
+
+        statusWrap.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        ((LinearLayout.LayoutParams) statusWrap.getLayoutParams()).rightMargin = dp(8);
+
         topBar.addView(statusWrap);
-        topBar.addView(storageBtn);
-        topBar.addView(a11yBtn);
-        topBar.addView(shizukuBtn);
-        topBar.addView(reloadBtn);
-        topBar.addView(toggleBtn);
+        topBar.addView(chipScroll);
 
         View divider = new View(this);
         divider.setBackgroundColor(Color.parseColor("#1D2535"));
@@ -260,9 +294,97 @@ public class MainActivity extends Activity {
         } else {
             styleChip(shizukuBtn, "#161D2B", "#263145", "#CBD5E1");
         }
+        if (AudioCaptureHelper.hasMicPermission(this)) {
+            styleChip(micBtn, "#0F241B", "#1E4633", "#86EFAC");
+        } else {
+            styleChip(micBtn, "#161D2B", "#263145", "#CBD5E1");
+        }
+        if (AudioCaptureHelper.isPlaybackCaptureReady()) {
+            styleChip(audioBtn, "#0F241B", "#1E4633", "#86EFAC");
+        } else {
+            styleChip(audioBtn, "#161D2B", "#263145", "#CBD5E1");
+        }
 
         if (running) {
             loadAdminPage();
+        }
+    }
+
+    private void handleMicClick() {
+        if (AudioCaptureHelper.hasMicPermission(this)) {
+            Toast.makeText(this, isZh ? "已授予麦克风录音权限" : "Microphone permission granted", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handlePlaybackAudioClick() {
+        if (!AudioCaptureHelper.isPlaybackCaptureSupported()) {
+            Toast.makeText(this, isZh ? "系统音频内录需要 Android 10 及以上版本" : "System audio capture requires Android 10+", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (AudioCaptureHelper.isPlaybackCaptureReady()) {
+            Intent stopIntent = new Intent(this, LocalMcpService.class)
+                .setAction(LocalMcpService.ACTION_DISABLE_PLAYBACK_CAPTURE);
+            startService(stopIntent);
+            Toast.makeText(this, isZh ? "已关闭系统音频内录" : "System audio capture stopped", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!AudioCaptureHelper.hasMicPermission(this)) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            Toast.makeText(this, isZh ? "请先授予麦克风权限，再开启系统内录" : "Grant microphone permission first, then tap Audio again", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mgr == null) {
+            Toast.makeText(this, isZh ? "设备不支持 MediaProjection" : "MediaProjection unavailable", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startActivityForResult(mgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MIC) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted && LocalMcpService.isRunning()) {
+                startService(new Intent(this, LocalMcpService.class)
+                    .setAction(LocalMcpService.ACTION_REFRESH_FOREGROUND_TYPES));
+            }
+            Toast.makeText(
+                this,
+                granted
+                    ? (isZh ? "麦克风权限已授予" : "Microphone permission granted")
+                    : (isZh ? "麦克风权限被拒绝" : "Microphone permission denied"),
+                Toast.LENGTH_SHORT
+            ).show();
+        }
+        refreshUi();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_MEDIA_PROJECTION) {
+            if (resultCode == RESULT_OK && data != null) {
+                Intent enableIntent = new Intent(this, LocalMcpService.class)
+                    .setAction(LocalMcpService.ACTION_ENABLE_PLAYBACK_CAPTURE)
+                    .putExtra(LocalMcpService.EXTRA_RESULT_CODE, resultCode)
+                    .putExtra(LocalMcpService.EXTRA_RESULT_DATA, data);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(enableIntent);
+                } else {
+                    startService(enableIntent);
+                }
+                Toast.makeText(this, isZh ? "已开启系统音频内录" : "System audio capture enabled", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, isZh ? "已取消系统音频内录授权" : "System audio capture canceled", Toast.LENGTH_SHORT).show();
+            }
+            refreshUi();
         }
     }
 

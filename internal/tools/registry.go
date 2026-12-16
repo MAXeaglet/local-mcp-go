@@ -30,6 +30,9 @@ var (
 	macOnlyTools = map[string]struct{}{
 		"run_applescript": {},
 	}
+	androidOnlyTools = map[string]struct{}{
+		"capture_audio": {},
+	}
 	agentTools = map[string]struct{}{
 		"agent_list": {}, "agent_project": {}, "agent_register": {},
 		"agent_dispatch": {}, "agent_result": {}, "agent_notify": {},
@@ -49,6 +52,7 @@ var (
 		"run_shell",
 		"run_command",
 		"take_screenshot",
+		"capture_audio",
 		"open_target",
 		"expose_port",
 		"run_applescript",
@@ -142,6 +146,11 @@ func isToolVisible(name, platform string, allowAgents bool) bool {
 	}
 	if platform != "darwin" {
 		if _, ok := macOnlyTools[name]; ok {
+			return false
+		}
+	}
+	if platform != "android" && androidBridgeURL() == "" {
+		if _, ok := androidOnlyTools[name]; ok {
 			return false
 		}
 	}

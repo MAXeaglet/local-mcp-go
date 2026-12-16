@@ -79,6 +79,8 @@
   "tunnel.err.cf_missing_params": "Cloudflare Tunnel requiert un Tunnel Token et un domaine personnalisé",
   "tunnel.err.frp_missing_params": "FRP personnalisé requiert une adresse de serveur et un domaine",
   "tunnel.err.ssh_not_found": "Client ssh introuvable",
+  "tunnel.err.download_ssh": "Échec du téléchargement automatique du client ssh : %w",
+  "tunnel.err.android_wx_not_bundled": "La politique W^X d'Android 10+ empêche l'exécution de %s depuis les données de l'application ; veuillez installer la dernière APK incluant ce binaire",
   "tunnel.err.unsupported_mode": "Mode de tunnel non pris en charge : %s",
   "tunnel.err.process_exited": "Le processus du tunnel s'est arrêté : %s",
   "tunnel.err.process_exited_unexpected": "Le processus du tunnel s'est arrêté de manière inattendue",

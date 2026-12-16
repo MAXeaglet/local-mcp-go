@@ -79,6 +79,8 @@
   "tunnel.err.cf_missing_params": "Cloudflare Tunnel には Tunnel Token とカスタムドメインが必要です",
   "tunnel.err.frp_missing_params": "カスタム FRP にはサーバーアドレスとバインドドメインが必要です",
   "tunnel.err.ssh_not_found": "ssh クライアントが見つかりません",
+  "tunnel.err.download_ssh": "ssh クライアントの自動ダウンロードに失敗しました: %w",
+  "tunnel.err.android_wx_not_bundled": "Android 10+ の W^X 制限によりアプリデータ領域の %s は実行できません。内蔵済みの最新 APK に更新してください",
   "tunnel.err.unsupported_mode": "サポートされていないトンネルモード: %s",
   "tunnel.err.process_exited": "トンネルプロセスが終了しました: %s",
   "tunnel.err.process_exited_unexpected": "トンネルプロセスが予期せず終了しました",

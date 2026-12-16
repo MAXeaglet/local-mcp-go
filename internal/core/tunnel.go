@@ -68,6 +68,7 @@ type TunnelManager struct {
 
 	mu               sync.Mutex
 	cmd              *exec.Cmd
+	builtinSSH       *builtinSSHTunnel
 	cancel           context.CancelFunc
 	releaseChild     func()
 	status           string
@@ -210,6 +211,10 @@ func managedBinDirs(artifactDir string) []string {
 	return dirs
 }
 
+func isAndroidAppSandbox() bool {
+	return IsAndroidRuntime() && strings.TrimSpace(os.Getenv("LOCALMCP_NATIVE_LIB_DIR")) != ""
+}
+
 // ResolveTunnelBinary locates a tunnel client binary across managed artifact/upstream dirs,
 // standard OS install paths, and PATH.
 func ResolveTunnelBinary(artifactDir, name string) string {
@@ -221,8 +226,13 @@ func ResolveTunnelBinary(artifactDir, name string) string {
 			filepath.Join(nativeDir, fileName),
 		)
 	}
-	for _, d := range managedBinDirs(artifactDir) {
-		candidates = append(candidates, filepath.Join(d, fileName))
+	// On Android 10+ (API 29+), SELinux W^X blocks execve() from app data dirs
+	// (/data/data/<pkg>/files/...). Skip managedBinDirs inside the APK sandbox
+	// so stale downloaded binaries cannot shadow jniLibs or trigger EACCES.
+	if !isAndroidAppSandbox() {
+		for _, d := range managedBinDirs(artifactDir) {
+			candidates = append(candidates, filepath.Join(d, fileName))
+		}
 	}
 	switch name {
 	case "ssh":
@@ -283,6 +293,9 @@ func ensureCloudflared(ctx context.Context, artifactDir string, onProgress func(
 	if p := ResolveTunnelBinary(artifactDir, "cloudflared"); p != "" {
 		return p, nil
 	}
+	if isAndroidAppSandbox() {
+		return "", fmt.Errorf(i18n.T("tunnel.err.android_wx_not_bundled"), "cloudflared")
+	}
 	arch := runtime.GOARCH
 	if arch != "amd64" && arch != "arm64" {
 		return "", fmt.Errorf(i18n.T("tunnel.err.unsupported_arch"), arch)
@@ -342,6 +355,9 @@ func ensureFrpc(ctx context.Context, artifactDir string, onProgress func(Downloa
 	if p := ResolveTunnelBinary(artifactDir, "frpc"); p != "" {
 		return p, nil
 	}
+	if isAndroidAppSandbox() {
+		return "", fmt.Errorf(i18n.T("tunnel.err.android_wx_not_bundled"), "frpc")
+	}
 	arch := runtime.GOARCH
 	if arch != "amd64" && arch != "arm64" {
 		return "", fmt.Errorf(i18n.T("tunnel.err.unsupported_arch"), arch)
@@ -393,6 +409,9 @@ func ensureTailscaleOrTsfunnel(ctx context.Context, artifactDir string, onProgre
 	if p := ResolveTunnelBinary(artifactDir, "localmcp-tsfunnel"); p != "" {
 		return p, true, nil
 	}
+	if isAndroidAppSandbox() {
+		return "", true, fmt.Errorf(i18n.T("tunnel.err.android_wx_not_bundled"), "localmcp-tsfunnel")
+	}
 	a := "x64"
 	if runtime.GOARCH == "arm64" {
 		a = "arm64"
@@ -419,6 +438,43 @@ func ensureTailscaleOrTsfunnel(ctx context.Context, artifactDir string, onProgre
 		return "", true, fmt.Errorf(i18n.T("tunnel.err.tailscale_missing"), err)
 	}
 	return dest, true, nil
+}
+
+// EnsureSSH finds or automatically downloads a portable ssh client (Windows Win32-OpenSSH).
+func EnsureSSH(ctx context.Context, artifactDir string) (string, error) {
+	return ensureSSH(ctx, artifactDir, nil)
+}
+
+func ensureSSH(ctx context.Context, artifactDir string, onProgress func(DownloadProgress)) (string, error) {
+	if p := ResolveTunnelBinary(artifactDir, "ssh"); p != "" {
+		return p, nil
+	}
+	if runtime.GOOS != "windows" {
+		return "", fmt.Errorf("%s", i18n.T("tunnel.err.ssh_not_found"))
+	}
+	var asset string
+	switch runtime.GOARCH {
+	case "amd64":
+		asset = "OpenSSH-Win64.zip"
+	case "arm64":
+		asset = "OpenSSH-ARM64.zip"
+	default:
+		return "", fmt.Errorf(i18n.T("tunnel.err.unsupported_arch"), runtime.GOARCH)
+	}
+	u := "https://github.com/PowerShell/Win32-OpenSSH/releases/latest/download/" + asset
+	dest := targetBinPath(artifactDir, "ssh")
+	if _, err := DownloadAndExtractZipWithFallback(ctx, DownloadOptions{
+		Name:                 "ssh",
+		URL:                  u,
+		DestPath:             dest,
+		MinBytes:             64 * 1024,
+		ExpectBinary:         true,
+		ExtractCompanionDLLs: true,
+		OnProgress:           onProgress,
+	}, "ssh.exe"); err != nil {
+		return "", fmt.Errorf(i18n.T("tunnel.err.download_ssh"), err)
+	}
+	return dest, nil
 }
 
 func cleanTunnelEnv() []string {
@@ -454,12 +510,17 @@ func DetectTunnelProviders(artifactDir ...string) []TunnelProviderInfo {
 		tsPath = ResolveTunnelBinary(art, "localmcp-tsfunnel")
 	}
 
+	sshAutoDownload := sshPath == "" && runtime.GOOS == "windows" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	sshBinary := "ssh"
+	if sshPath == "" && !sshAutoDownload {
+		sshBinary = "ssh (built-in)"
+	}
 	return []TunnelProviderInfo{
 		{ID: "auto", Name: i18n.T("tunnel.provider.auto"), Binary: "cloudflared / ssh", Available: true, AutoDownload: cfPath == "" && sshPath == "", NeedsInput: false},
 		{ID: "cloudflare_quick", Name: "Cloudflare Quick", Binary: "cloudflared", Available: true, AutoDownload: cfPath == "", InstalledPath: cfPath, NeedsInput: false},
 		{ID: "cloudflare_auth", Name: "Cloudflare Tunnel", Binary: "cloudflared", Available: true, AutoDownload: cfPath == "", InstalledPath: cfPath, NeedsInput: true},
-		{ID: "tunnl_gg", Name: "Tunnl.gg (SSH)", Binary: "ssh", Available: sshPath != "", InstalledPath: sshPath, NeedsInput: false},
-		{ID: "localhost_run", Name: "localhost.run (SSH)", Binary: "ssh", Available: sshPath != "", InstalledPath: sshPath, NeedsInput: false},
+		{ID: "tunnl_gg", Name: "Tunnl.gg (SSH)", Binary: sshBinary, Available: true, AutoDownload: sshAutoDownload, InstalledPath: sshPath, NeedsInput: false},
+		{ID: "localhost_run", Name: "localhost.run (SSH)", Binary: sshBinary, Available: true, AutoDownload: sshAutoDownload, InstalledPath: sshPath, NeedsInput: false},
 		{ID: "frp_custom", Name: i18n.T("tunnel.provider.frp_custom"), Binary: "frpc", Available: true, AutoDownload: frpPath == "", InstalledPath: frpPath, NeedsInput: true},
 		{ID: "tailscale_funnel", Name: "Tailscale Funnel", Binary: "tailscale / tsfunnel", Available: true, AutoDownload: tsPath == "", InstalledPath: tsPath, NeedsInput: false},
 		{ID: "local", Name: i18n.T("tunnel.provider.local"), Binary: "", Available: true, NeedsInput: false},
@@ -550,6 +611,10 @@ func (m *TunnelManager) stopLocked() {
 		}
 		m.cmd = nil
 	}
+	if m.builtinSSH != nil {
+		m.builtinSSH.Close()
+		m.builtinSSH = nil
+	}
 	if m.releaseChild != nil {
 		m.releaseChild()
 		m.releaseChild = nil
@@ -598,7 +663,7 @@ func (m *TunnelManager) scheduleRecoveryLocked() {
 	}
 	m.retryTimer = time.AfterFunc(delay, func() {
 		m.mu.Lock()
-		if !m.autoRecoverable || m.status == "local" || m.cmd != nil {
+		if !m.autoRecoverable || m.status == "local" || m.cmd != nil || m.builtinSSH != nil {
 			m.mu.Unlock()
 			return
 		}
@@ -612,7 +677,7 @@ func (m *TunnelManager) scheduleRecoveryLocked() {
 // OS sleep/wake or screen unlock) without waiting for the 3-minute timer.
 func (m *TunnelManager) TriggerRecoveryIfNeeded() bool {
 	m.mu.Lock()
-	if !m.autoRecoverable || m.status != "error" || m.cmd != nil || m.mode == "" || m.mode == "local" {
+	if !m.autoRecoverable || m.status != "error" || m.cmd != nil || m.builtinSSH != nil || m.mode == "" || m.mode == "local" {
 		m.mu.Unlock()
 		return false
 	}
@@ -699,6 +764,11 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	ctx, cancel := context.WithCancel(parent)
 	var cmd *exec.Cmd
+	var builtinSSHSpec *struct {
+		host string
+		port int
+		user string
+	}
 	var fixedURL string
 	var readyURL string
 
@@ -820,25 +890,37 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	case "tunnl_gg":
 		bin := ResolveTunnelBinary(st.ArtifactDir, "ssh")
-		if bin == "" {
-			cancel()
-			err := fmt.Errorf("%s", i18n.T("tunnel.err.ssh_not_found"))
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+		if bin == "" && runtime.GOOS == "windows" {
+			bin, _ = ensureSSH(ctx, st.ArtifactDir, onDownloadProgress)
+			m.setDownloadProgress(nil)
 		}
-		cmd = exec.CommandContext(ctx, bin, "-o", "StrictHostKeyChecking=no", "-o", knownHostsOpt, "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-R", fmt.Sprintf("80:127.0.0.1:%d", st.Port), "proxy.tunnl.gg")
-		cmd.Env = cleanTunnelEnv()
+		if bin != "" {
+			cmd = exec.CommandContext(ctx, bin, "-o", "StrictHostKeyChecking=no", "-o", knownHostsOpt, "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-R", fmt.Sprintf("80:127.0.0.1:%d", st.Port), "proxy.tunnl.gg")
+			cmd.Env = cleanTunnelEnv()
+		} else {
+			builtinSSHSpec = &struct {
+				host string
+				port int
+				user string
+			}{host: "proxy.tunnl.gg", port: 22, user: "localmcp"}
+		}
 
 	case "localhost_run":
 		bin := ResolveTunnelBinary(st.ArtifactDir, "ssh")
-		if bin == "" {
-			cancel()
-			err := fmt.Errorf("%s", i18n.T("tunnel.err.ssh_not_found"))
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+		if bin == "" && runtime.GOOS == "windows" {
+			bin, _ = ensureSSH(ctx, st.ArtifactDir, onDownloadProgress)
+			m.setDownloadProgress(nil)
 		}
-		cmd = exec.CommandContext(ctx, bin, "-p", "2222", "-o", "StrictHostKeyChecking=no", "-o", knownHostsOpt, "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-R", fmt.Sprintf("80:127.0.0.1:%d", st.Port), "nokey@localhost.run")
-		cmd.Env = cleanTunnelEnv()
+		if bin != "" {
+			cmd = exec.CommandContext(ctx, bin, "-p", "2222", "-o", "StrictHostKeyChecking=no", "-o", knownHostsOpt, "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-R", fmt.Sprintf("80:127.0.0.1:%d", st.Port), "nokey@localhost.run")
+			cmd.Env = cleanTunnelEnv()
+		} else {
+			builtinSSHSpec = &struct {
+				host string
+				port int
+				user string
+			}{host: "localhost.run", port: 2222, user: "nokey"}
+		}
 
 	case "tailscale_funnel":
 		bin, isStandalone, err := ensureTailscaleOrTsfunnel(ctx, st.ArtifactDir, onDownloadProgress)
@@ -874,27 +956,6 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		return m.Snapshot(), err
 	}
 
-	HideWindow(cmd)
-	stdout, _ := cmd.StdoutPipe()
-	stderr, _ := cmd.StderrPipe()
-	if err := cmd.Start(); err != nil {
-		cancel()
-		m.setError(mode, resolved, err)
-		return m.Snapshot(), err
-	}
-
-	release, bindErr := bindChildLifetime(cmd)
-	if bindErr != nil {
-		release = func() {}
-	}
-
-	m.mu.Lock()
-	m.cmd = cmd
-	m.cancel = cancel
-	m.releaseChild = release
-	m.resolvedProvider = resolved
-	m.mu.Unlock()
-
 	// Keep the most recent child output so that if the tunnel client dies we can
 	// report the actual reason in the UI instead of a bare "exit status 1".
 	var outMu sync.Mutex
@@ -914,85 +975,140 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	urlCh := make(chan string, 1)
 	exitCh := make(chan struct{})
-	scan := func(r io.Reader) {
-		if r == nil {
-			return
-		}
-		sc := bufio.NewScanner(r)
-		for sc.Scan() {
-			line := sc.Text()
-			record(line)
-			if isTsfunnelCertReadyEvent(line) {
-				m.mu.Lock()
-				if m.certReadyCh != nil {
-					select {
-					case <-m.certReadyCh:
-					default:
-						close(m.certReadyCh)
-					}
-				}
-				m.mu.Unlock()
-			}
-			if readyURL != "" && strings.Contains(line, "Registered tunnel connection") {
+	handleLine := func(line string) {
+		record(line)
+		if isTsfunnelCertReadyEvent(line) {
+			m.mu.Lock()
+			if m.certReadyCh != nil {
 				select {
-				case urlCh <- readyURL:
+				case <-m.certReadyCh:
+				default:
+					close(m.certReadyCh)
+				}
+			}
+			m.mu.Unlock()
+		}
+		if readyURL != "" && strings.Contains(line, "Registered tunnel connection") {
+			select {
+			case urlCh <- readyURL:
+			default:
+			}
+			m.applyConnectedURL(mode, resolved, readyURL)
+		}
+		if match := tunnelHTTPSURLRe.FindString(line); match != "" {
+			if strings.Contains(match, "trycloudflare.com") || strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
+				u := strings.TrimRight(match, "/")
+				select {
+				case urlCh <- u:
 				default:
 				}
-				m.applyConnectedURL(mode, resolved, readyURL)
-			}
-			if match := tunnelHTTPSURLRe.FindString(line); match != "" {
-				if strings.Contains(match, "trycloudflare.com") || strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
-					u := strings.TrimRight(match, "/")
-					select {
-					case urlCh <- u:
-					default:
-					}
-					m.applyConnectedURL(mode, resolved, u)
-				}
+				m.applyConnectedURL(mode, resolved, u)
 			}
 		}
 	}
-	go scan(stdout)
-	go scan(stderr)
 
-	go func() {
-		err := cmd.Wait()
-		var release func()
+	recordExitLocked := func(err error) {
+		if m.status == "local" {
+			return
+		}
+		m.status = "error"
+		detail := ""
+		outMu.Lock()
+		if len(outTail) > 0 {
+			detail = strings.Join(outTail, " | ")
+		}
+		outMu.Unlock()
+		if err != nil {
+			m.lastError = i18n.T("tunnel.err.process_exited", err.Error())
+		} else {
+			m.lastError = i18n.T("tunnel.err.process_exited_unexpected")
+		}
+		if detail != "" {
+			m.lastError += "（" + detail + "）"
+		}
+		m.publicURL = ""
+		m.config.UpdateState(func(cs *ConfigState) {
+			cs.PublicMcpURL = ""
+		})
+		m.scheduleRecoveryLocked()
+	}
+
+	if builtinSSHSpec != nil {
+		tun, err := startBuiltinSSHTunnel(ctx, builtinSSHSpec.host, builtinSSHSpec.port, builtinSSHSpec.user, st.Port, handleLine)
+		if err != nil {
+			cancel()
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
 		m.mu.Lock()
-		if m.cmd == cmd {
-			m.cmd = nil
-			m.cancel = nil
-			release = m.releaseChild
-			m.releaseChild = nil
-			if m.status != "local" {
-				m.status = "error"
-				detail := ""
-				outMu.Lock()
-				if len(outTail) > 0 {
-					detail = strings.Join(outTail, " | ")
-				}
-				outMu.Unlock()
-				if err != nil {
-					m.lastError = i18n.T("tunnel.err.process_exited", err.Error())
-				} else {
-					m.lastError = i18n.T("tunnel.err.process_exited_unexpected")
-				}
-				if detail != "" {
-					m.lastError += "（" + detail + "）"
-				}
-				m.publicURL = ""
-				m.config.UpdateState(func(cs *ConfigState) {
-					cs.PublicMcpURL = ""
-				})
-				m.scheduleRecoveryLocked()
+		m.builtinSSH = tun
+		m.cancel = cancel
+		m.resolvedProvider = resolved
+		m.mu.Unlock()
+
+		go func() {
+			err := <-tun.done
+			m.mu.Lock()
+			if m.builtinSSH == tun {
+				m.builtinSSH = nil
+				m.cancel = nil
+				recordExitLocked(err)
+			}
+			m.mu.Unlock()
+			close(exitCh)
+		}()
+	} else {
+		HideWindow(cmd)
+		stdout, _ := cmd.StdoutPipe()
+		stderr, _ := cmd.StderrPipe()
+		if err := cmd.Start(); err != nil {
+			cancel()
+			m.setError(mode, resolved, err)
+			return m.Snapshot(), err
+		}
+
+		release, bindErr := bindChildLifetime(cmd)
+		if bindErr != nil {
+			release = func() {}
+		}
+
+		m.mu.Lock()
+		m.cmd = cmd
+		m.cancel = cancel
+		m.releaseChild = release
+		m.resolvedProvider = resolved
+		m.mu.Unlock()
+
+		scan := func(r io.Reader) {
+			if r == nil {
+				return
+			}
+			sc := bufio.NewScanner(r)
+			for sc.Scan() {
+				handleLine(sc.Text())
 			}
 		}
-		m.mu.Unlock()
-		if release != nil {
-			release()
-		}
-		close(exitCh)
-	}()
+		go scan(stdout)
+		go scan(stderr)
+
+		go func() {
+			err := cmd.Wait()
+			var release func()
+			m.mu.Lock()
+			if m.cmd == cmd {
+				m.cmd = nil
+				m.cancel = nil
+				release = m.releaseChild
+				m.releaseChild = nil
+				recordExitLocked(err)
+			}
+			m.mu.Unlock()
+			if release != nil {
+				release()
+			}
+			close(exitCh)
+		}()
+	}
 
 	if fixedURL != "" {
 		m.applyConnectedURL(mode, resolved, strings.TrimRight(fixedURL, "/"))

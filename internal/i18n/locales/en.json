@@ -75,6 +75,8 @@
   "tunnel.err.download_cloudflared": "Failed to auto-download cloudflared: %w",
   "tunnel.err.unsupported_os_cloudflared": "Auto-download of cloudflared is not supported on OS: %s",
   "tunnel.err.download_frpc": "Failed to auto-download frpc: %w",
+  "tunnel.err.download_ssh": "Failed to auto-download ssh client: %w",
+  "tunnel.err.android_wx_not_bundled": "Android 10+ W^X security policy blocks executing %s from app data storage; please update to the latest APK with this binary bundled",
   "tunnel.err.tailscale_missing": "tailscale not found and auto-download of tsfunnel failed: %w",
   "tunnel.err.cf_missing_params": "Cloudflare Tunnel requires a Tunnel Token and custom hostname",
   "tunnel.err.frp_missing_params": "Custom FRP requires a server address and bound domain",

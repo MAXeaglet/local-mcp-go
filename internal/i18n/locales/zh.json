@@ -75,6 +75,8 @@
   "tunnel.err.download_cloudflared": "自动下载 cloudflared 失败: %w",
   "tunnel.err.unsupported_os_cloudflared": "不支持自动下载 cloudflared 的系统: %s",
   "tunnel.err.download_frpc": "自动下载 frpc 失败: %w",
+  "tunnel.err.download_ssh": "自动下载 ssh 客户端失败: %w",
+  "tunnel.err.android_wx_not_bundled": "Android 10+ 安全限制禁止执行数据目录中的 %s，请升级到内置该组件的最新版 APK",
   "tunnel.err.tailscale_missing": "未找到 tailscale 且自动下载 tsfunnel 失败: %w",
   "tunnel.err.cf_missing_params": "Cloudflare Tunnel 需要提供 Tunnel Token 和自定义域名",
   "tunnel.err.frp_missing_params": "自定义 FRP 需要提供服务器地址和绑定域名",

@@ -1623,8 +1623,8 @@ const tunnelDescriptions = {
   auto: '自动优先使用 Cloudflare Quick，否则回退到 localhost.run SSH 隧道。',
   cloudflare_quick: '零配置免费临时公网 HTTPS（trycloudflare.com），首次使用自动下载 cloudflared。',
   cloudflare_auth: '使用自有 Cloudflare Zero Trust Token 绑定固定自定义域名，首次使用自动下载 cloudflared。',
-  tunnl_gg: '基于系统自带 SSH 的轻量公网反向隧道（tunnl.gg），无需安装额外客户端。',
-  localhost_run: '基于系统自带 SSH 的即时 HTTPS 隧道（lhr.life），无需安装额外客户端。',
+  tunnl_gg: '基于 SSH 的轻量公网反向隧道（tunnl.gg），支持自动下载 SSH 或内置纯 Go SSH 直连。',
+  localhost_run: '基于 SSH 的即时 HTTPS 隧道（lhr.life），支持自动下载 SSH 或内置纯 Go SSH 直连。',
   frp_custom: '连接到自建 FRP 服务端并绑定自定义域名，自动复用已有 frpc 或首次自动下载。',
   tailscale_funnel: '通过 Tailscale Funnel 直接暴露公网 HTTPS，优先使用本机 Tailscale 或自动下载免装版 tsfunnel。',
   local: '关闭公网穿透，仅允许本机 127.0.0.1 回环访问。'

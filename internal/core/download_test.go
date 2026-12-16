@@ -223,3 +223,98 @@ func TestDownloadFailureIncludesManualHint(t *testing.T) {
 		t.Fatalf("error message missing diagnostic or manual hint: %s", msg)
 	}
 }
+
+func TestDownloadAndExtractZipCompanionDLLs(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range map[string][]byte{
+		"OpenSSH-Win64/ssh.exe":       fakePlatformBinary(4096),
+		"OpenSSH-Win64/libcrypto.dll": bytes.Repeat([]byte("MZ"), 1024),
+		"OpenSSH-Win64/README.txt":    []byte("ignore me"),
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := buf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "ssh.exe")
+	if _, err := DownloadAndExtractZipWithFallback(context.Background(), DownloadOptions{
+		Name:                 "ssh",
+		URL:                  srv.URL + "/OpenSSH-Win64.zip",
+		DestPath:             dest,
+		MinBytes:             100,
+		ExpectBinary:         true,
+		ExtractCompanionDLLs: true,
+	}, "ssh.exe"); err != nil {
+		t.Fatalf("DownloadAndExtractZipWithFallback failed: %v", err)
+	}
+
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatalf("expected ssh.exe to be extracted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "libcrypto.dll")); err != nil {
+		t.Fatalf("expected companion libcrypto.dll to be extracted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "README.txt")); !os.IsNotExist(err) {
+		t.Fatalf("did not expect README.txt to be extracted")
+	}
+}
+
+func TestResolveTunnelBinaryPrefersNativeLibDirForFrpc(t *testing.T) {
+	nativeDir := t.TempDir()
+	artDir := t.TempDir()
+	t.Setenv("LOCALMCP_NATIVE_LIB_DIR", nativeDir)
+
+	nativeBin := filepath.Join(nativeDir, "libfrpc.so")
+	if err := os.WriteFile(nativeBin, fakePlatformBinary(2048), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	artBin := filepath.Join(artDir, "bin", "frpc"+exeExt())
+	if err := os.MkdirAll(filepath.Dir(artBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artBin, fakePlatformBinary(2048), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got := ResolveTunnelBinary(artDir, "frpc")
+	if got != nativeBin {
+		t.Fatalf("expected native libfrpc.so %q, got %q", nativeBin, got)
+	}
+}
+
+func TestDetectTunnelProvidersSSHAlwaysAvailable(t *testing.T) {
+	providers := DetectTunnelProviders(t.TempDir())
+	found := map[string]TunnelProviderInfo{}
+	for _, p := range providers {
+		found[p.ID] = p
+	}
+	for _, id := range []string{"tunnl_gg", "localhost_run"} {
+		p, ok := found[id]
+		if !ok {
+			t.Fatalf("missing provider %s", id)
+		}
+		if !p.Available {
+			t.Fatalf("expected %s to be available (auto-download or built-in SSH)", id)
+		}
+	}
+}
+

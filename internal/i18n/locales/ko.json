@@ -79,6 +79,8 @@
   "tunnel.err.cf_missing_params": "Cloudflare Tunnel에는 Tunnel Token과 사용자 지정 도메인이 필요합니다",
   "tunnel.err.frp_missing_params": "사용자 지정 FRP에는 서버 주소와 바인딩 도메인이 필요합니다",
   "tunnel.err.ssh_not_found": "ssh 클라이언트를 찾을 수 없습니다",
+  "tunnel.err.download_ssh": "ssh 클라이언트 자동 다운로드 실패: %w",
+  "tunnel.err.android_wx_not_bundled": "Android 10+ W^X 보안 정책으로 앱 데이터 폴더의 %s 실행이 차단됩니다. 해당 바이너리가 내장된 최신 APK로 업데이트하세요",
   "tunnel.err.unsupported_mode": "지원되지 않는 터널 모드: %s",
   "tunnel.err.process_exited": "터널 프로세스 종료: %s",
   "tunnel.err.process_exited_unexpected": "터널 프로세스가 예기치 않게 종료되었습니다",

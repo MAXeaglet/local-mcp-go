@@ -79,6 +79,8 @@
   "tunnel.err.cf_missing_params": "Cloudflare Tunnel erfordert Tunnel Token und benutzerdefinierte Domain",
   "tunnel.err.frp_missing_params": "Benutzerdefiniertes FRP erfordert Serveradresse und Domain",
   "tunnel.err.ssh_not_found": "ssh-Client nicht gefunden",
+  "tunnel.err.download_ssh": "Automatischer Download des ssh-Clients fehlgeschlagen: %w",
+  "tunnel.err.android_wx_not_bundled": "Android 10+ W^X blockiert die Ausführung von %s im App-Datenverzeichnis; bitte auf die neueste APK mit gebündelter Datei aktualisieren",
   "tunnel.err.unsupported_mode": "Nicht unterstützter Tunnel-Modus: %s",
   "tunnel.err.process_exited": "Tunnel-Prozess beendet: %s",
   "tunnel.err.process_exited_unexpected": "Tunnel-Prozess unerwartet beendet",

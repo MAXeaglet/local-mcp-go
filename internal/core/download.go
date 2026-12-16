@@ -38,16 +38,17 @@ type DownloadProgress struct {
 
 // DownloadOptions configures resilient multi-source downloading.
 type DownloadOptions struct {
-	Name          string
-	URL           string
-	DestPath      string
-	ManualDest    string // optional final path shown in manual workaround hint when downloading to a temp archive
-	MaxBytes      int64
-	MinBytes      int64
-	ExpectBinary  bool
-	ArchiveFormat string // "", "zip", or "gzip"
-	StallTimeout  time.Duration
-	OnProgress    func(DownloadProgress)
+	Name                 string
+	URL                  string
+	DestPath             string
+	ManualDest           string // optional final path shown in manual workaround hint when downloading to a temp archive
+	MaxBytes             int64
+	MinBytes             int64
+	ExpectBinary         bool
+	ExtractCompanionDLLs bool   // when extracting a zip, also extract sibling *.dll files into DestPath's directory
+	ArchiveFormat        string // "", "zip", or "gzip"
+	StallTimeout         time.Duration
+	OnProgress           func(DownloadProgress)
 }
 
 // DownloadResult summarizes a completed download.
@@ -626,6 +627,40 @@ func DownloadAndExtractZipWithFallback(ctx context.Context, opts DownloadOptions
 			if err := os.Rename(tmpPath, opts.DestPath); err != nil {
 				_ = os.Remove(tmpPath)
 				return DownloadResult{}, err
+			}
+			if opts.ExtractCompanionDLLs {
+				targetDir := filepath.Dir(f.Name)
+				destDir := filepath.Dir(opts.DestPath)
+				for _, sib := range zr.File {
+					if sib.FileInfo().IsDir() || filepath.Dir(sib.Name) != targetDir {
+						continue
+					}
+					sibBase := filepath.Base(sib.Name)
+					if !strings.HasSuffix(strings.ToLower(sibBase), ".dll") {
+						continue
+					}
+					src, err := sib.Open()
+					if err != nil {
+						continue
+					}
+					sibDest := filepath.Join(destDir, sibBase)
+					sibTmp := randomTempPath(sibDest)
+					dst, err := os.OpenFile(sibTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+					if err != nil {
+						_ = src.Close()
+						continue
+					}
+					_, _, _, copyErr := copyStreamWithProgress(func() {}, src, dst, 64*1024*1024, 0, time.Minute, nil)
+					_ = dst.Close()
+					_ = src.Close()
+					if copyErr != nil {
+						_ = os.Remove(sibTmp)
+						continue
+					}
+					if err := os.Rename(sibTmp, sibDest); err != nil {
+						_ = os.Remove(sibTmp)
+					}
+				}
 			}
 			return DownloadResult{Source: res.Source, Bytes: n, SHA256: sumHex}, nil
 		}

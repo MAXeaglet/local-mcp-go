@@ -96,7 +96,7 @@ func buildSystemTools(
 					}
 					skillOut = names
 				}
-				return core.JSONResult(map[string]any{
+				statusPayload := map[string]any{
 					"ok":              true,
 					"serverName":      s.ServerName,
 					"hostname":        host,
@@ -113,7 +113,15 @@ func buildSystemTools(
 					"guideRules":      guideText,
 					"primarySkillDir": primaryDir,
 					"skills":          skillOut,
-				})
+				}
+				if androidBridgeURL() != "" {
+					hctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					if h, err := callAndroidBridgeHealth(hctx); err == nil {
+						statusPayload["androidBridge"] = h
+					}
+					cancel()
+				}
+				return core.JSONResult(statusPayload)
 			},
 		},
 		{
@@ -224,7 +232,7 @@ func buildSystemTools(
 					"command":     map[string]any{"type": "string", "minLength": 1},
 					"cwd":         map[string]any{"type": "string"},
 					"workdir":     map[string]any{"type": "string"},
-					"shell":       map[string]any{"type": "string", "enum": []string{"auto", "pwsh", "powershell", "cmd", "gitbash", "bash", "zsh", "sh"}},
+					"shell":       map[string]any{"type": "string", "enum": []string{"auto", "pwsh", "powershell", "cmd", "gitbash", "bash", "zsh", "sh", "shizuku", "adb"}},
 					"timeoutMs":   map[string]any{"type": "integer", "minimum": 1000, "maximum": 120000},
 					"control_pin": map[string]any{"type": "string"},
 				},
@@ -245,11 +253,44 @@ func buildSystemTools(
 				if err != nil {
 					return core.ErrorResult(err)
 				}
-				choice := core.ResolveShell(strArg(args, "shell"), s.DefaultShell)
-				exe, argv := core.BuildShellCommand(choice, strArg(args, "command"))
-				timeout := time.Duration(intArg(args, "timeoutMs", s.CommandTimeoutMs)) * time.Millisecond
+				shellArg := strings.ToLower(strings.TrimSpace(strArg(args, "shell")))
+				timeoutMs := intArg(args, "timeoutMs", s.CommandTimeoutMs)
+				timeout := time.Duration(timeoutMs) * time.Millisecond
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
+
+				if androidBridgeURL() != "" {
+					wantShizuku := shellArg == "shizuku" || shellArg == "adb"
+					autoShizuku := false
+					if !wantShizuku && (shellArg == "" || shellArg == "auto") {
+						hctx, hcancel := context.WithTimeout(ctx, 2*time.Second)
+						if h, herr := callAndroidBridgeHealth(hctx); herr == nil && h.ShizukuGranted {
+							autoShizuku = true
+						}
+						hcancel()
+					}
+					if wantShizuku || autoShizuku {
+						res, err := callAndroidBridgeShizukuExec(ctx, []string{"sh", "-c", strArg(args, "command")}, cwd, timeoutMs)
+						if err != nil {
+							return core.ErrorResult(err)
+						}
+						return core.JSONResult(map[string]any{
+							"shell":    "shizuku",
+							"elevated": "shizuku",
+							"uid":      res.UID,
+							"cwd":      cwd,
+							"exitCode": res.ExitCode,
+							"timedOut": res.TimedOut,
+							"stdout":   truncateOutput(res.Stdout, s.MaxCommandOutputChars),
+							"stderr":   truncateOutput(res.Stderr, s.MaxCommandOutputChars),
+						})
+					}
+				} else if shellArg == "shizuku" || shellArg == "adb" {
+					return core.ErrorResult(fmt.Errorf("shizuku/adb shell is only supported in the Android LocalMCP app"))
+				}
+
+				choice := core.ResolveShell(shellArg, s.DefaultShell)
+				exe, argv := core.BuildShellCommand(choice, strArg(args, "command"))
 				stdout, stderr, code, timedOut := runExec(ctx, exe, argv, cwd)
 				return core.JSONResult(map[string]any{
 					"shell":    choice.Name,
@@ -300,9 +341,30 @@ func buildSystemTools(
 				if err != nil {
 					return core.ErrorResult(err)
 				}
-				timeout := time.Duration(intArg(args, "timeoutMs", s.CommandTimeoutMs)) * time.Millisecond
+				timeoutMs := intArg(args, "timeoutMs", s.CommandTimeoutMs)
+				timeout := time.Duration(timeoutMs) * time.Millisecond
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
+				if androidBridgeURL() != "" {
+					hctx, hcancel := context.WithTimeout(ctx, 2*time.Second)
+					h, herr := callAndroidBridgeHealth(hctx)
+					hcancel()
+					if herr == nil && h.ShizukuGranted {
+						res, err := callAndroidBridgeShizukuExec(ctx, cmdSlice, cwd, timeoutMs)
+						if err != nil {
+							return core.ErrorResult(err)
+						}
+						return core.JSONResult(map[string]any{
+							"elevated": "shizuku",
+							"uid":      res.UID,
+							"cwd":      cwd,
+							"exitCode": res.ExitCode,
+							"timedOut": res.TimedOut,
+							"stdout":   truncateOutput(res.Stdout, s.MaxCommandOutputChars),
+							"stderr":   truncateOutput(res.Stderr, s.MaxCommandOutputChars),
+						})
+					}
+				}
 				stdout, stderr, code, timedOut := runExec(ctx, cmdSlice[0], cmdSlice[1:], cwd)
 				return core.JSONResult(map[string]any{
 					"cwd":      cwd,

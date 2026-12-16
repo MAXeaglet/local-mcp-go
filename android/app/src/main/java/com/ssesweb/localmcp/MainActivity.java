@@ -32,19 +32,38 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.Locale;
+import rikka.shizuku.Shizuku;
 
 public class MainActivity extends Activity {
+    private static final int REQ_SHIZUKU = 201;
     private WebView webView;
     private View statusDot;
     private TextView statusView;
     private TextView toggleBtn;
     private TextView storageBtn;
     private TextView a11yBtn;
+    private TextView shizukuBtn;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private String lastLoadedUrl = "";
     private boolean isZh;
 
     private final Runnable stateListener = () -> mainHandler.post(this::refreshUi);
+    private final Shizuku.OnBinderReceivedListener shizukuReceivedListener = () -> mainHandler.post(this::refreshUi);
+    private final Shizuku.OnBinderDeadListener shizukuDeadListener = () -> mainHandler.post(this::refreshUi);
+    private final Shizuku.OnRequestPermissionResultListener shizukuPermListener = (requestCode, grantResult) ->
+        mainHandler.post(() -> {
+            refreshUi();
+            if (requestCode == REQ_SHIZUKU) {
+                boolean granted = grantResult == PackageManager.PERMISSION_GRANTED;
+                Toast.makeText(
+                    this,
+                    granted
+                        ? (isZh ? "Shizuku 已授权 (ADB Shell)" : "Shizuku authorized (ADB Shell)")
+                        : (isZh ? "Shizuku 授权被拒绝" : "Shizuku permission denied"),
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        });
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -99,12 +118,13 @@ public class MainActivity extends Activity {
         storageBtn = makeChip(isZh ? "存储" : "Storage", this::openStorageSettings);
         a11yBtn = makeChip(isZh ? "无障碍" : "A11y", () ->
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        shizukuBtn = makeChip("Shizuku", this::handleShizukuClick);
         TextView reloadBtn = makeChip("↻", () -> {
             lastLoadedUrl = "";
             loadAdminPage();
         });
         reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        reloadBtn.setPadding(dp(9), dp(3), dp(9), dp(3));
+        reloadBtn.setPadding(dp(8), dp(3), dp(8), dp(3));
 
         toggleBtn = makeChip(isZh ? "停止" : "Stop", () -> {
             if (LocalMcpService.isRunning()) {
@@ -117,6 +137,7 @@ public class MainActivity extends Activity {
         topBar.addView(statusWrap);
         topBar.addView(storageBtn);
         topBar.addView(a11yBtn);
+        topBar.addView(shizukuBtn);
         topBar.addView(reloadBtn);
         topBar.addView(toggleBtn);
 
@@ -156,6 +177,9 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         LocalMcpService.addStateListener(stateListener);
+        Shizuku.addBinderReceivedListenerSticky(shizukuReceivedListener);
+        Shizuku.addBinderDeadListener(shizukuDeadListener);
+        Shizuku.addRequestPermissionResultListener(shizukuPermListener);
         refreshUi();
     }
 
@@ -168,6 +192,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         LocalMcpService.removeStateListener(stateListener);
+        Shizuku.removeBinderReceivedListener(shizukuReceivedListener);
+        Shizuku.removeBinderDeadListener(shizukuDeadListener);
+        Shizuku.removeRequestPermissionResultListener(shizukuPermListener);
         super.onStop();
     }
 
@@ -226,9 +253,40 @@ public class MainActivity extends Activity {
         } else {
             styleChip(a11yBtn, "#161D2B", "#263145", "#CBD5E1");
         }
+        if (ShizukuHelper.hasPermission()) {
+            styleChip(shizukuBtn, "#0F241B", "#1E4633", "#86EFAC");
+        } else if (ShizukuHelper.isAvailable()) {
+            styleChip(shizukuBtn, "#2A1F0D", "#664916", "#FCD34D");
+        } else {
+            styleChip(shizukuBtn, "#161D2B", "#263145", "#CBD5E1");
+        }
 
         if (running) {
             loadAdminPage();
+        }
+    }
+
+    private void handleShizukuClick() {
+        if (ShizukuHelper.hasPermission()) {
+            int uid = ShizukuHelper.getUid();
+            String role = uid == 0 ? "root" : "ADB Shell";
+            Toast.makeText(
+                this,
+                isZh ? ("Shizuku 已授权 (" + role + ", uid=" + uid + ")") : ("Shizuku granted (" + role + ", uid=" + uid + ")"),
+                Toast.LENGTH_SHORT
+            ).show();
+            return;
+        }
+        if (ShizukuHelper.isAvailable()) {
+            ShizukuHelper.requestPermission(REQ_SHIZUKU);
+            return;
+        }
+        Intent launch = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+        if (launch != null) {
+            startActivity(launch);
+            Toast.makeText(this, isZh ? "请先在 Shizuku 中启动服务" : "Start Shizuku service first", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, isZh ? "未检测到 Shizuku，请先安装并启动 Shizuku" : "Shizuku not found; install and start Shizuku first", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -339,12 +397,12 @@ public class MainActivity extends Activity {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         styleChip(tv, "#161D2B", "#263145", "#CBD5E1");
-        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        lp.leftMargin = dp(6);
+	tv.setPadding(dp(8), dp(5), dp(8), dp(5));
+	LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+		ViewGroup.LayoutParams.WRAP_CONTENT,
+		ViewGroup.LayoutParams.WRAP_CONTENT
+	);
+	lp.leftMargin = dp(5);
         tv.setLayoutParams(lp);
         tv.setClickable(true);
         tv.setFocusable(true);

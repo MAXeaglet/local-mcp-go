@@ -3,6 +3,7 @@ package com.ssesweb.localmcp;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -115,7 +116,10 @@ public class AndroidBridgeServer {
             if ("GET".equals(method) && "/health".equals(path)) {
                 writeJson(output, 200, new JSONObject()
                     .put("ok", true)
-                    .put("accessibility", LocalMcpAccessibilityService.getInstance() != null));
+                    .put("accessibility", LocalMcpAccessibilityService.getInstance() != null)
+                    .put("shizuku", ShizukuHelper.isAvailable())
+                    .put("shizukuGranted", ShizukuHelper.hasPermission())
+                    .put("shizukuUid", ShizukuHelper.getUid()));
             } else if ("POST".equals(method) && "/open".equals(path)) {
                 handleOpen(output, bodyJson);
             } else if ("GET".equals(method) && "/screenshot".equals(path)) {
@@ -124,6 +128,10 @@ public class AndroidBridgeServer {
                 handleInspect(output, bodyJson);
             } else if ("POST".equals(method) && "/act".equals(path)) {
                 handleAct(output, bodyJson);
+            } else if ("POST".equals(method) && "/shizuku/exec".equals(path)) {
+                int timeoutMs = Math.max(1_000, Math.min(120_000, bodyJson.optInt("timeoutMs", 30_000)));
+                s.setSoTimeout(Math.max(15_000, timeoutMs + 5_000));
+                handleShizukuExec(output, bodyJson, timeoutMs);
             } else {
                 writeJson(output, 404, new JSONObject().put("error", "not found: " + path));
             }
@@ -155,17 +163,46 @@ public class AndroidBridgeServer {
     }
 
     private void handleScreenshot(OutputStream output) throws Exception {
+        byte[] png = null;
         LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
-        if (svc == null) {
-            writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
-            return;
+        if (svc != null) {
+            png = svc.captureScreenshotPng();
         }
-        byte[] png = svc.captureScreenshotPng();
+        if (png == null && ShizukuHelper.hasPermission()) {
+            png = ShizukuHelper.captureScreenshotPng();
+        }
         if (png == null) {
-            writeJson(output, 500, new JSONObject().put("error", "screenshot failed (requires Android 11+ and Accessibility Service)"));
+            writeJson(output, 503, new JSONObject().put("error", "screenshot failed (enable Accessibility Service or grant Shizuku)"));
             return;
         }
         writeBytes(output, 200, "image/png", png);
+    }
+
+    private void handleShizukuExec(OutputStream output, JSONObject body, int timeoutMs) throws Exception {
+        if (!ShizukuHelper.isAvailable()) {
+            writeJson(output, 503, new JSONObject().put("error", "Shizuku service is not running"));
+            return;
+        }
+        if (!ShizukuHelper.hasPermission()) {
+            writeJson(output, 403, new JSONObject().put("error", "Shizuku permission not granted (tap Shizuku in LocalMCP app to authorize)"));
+            return;
+        }
+        JSONArray cmdArr = body.optJSONArray("command");
+        if (cmdArr == null || cmdArr.length() == 0) {
+            writeJson(output, 400, new JSONObject().put("error", "command array is required"));
+            return;
+        }
+        String[] argv = new String[cmdArr.length()];
+        for (int i = 0; i < cmdArr.length(); i++) {
+            argv[i] = cmdArr.optString(i, "");
+        }
+        String cwd = body.optString("cwd", "");
+        try {
+            JSONObject res = ShizukuHelper.exec(argv, cwd, timeoutMs);
+            writeJson(output, 200, res);
+        } catch (Exception e) {
+            writeJson(output, 500, new JSONObject().put("error", String.valueOf(e.getMessage())));
+        }
     }
 
     private void handleInspect(OutputStream output, JSONObject body) throws Exception {
@@ -245,6 +282,7 @@ public class AndroidBridgeServer {
             case 200 -> "OK";
             case 400 -> "Bad Request";
             case 401 -> "Unauthorized";
+            case 403 -> "Forbidden";
             case 404 -> "Not Found";
             case 503 -> "Service Unavailable";
             default -> "Error";

@@ -59,6 +59,7 @@ type ConfigState struct {
 	Platform                string
 	InstanceID              string
 	DeviceID                string
+	DeviceName              string
 	Version                 string
 	StartedAt               time.Time
 	EnvFilePath             string
@@ -176,6 +177,8 @@ func PlatformLabel(goos string) string {
 		return "macOS"
 	case "windows", "win32":
 		return "Windows"
+	case "android":
+		return "Android"
 	case "linux":
 		return "Linux"
 	default:
@@ -331,14 +334,14 @@ func WriteDotEnv(path string, values map[string]string) error {
 	return nil
 }
 
-func resolveServerName(rawValue, goos string) string {
+func resolveServerName(rawValue, goos, deviceName string) string {
 	custom := strings.TrimSpace(rawValue)
 	if custom != "" {
 		custom, _ = TruncateUTF8Bytes(custom, 80)
 		return custom
 	}
-	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
-		return fmt.Sprintf("LocalMCP (%s)", strings.TrimSpace(host))
+	if name := strings.TrimSpace(deviceName); name != "" {
+		return fmt.Sprintf("LocalMCP (%s)", name)
 	}
 	return fmt.Sprintf("LocalMCP (%s)", PlatformLabel(goos))
 }
@@ -524,8 +527,10 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 		}
 	}
 
+	runtimeOS := DetectRuntimeOS(merged)
+	deviceName := ResolveDeviceName(merged, runtimeOS)
 	instanceID := SanitizeProfileSlug(merged["LOCALMCP_INSTANCE_ID"])
-	ident := ResolveOrCreateDeviceID(artifactDir, runtime.GOOS, instanceID)
+	ident := ResolveOrCreateDeviceID(artifactDir, runtimeOS, instanceID)
 	connMode := "tunnel"
 	if merged["CONNECTION_MODE"] == "local" {
 		connMode = "local"
@@ -586,9 +591,10 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 		overrides: ovCopy,
 		state: ConfigState{
 			Cwd:                     cwd,
-			Platform:                NodePlatform(runtime.GOOS),
+			Platform:                NodePlatform(runtimeOS),
 			InstanceID:              instanceID,
 			DeviceID:                ident.DeviceID,
+			DeviceName:              deviceName,
 			Version:                 Version,
 			StartedAt:               time.Now().UTC(),
 			EnvFilePath:             envFilePath,
@@ -620,7 +626,7 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 			FRPCustomDomain:         strings.TrimSpace(merged["FRP_CUSTOM_DOMAIN"]),
 			TSAuthKey:               strings.TrimSpace(merged["TS_AUTHKEY"]),
 			TSHostname:              strings.TrimSpace(merged["TS_HOSTNAME"]),
-			ServerName:              resolveServerName(merged["MCP_SERVER_NAME"], runtime.GOOS),
+			ServerName:              resolveServerName(merged["MCP_SERVER_NAME"], runtimeOS, deviceName),
 			UILanguage:              uiLang,
 			DefaultShell:            NormalizeDefaultShell(merged["DEFAULT_SHELL"]),
 			GuideSourceMode:         strings.ToLower(strings.TrimSpace(merged["GUIDE_SOURCE_MODE"])),
@@ -822,7 +828,7 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	if v, ok := pick("TS_HOSTNAME"); ok {
 		rc.state.TSHostname = strings.TrimSpace(v)
 	}
-	rc.state.ServerName = resolveServerName(pickVal("MCP_SERVER_NAME"), runtime.GOOS)
+	rc.state.ServerName = resolveServerName(pickVal("MCP_SERVER_NAME"), DetectRuntimeOS(nil), rc.state.DeviceName)
 	if lang := i18n.NormalizeSetting(pickVal("UI_LANGUAGE")); lang != "" {
 		rc.state.UILanguage = lang
 		i18n.SetDefault(lang)

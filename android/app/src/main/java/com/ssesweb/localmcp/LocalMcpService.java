@@ -24,6 +24,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -385,6 +386,7 @@ public class LocalMcpService extends Service {
                 env.put("HOME", workDir.getAbsolutePath());
                 env.put("TMPDIR", getCacheDir().getAbsolutePath());
                 env.put("LOCALMCP_NATIVE_LIB_DIR", nativeDir);
+                env.put("LOCALMCP_DEVICE_NAME", resolveAndroidDeviceName());
                 env.put("LOCALMCP_ANDROID_BRIDGE", "http://127.0.0.1:" + bridgePort);
                 env.put("LOCALMCP_ANDROID_BRIDGE_TOKEN", token);
                 List<String> dnsList = collectActiveDnsServers();
@@ -568,5 +570,24 @@ public class LocalMcpService extends Service {
     private void updateNotification(String text) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.notify(NOTIF_ID, buildNotification(text));
+    }
+
+    private String resolveAndroidDeviceName() {
+        try {
+            String globalName = Settings.Global.getString(getContentResolver(), "device_name");
+            if (globalName != null && !globalName.trim().isEmpty()) {
+                return globalName.trim();
+            }
+        } catch (Exception ignored) {}
+        String brand = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+        if (!model.isEmpty()) {
+            if (!brand.isEmpty() && !model.toLowerCase(Locale.ROOT).startsWith(brand.toLowerCase(Locale.ROOT))) {
+                String capBrand = Character.toUpperCase(brand.charAt(0)) + brand.substring(1);
+                return capBrand + " " + model;
+            }
+            return model;
+        }
+        return "Android";
     }
 }

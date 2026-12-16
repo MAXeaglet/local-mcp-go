@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -39,6 +40,17 @@ public class LocalMcpAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        // Keep-alive watchdog: ensure LocalMcpService is running if user hasn't explicitly stopped it.
+        if (LocalMcpService.shouldAutoStart(this) && !LocalMcpService.isRunning()) {
+            try {
+                Intent svc = new Intent(this, LocalMcpService.class).setAction(LocalMcpService.ACTION_START);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc);
+                } else {
+                    startService(svc);
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     @Override

@@ -13,15 +13,17 @@ import (
 )
 
 type androidBridgeHealth struct {
-	OK                       bool `json:"ok"`
-	Accessibility            bool `json:"accessibility"`
-	OCR                      bool `json:"ocr"`
-	Shizuku                  bool `json:"shizuku"`
-	ShizukuGranted           bool `json:"shizukuGranted"`
-	ShizukuUID               int  `json:"shizukuUid"`
-	MicGranted               bool `json:"micGranted"`
-	PlaybackCaptureSupported bool `json:"playbackCaptureSupported"`
-	PlaybackCaptureReady     bool `json:"playbackCaptureReady"`
+	OK                         bool `json:"ok"`
+	Accessibility              bool `json:"accessibility"`
+	OCR                        bool `json:"ocr"`
+	FloatingWindow             bool `json:"floatingWindow"`
+	BatteryOptimizationIgnored bool `json:"batteryOptimizationIgnored"`
+	Shizuku                    bool `json:"shizuku"`
+	ShizukuGranted             bool `json:"shizukuGranted"`
+	ShizukuUID                 int  `json:"shizukuUid"`
+	MicGranted                 bool `json:"micGranted"`
+	PlaybackCaptureSupported   bool `json:"playbackCaptureSupported"`
+	PlaybackCaptureReady       bool `json:"playbackCaptureReady"`
 }
 
 type androidScreenshotAnalyzeResult struct {

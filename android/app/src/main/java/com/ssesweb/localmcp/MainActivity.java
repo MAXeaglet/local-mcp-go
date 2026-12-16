@@ -50,6 +50,9 @@ public class MainActivity extends Activity {
     private TextView shizukuBtn;
     private TextView micBtn;
     private TextView audioBtn;
+    private TextView overlayBtn;
+    private TextView batteryBtn;
+    private boolean pendingShowOverlay = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private String lastLoadedUrl = "";
     private boolean isZh;
@@ -126,6 +129,8 @@ public class MainActivity extends Activity {
         a11yBtn = makeChip(isZh ? "无障碍" : "A11y", () ->
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         shizukuBtn = makeChip("Shizuku", this::handleShizukuClick);
+        overlayBtn = makeChip(isZh ? "悬浮窗" : "Float", this::handleOverlayClick);
+        batteryBtn = makeChip(isZh ? "保活" : "KeepAlive", this::handleBatteryClick);
         micBtn = makeChip(isZh ? "麦克风" : "Mic", this::handleMicClick);
         audioBtn = makeChip(isZh ? "内录" : "Audio", this::handlePlaybackAudioClick);
         if (!AudioCaptureHelper.isPlaybackCaptureSupported()) {
@@ -149,6 +154,8 @@ public class MainActivity extends Activity {
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipRow.setGravity(Gravity.CENTER_VERTICAL);
+        chipRow.addView(overlayBtn);
+        chipRow.addView(batteryBtn);
         chipRow.addView(storageBtn);
         chipRow.addView(a11yBtn);
         chipRow.addView(shizukuBtn);
@@ -220,6 +227,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingShowOverlay && FloatingOverlayManager.canDrawOverlays(this)) {
+            pendingShowOverlay = false;
+            sendOverlayAction(LocalMcpService.ACTION_SHOW_OVERLAY);
+        }
         refreshUi();
     }
 
@@ -304,9 +315,79 @@ public class MainActivity extends Activity {
         } else {
             styleChip(audioBtn, "#161D2B", "#263145", "#CBD5E1");
         }
+        if (LocalMcpService.isOverlayShowing()) {
+            styleChip(overlayBtn, "#0F241B", "#1E4633", "#86EFAC");
+        } else if (FloatingOverlayManager.canDrawOverlays(this)) {
+            styleChip(overlayBtn, "#161D2B", "#263145", "#CBD5E1");
+        } else {
+            styleChip(overlayBtn, "#2A1F0D", "#664916", "#FCD34D");
+        }
+        if (LocalMcpService.isIgnoringBatteryOptimizations(this)) {
+            styleChip(batteryBtn, "#0F241B", "#1E4633", "#86EFAC");
+        } else {
+            styleChip(batteryBtn, "#2A1F0D", "#664916", "#FCD34D");
+        }
 
         if (running) {
             loadAdminPage();
+        }
+    }
+
+    private void sendOverlayAction(String action) {
+        Intent intent = new Intent(this, LocalMcpService.class).setAction(action);
+        if (LocalMcpService.ACTION_SHOW_OVERLAY.equals(action) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent);
+        } else {
+            startService(intent);
+        }
+    }
+
+    private void handleOverlayClick() {
+        if (!FloatingOverlayManager.canDrawOverlays(this)) {
+            pendingShowOverlay = true;
+            try {
+                startActivity(new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())
+                ));
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+            }
+            Toast.makeText(
+                this,
+                isZh ? "请授予悬浮窗权限，返回后将自动开启悬浮窗" : "Grant overlay permission; floating window will appear on return",
+                Toast.LENGTH_LONG
+            ).show();
+            return;
+        }
+        if (LocalMcpService.isOverlayShowing()) {
+            sendOverlayAction(LocalMcpService.ACTION_HIDE_OVERLAY);
+            Toast.makeText(this, isZh ? "已关闭悬浮窗" : "Floating window hidden", Toast.LENGTH_SHORT).show();
+        } else {
+            sendOverlayAction(LocalMcpService.ACTION_SHOW_OVERLAY);
+            Toast.makeText(this, isZh ? "已开启悬浮窗" : "Floating window enabled", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private void handleBatteryClick() {
+        if (LocalMcpService.isIgnoringBatteryOptimizations(this)) {
+            Toast.makeText(
+                this,
+                isZh ? "已忽略电池优化（后台保活已开启）" : "Battery optimization ignored (keep-alive active)",
+                Toast.LENGTH_SHORT
+            ).show();
+            return;
+        }
+        try {
+            startActivity(new Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + getPackageName())
+            ));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception ignored) {}
         }
     }
 

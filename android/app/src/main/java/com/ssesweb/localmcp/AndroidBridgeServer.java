@@ -121,6 +121,8 @@ public class AndroidBridgeServer {
                     .put("ok", true)
                     .put("accessibility", LocalMcpAccessibilityService.getInstance() != null)
                     .put("ocr", true)
+                    .put("floatingWindow", LocalMcpService.isOverlayShowing())
+                    .put("batteryOptimizationIgnored", LocalMcpService.isIgnoringBatteryOptimizations(context))
                     .put("shizuku", ShizukuHelper.isAvailable())
                     .put("shizukuGranted", ShizukuHelper.hasPermission())
                     .put("shizukuUid", ShizukuHelper.getUid())

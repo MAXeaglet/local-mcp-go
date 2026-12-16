@@ -447,48 +447,6 @@ func main() {
 			StartedAt:    time.Now().UTC().Format(time.RFC3339),
 		})
 	}
-	writeRuntime()
-	defer cli.ClearRuntimeState(workDir)
-
-	if tMode != "" && tMode != "local" {
-		pick := func(cliVal, envVal string) string {
-			if strings.TrimSpace(cliVal) != "" {
-				return strings.TrimSpace(cliVal)
-			}
-			return envVal
-		}
-		effFrpPort := st.FRPServerPort
-		if effFrpPort <= 0 || *frpPort != 7000 {
-			effFrpPort = *frpPort
-		}
-		tunnelOpts := core.TunnelOptions{
-			Mode:       tMode,
-			CFToken:    pick(*cfToken, st.CFTunnelToken),
-			CFHostname: pick(*cfHost, st.CFTunnelHostname),
-			FRPServer:  pick(*frpServer, st.FRPServerAddr),
-			FRPPort:    effFrpPort,
-			FRPToken:   pick(*frpToken, st.FRPAuthToken),
-			FRPDomain:  pick(*frpDomain, st.FRPCustomDomain),
-			TSAuthKey:  pick(*tsAuthKey, st.TSAuthKey),
-			TSHostname: pick(*tsHost, st.TSHostname),
-		}
-		go func() {
-			time.Sleep(250 * time.Millisecond)
-			if ctx.Err() != nil {
-				return
-			}
-			snap, err := srv.Tunnel.Start(ctx, tunnelOpts)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "[local-mcp-go] Tunnel (%s) warning: %v (continuing locally)\n", tMode, err)
-				return
-			}
-			writeRuntime()
-			if snap.PublicMcpURL != "" {
-				fmt.Printf("  Public MCP URL:   %s?secret-key=%s\n", snap.PublicMcpURL, cfg.State().SecretKey)
-			}
-		}()
-	}
-
 	printBanner := func() {
 		cs := cfg.State()
 		base := fmt.Sprintf("http://%s:%d", cs.Host, cs.Port)
@@ -502,7 +460,6 @@ func main() {
 		fmt.Printf("  MCP Endpoint:     %s\n", curMcpURL)
 		fmt.Printf("  Admin Console:    %s\n", curAdminURL)
 	}
-	printBanner()
 
 	core.SetWindowVisibilityHook(func(hidden bool) {
 		visible, allocated := core.SetConsoleWindowVisible(!hidden)
@@ -515,16 +472,60 @@ func main() {
 	}
 
 	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen && !core.IsAndroidRuntime())
-	if shouldOpen {
-		go func() {
-			time.Sleep(400 * time.Millisecond)
-			_ = tools.OpenInOS(adminURL)
-		}()
+	onServerReady := func(_ string) {
+		writeRuntime()
+		printBanner()
+		if shouldOpen {
+			go func() {
+				_ = tools.OpenInOS(adminURL)
+			}()
+		}
+		if tMode != "" && tMode != "local" {
+			pick := func(cliVal, envVal string) string {
+				if strings.TrimSpace(cliVal) != "" {
+					return strings.TrimSpace(cliVal)
+				}
+				return envVal
+			}
+			effFrpPort := st.FRPServerPort
+			if effFrpPort <= 0 || *frpPort != 7000 {
+				effFrpPort = *frpPort
+			}
+			tunnelOpts := core.TunnelOptions{
+				Mode:       tMode,
+				CFToken:    pick(*cfToken, st.CFTunnelToken),
+				CFHostname: pick(*cfHost, st.CFTunnelHostname),
+				FRPServer:  pick(*frpServer, st.FRPServerAddr),
+				FRPPort:    effFrpPort,
+				FRPToken:   pick(*frpToken, st.FRPAuthToken),
+				FRPDomain:  pick(*frpDomain, st.FRPCustomDomain),
+				TSAuthKey:  pick(*tsAuthKey, st.TSAuthKey),
+				TSHostname: pick(*tsHost, st.TSHostname),
+			}
+			go func() {
+				if ctx.Err() != nil {
+					return
+				}
+				fmt.Printf("  Tunnel (%s): starting in background...\n", tMode)
+				snap, err := srv.Tunnel.Start(ctx, tunnelOpts)
+				if err != nil {
+					if ctx.Err() == nil {
+						fmt.Fprintf(os.Stderr, "[local-mcp-go] Tunnel (%s) warning: %v (continuing locally)\n", tMode, err)
+					}
+					return
+				}
+				writeRuntime()
+				if snap.PublicMcpURL != "" {
+					fmt.Printf("  Public MCP URL:   %s?secret-key=%s\n", snap.PublicMcpURL, cfg.State().SecretKey)
+				}
+			}()
+		}
 	}
+	defer cli.ClearRuntimeState(workDir)
 
 	if *enableTray {
 		go func() {
-			if err := srv.Start(ctx); err != nil {
+			if err := srv.StartWithReady(ctx, onServerReady); err != nil {
 				fmt.Fprintln(os.Stderr, "[local-mcp-go] Server error:", err)
 				cancel()
 			}
@@ -554,7 +555,7 @@ func main() {
 			OnQuit: cancel,
 		})
 	} else {
-		if err := srv.Start(ctx); err != nil {
+		if err := srv.StartWithReady(ctx, onServerReady); err != nil {
 			fmt.Fprintln(os.Stderr, "[local-mcp-go] Server error:", err)
 			os.Exit(1)
 		}

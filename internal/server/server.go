@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -117,8 +118,19 @@ func (s *Server) Handler() http.Handler {
 
 // Start listens and serves HTTP on host:port until ctx is canceled.
 func (s *Server) Start(ctx context.Context) error {
+	return s.StartWithReady(ctx, nil)
+}
+
+// StartWithReady binds the TCP listener first, invokes onReady as soon as the
+// server is accepting connections, and then serves HTTP until ctx is canceled.
+func (s *Server) StartWithReady(ctx context.Context, onReady func(addr string)) error {
 	st := s.Config.State()
 	addr := fmt.Sprintf("%s:%d", st.Host, st.Port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		s.Close()
+		return err
+	}
 	s.httpServer = &http.Server{
 		Addr:              addr,
 		Handler:           s.Handler(),
@@ -127,11 +139,14 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := s.httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 		close(errCh)
 	}()
+	if onReady != nil {
+		onReady(ln.Addr().String())
+	}
 
 	select {
 	case <-ctx.Done():

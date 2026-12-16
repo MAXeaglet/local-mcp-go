@@ -498,3 +498,64 @@ func TestDownloadSourceCooldownDemotesFailedMirror(t *testing.T) {
 	}
 }
 
+func TestTunnelManagerStopCancelsInFlightDownload(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	started := make(chan struct{}, 1)
+	hangingMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer hangingMirror.Close()
+
+	t.Setenv("LOCALMCP_GITHUB_MIRROR", hangingMirror.URL)
+	workDir := t.TempDir()
+	t.Setenv("APPDATA", workDir)
+	t.Setenv("LOCALAPPDATA", workDir)
+	t.Setenv("USERPROFILE", workDir)
+	t.Setenv("HOME", workDir)
+	t.Setenv("PATH", workDir)
+	cfg := NewRuntimeConfigWithOverrides(workDir, map[string]string{
+		"PORT":            "18787",
+		"CONNECTION_MODE": "tunnel",
+		"TUNNEL_MODE":     "frp_custom",
+	})
+	tm := NewTunnelManager(cfg)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := tm.Start(context.Background(), TunnelOptions{
+			Mode:      "frp_custom",
+			FRPServer: "127.0.0.1",
+			FRPPort:   7000,
+			FRPDomain: "demo.example.com",
+		})
+		done <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected frpc download request to start")
+	}
+
+	// Stopping while frpc is still downloading must cancel the download immediately
+	// and keep status in "local" (not overwritten by a stale error).
+	tm.Stop()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected Start() to abort promptly when Stop() is called during download")
+	}
+
+	snap := tm.Snapshot()
+	if snap.Status != "local" {
+		t.Fatalf("expected status local after Stop(), got %q (lastError=%q)", snap.Status, snap.LastError)
+	}
+}
+

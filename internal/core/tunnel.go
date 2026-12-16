@@ -67,6 +67,7 @@ type TunnelManager struct {
 	config *RuntimeConfig
 
 	mu               sync.Mutex
+	gen              uint64
 	cmd              *exec.Cmd
 	builtinSSH       *builtinSSHTunnel
 	cancel           context.CancelFunc
@@ -597,6 +598,7 @@ func (m *TunnelManager) Stop() {
 }
 
 func (m *TunnelManager) stopLocked() {
+	m.gen++
 	if m.retryTimer != nil {
 		m.retryTimer.Stop()
 		m.retryTimer = nil
@@ -736,12 +738,22 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	m.parentCtx = parent
 	m.certReadyCh = make(chan struct{})
 	m.stopLocked()
+	myGen := m.gen
+	ctx, cancel := context.WithCancel(parent)
+	m.cancel = cancel
 	m.status = "connecting"
 	m.mode = mode
 	m.lastError = ""
 	m.publicURL = ""
 	m.download = nil
 	m.mu.Unlock()
+
+	isStale := func() bool {
+		m.mu.Lock()
+		stale := m.gen != myGen
+		m.mu.Unlock()
+		return stale
+	}
 
 	st := m.config.State()
 	resolved := mode
@@ -755,14 +767,29 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		}
 	}
 	m.mu.Lock()
-	m.resolvedProvider = resolved
+	if m.gen == myGen {
+		m.resolvedProvider = resolved
+	}
 	m.mu.Unlock()
 
 	onDownloadProgress := func(p DownloadProgress) {
-		m.setDownloadProgress(&p)
+		if !isStale() {
+			m.setDownloadProgress(&p)
+		}
+	}
+	clearDownloadProgress := func() {
+		if !isStale() {
+			m.setDownloadProgress(nil)
+		}
+	}
+	failStart := func(err error) (TunnelSnapshot, error) {
+		cancel()
+		if !isStale() {
+			m.setError(mode, resolved, err)
+		}
+		return m.Snapshot(), err
 	}
 
-	ctx, cancel := context.WithCancel(parent)
 	var cmd *exec.Cmd
 	var builtinSSHSpec *struct {
 		host string
@@ -780,11 +807,9 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	switch resolved {
 	case "cloudflare_quick":
 		bin, err := ensureCloudflared(ctx, st.ArtifactDir, onDownloadProgress)
-		m.setDownloadProgress(nil)
+		clearDownloadProgress()
 		if err != nil {
-			cancel()
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(err)
 		}
 		env, usingProxy := buildTunnelEnv(true)
 		if IsAndroidRuntime() {
@@ -826,17 +851,12 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	case "cloudflare_auth":
 		if merged.CFToken == "" || merged.CFHostname == "" {
-			cancel()
-			err := fmt.Errorf("%s", i18n.T("tunnel.err.cf_missing_params"))
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(fmt.Errorf("%s", i18n.T("tunnel.err.cf_missing_params")))
 		}
 		bin, err := ensureCloudflared(ctx, st.ArtifactDir, onDownloadProgress)
-		m.setDownloadProgress(nil)
+		clearDownloadProgress()
 		if err != nil {
-			cancel()
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(err)
 		}
 		env, usingProxy := buildTunnelEnv(true)
 		args := []string{"tunnel", "--no-autoupdate"}
@@ -864,17 +884,12 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	case "frp_custom":
 		if merged.FRPServer == "" || merged.FRPDomain == "" {
-			cancel()
-			err := fmt.Errorf("%s", i18n.T("tunnel.err.frp_missing_params"))
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(fmt.Errorf("%s", i18n.T("tunnel.err.frp_missing_params")))
 		}
 		bin, err := ensureFrpc(ctx, st.ArtifactDir, onDownloadProgress)
-		m.setDownloadProgress(nil)
+		clearDownloadProgress()
 		if err != nil {
-			cancel()
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(err)
 		}
 		toml, domain := BuildFRPCConfig(merged.FRPServer, merged.FRPPort, merged.FRPToken, merged.FRPDomain, st.Port)
 		tomlPath := filepath.Join(st.ArtifactDir, "frpc.toml")
@@ -924,11 +939,9 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	case "tailscale_funnel":
 		bin, isStandalone, err := ensureTailscaleOrTsfunnel(ctx, st.ArtifactDir, onDownloadProgress)
-		m.setDownloadProgress(nil)
+		clearDownloadProgress()
 		if err != nil {
-			cancel()
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(err)
 		}
 		if isStandalone {
 			host := merged.TSHostname
@@ -1033,14 +1046,23 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		m.scheduleRecoveryLocked()
 	}
 
+	if isStale() || ctx.Err() != nil {
+		cancel()
+		return m.Snapshot(), context.Canceled
+	}
+
 	if builtinSSHSpec != nil {
 		tun, err := startBuiltinSSHTunnel(ctx, builtinSSHSpec.host, builtinSSHSpec.port, builtinSSHSpec.user, st.Port, handleLine)
 		if err != nil {
-			cancel()
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(err)
 		}
 		m.mu.Lock()
+		if m.gen != myGen {
+			m.mu.Unlock()
+			tun.Close()
+			cancel()
+			return m.Snapshot(), context.Canceled
+		}
 		m.builtinSSH = tun
 		m.cancel = cancel
 		m.resolvedProvider = resolved
@@ -1062,9 +1084,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		stdout, _ := cmd.StdoutPipe()
 		stderr, _ := cmd.StderrPipe()
 		if err := cmd.Start(); err != nil {
-			cancel()
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(err)
 		}
 
 		release, bindErr := bindChildLifetime(cmd)
@@ -1073,6 +1093,15 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		}
 
 		m.mu.Lock()
+		if m.gen != myGen {
+			m.mu.Unlock()
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			release()
+			cancel()
+			return m.Snapshot(), context.Canceled
+		}
 		m.cmd = cmd
 		m.cancel = cancel
 		m.releaseChild = release

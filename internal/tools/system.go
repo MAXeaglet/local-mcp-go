@@ -435,10 +435,7 @@ func buildSystemTools(
 						err = fmt.Errorf("screencapture failed: %s", stderr)
 					}
 				default:
-					_, stderr, code, _ := runExec(ctx, "scrot", []string{tmp}, cfg.State().Cwd)
-					if code != 0 {
-						err = fmt.Errorf("scrot failed: %s", stderr)
-					}
+					err = takeLinuxScreenshot(ctx, tmp)
 				}
 				if err != nil {
 					return core.ErrorResult(err)

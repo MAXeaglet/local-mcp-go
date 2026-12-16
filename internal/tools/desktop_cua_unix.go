@@ -216,8 +216,16 @@ if (!proc) {
 }
 
 func linuxDesktopInspect(ctx context.Context, mode, appFilter, titleFilter string, hwnd int) (any, error) {
+	env := resolveLinuxDisplayEnv(ctx)
+	backend := detectLinuxDesktopBackend(envSliceToMap(env))
+	if backend == "hyprland" {
+		return hyprlandDesktopInspect(ctx, env, mode, appFilter, titleFilter, hwnd)
+	}
+	if backend == "kde" || backend == "gnome" {
+		return nil, fmt.Errorf("desktop_inspect window listing is not supported on %s Wayland (take_screenshot is supported)", backend)
+	}
 	if _, err := exec.LookPath("wmctrl"); err == nil {
-		out, err := exec.CommandContext(ctx, "wmctrl", "-lpG").CombinedOutput()
+		out, err := runLinuxEnvCmd(ctx, env, "wmctrl", "-lpG")
 		if err != nil {
 			return nil, fmt.Errorf("wmctrl failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -302,8 +310,16 @@ func linuxResolveWindowID(ctx context.Context, hwnd int, appFilter, titleFilter 
 }
 
 func linuxDesktopAct(ctx context.Context, action string, hwnd int, appFilter, titleFilter, value string, x, y int) (any, error) {
+	env := resolveLinuxDisplayEnv(ctx)
+	backend := detectLinuxDesktopBackend(envSliceToMap(env))
+	if backend == "hyprland" {
+		return hyprlandDesktopAct(ctx, env, action, hwnd, appFilter, titleFilter, value)
+	}
+	if backend == "kde" || backend == "gnome" {
+		return nil, fmt.Errorf("desktop_act is not supported on %s Wayland (take_screenshot is supported)", backend)
+	}
 	if action == "click" && x >= 0 && y >= 0 {
-		out, err := exec.CommandContext(ctx, "xdotool", "mousemove", strconv.Itoa(x), strconv.Itoa(y), "click", "1").CombinedOutput()
+		out, err := runLinuxEnvCmd(ctx, env, "xdotool", "mousemove", strconv.Itoa(x), strconv.Itoa(y), "click", "1")
 		if err != nil {
 			return nil, fmt.Errorf("xdotool click failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -315,38 +331,47 @@ func linuxDesktopAct(ctx context.Context, action string, hwnd int, appFilter, ti
 	}
 	switch action {
 	case "focus":
-		out, err := exec.CommandContext(ctx, "xdotool", "windowactivate", wid).CombinedOutput()
+		out, err := runLinuxEnvCmd(ctx, env, "xdotool", "windowactivate", "--", wid)
 		if err != nil {
 			return nil, fmt.Errorf("windowactivate failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	case "close":
-		out, err := exec.CommandContext(ctx, "xdotool", "windowclose", wid).CombinedOutput()
+		out, err := runLinuxEnvCmd(ctx, env, "xdotool", "windowclose", "--", wid)
 		if err != nil {
 			return nil, fmt.Errorf("windowclose failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	case "minimize":
-		out, err := exec.CommandContext(ctx, "xdotool", "windowminimize", wid).CombinedOutput()
+		out, err := runLinuxEnvCmd(ctx, env, "xdotool", "windowminimize", "--", wid)
 		if err != nil {
 			return nil, fmt.Errorf("windowminimize failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	case "maximize":
-		out, err := exec.CommandContext(ctx, "wmctrl", "-i", "-r", wid, "-b", "add,maximized_vert,maximized_horz").CombinedOutput()
+		out, err := runLinuxEnvCmd(ctx, env, "wmctrl", "-i", "-r", wid, "-b", "add,maximized_vert,maximized_horz")
 		if err != nil {
 			return nil, fmt.Errorf("wmctrl maximize failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	case "restore":
-		out, err := exec.CommandContext(ctx, "wmctrl", "-i", "-r", wid, "-b", "remove,maximized_vert,maximized_horz").CombinedOutput()
+		out, err := runLinuxEnvCmd(ctx, env, "wmctrl", "-i", "-r", wid, "-b", "remove,maximized_vert,maximized_horz")
 		if err != nil {
 			return nil, fmt.Errorf("wmctrl restore failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	case "set_value":
-		_ = exec.CommandContext(ctx, "xdotool", "windowactivate", "--sync", wid).Run()
-		out, err := exec.CommandContext(ctx, "xdotool", "type", "--clearmodifiers", "--delay", "12", "--", value).CombinedOutput()
+		if value == "" {
+			return nil, fmt.Errorf("set_value requires non-empty value")
+		}
+		_, _ = runLinuxEnvCmd(ctx, env, "xdotool", "windowactivate", "--sync", "--", wid)
+		if activeOut, aerr := runLinuxEnvCmd(ctx, env, "xdotool", "getactivewindow"); aerr == nil {
+			activeID := strings.TrimSpace(string(activeOut))
+			if activeID != "" && activeID != wid {
+				return nil, fmt.Errorf("focus verification failed: active window %s != target %s", activeID, wid)
+			}
+		}
+		out, err := runLinuxEnvCmd(ctx, env, "xdotool", "type", "--clearmodifiers", "--delay", "12", "--", value)
 		if err != nil {
 			return nil, fmt.Errorf("xdotool type failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	default:
 		return nil, fmt.Errorf("unsupported Linux desktop_act action: %s", action)
 	}
-	return map[string]any{"ok": true, "action": action, "hwnd": wid}, nil
+	return map[string]any{"ok": true, "backend": "x11", "action": action, "hwnd": wid}, nil
 }

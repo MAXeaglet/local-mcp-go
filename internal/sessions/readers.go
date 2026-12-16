@@ -177,6 +177,7 @@ func countAllEngineSessions(h string) map[string]int {
 	add("factory", countDirSessionFiles(filepath.Join(h, ".factory", "sessions"), true))
 	add("hermes", countDirSessionFiles(filepath.Join(h, ".hermes", "sessions"), true))
 	add("openclaw", countDirSessionFiles(filepath.Join(h, ".openclaw", "sessions"), true))
+	add("cursor", countCursorSessions(h))
 	return counts
 }
 

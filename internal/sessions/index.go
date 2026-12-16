@@ -180,6 +180,7 @@ func (idx *Index) Refresh() []SessionSummary {
 		func() []SessionSummary { return scanClaudeSessions(h, pc) },
 		func() []SessionSummary { return scanCodexSessions(h, pc) },
 		func() []SessionSummary { return scanOpenCodeSessions(h, pc) },
+		func() []SessionSummary { return scanCursorSessions(h, pc) },
 		func() []SessionSummary { return scanGenericDirSessions("dsh", "dsh_cli", filepath.Join(h, ".dsh", "sessions"), false, pc) },
 		func() []SessionSummary { return scanGenericDirSessions("zcode", "zcode_cli", filepath.Join(h, ".zcode", "sessions"), true, pc) },
 		func() []SessionSummary { return scanGenericDirSessions("workbuddy", "codebuddy_cli", filepath.Join(h, ".workbuddy", "sessions"), true, pc) },

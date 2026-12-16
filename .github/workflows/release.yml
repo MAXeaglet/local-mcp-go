@@ -24,6 +24,35 @@ jobs:
       - name: Build platform binaries and archives
         run: bash scripts/build-all.sh
 
+      - name: Sign Windows binaries (Authenticode)
+        env:
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "${WINDOWS_CERTIFICATE_PFX_BASE64}" ] || [ -z "${WINDOWS_CERTIFICATE_PASSWORD}" ]; then
+            echo "WINDOWS_CERTIFICATE_PFX_BASE64 not set — skipping Windows Authenticode signing."
+            exit 0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osslsigncode >/dev/null
+          PFX_PATH="/tmp/localmcp-win-codesign.pfx"
+          trap 'rm -f "${PFX_PATH}"' EXIT
+          echo "${WINDOWS_CERTIFICATE_PFX_BASE64}" | base64 --decode > "${PFX_PATH}"
+          for exe in dist/localmcp-windows-amd64.exe dist/localmcp-windows-arm64.exe; do
+            if [ -f "${exe}" ]; then
+              SIGNED="${exe}.signed"
+              if ! osslsigncode sign -pkcs12 "${PFX_PATH}" -pass "${WINDOWS_CERTIFICATE_PASSWORD}" \
+                -h sha256 -n "LocalMCP Go" -i "https://localmcp.net" \
+                -ts "http://timestamp.digicert.com" -in "${exe}" -out "${SIGNED}"; then
+                osslsigncode sign -pkcs12 "${PFX_PATH}" -pass "${WINDOWS_CERTIFICATE_PASSWORD}" \
+                  -h sha256 -n "LocalMCP Go" -i "https://localmcp.net" \
+                  -in "${exe}" -out "${SIGNED}"
+              fi
+              mv -f "${SIGNED}" "${exe}"
+              osslsigncode verify -in "${exe}" || true
+            fi
+          done
+
       - name: Build Linux .deb packages (amd64 & arm64)
         run: |
           VER="${GITHUB_REF_NAME#v}"
@@ -84,7 +113,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           VERSION="${VERSION#v}"
-          VERSION="${VERSION:-0.2.24-go}"
+          VERSION="${VERSION:-0.2.26-go}"
           VERSION="${VERSION}" bash scripts/build-dmg.sh
 
       - uses: actions/upload-artifact@v4
@@ -133,12 +162,27 @@ jobs:
           install -Dm755 /tmp/frp_0.61.1_linux_arm64/frpc android/app/src/main/jniLibs/arm64-v8a/libfrpc.so
           install -Dm644 internal/ui/public/favicon.png android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
 
-      - name: Build Android APK
+      - name: Build and sign Android APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
-
-      - name: Collect APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk dist/localmcp-android-arm64.apk
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ]; then
+            KS_PATH="/tmp/localmcp-release.jks"
+            trap 'rm -f "${KS_PATH}"' EXIT
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KS_PATH}"
+            export ANDROID_KEYSTORE_PATH="${KS_PATH}"
+            gradle assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../dist/localmcp-android-arm64.apk
+            "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --print-certs ../dist/localmcp-android-arm64.apk
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set — falling back to debug signing."
+            gradle assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../dist/localmcp-android-arm64.apk
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

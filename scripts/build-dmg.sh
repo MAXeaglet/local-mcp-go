@@ -10,8 +10,9 @@ VERSION="${VERSION:-${GITHUB_REF_NAME#v}}"
 VERSION="${VERSION:-0.2.26-go}"
 ICON_PNG="internal/ui/public/favicon.png"
 
-# Optional Developer ID signing & notarization (gracefully falls back to ad-hoc signing).
+# Optional Developer ID or fixed self-signed signing & notarization (gracefully falls back to ad-hoc signing).
 SIGN_IDENTITY="-"
+SIGN_IS_DEVELOPER_ID=false
 KEYCHAIN_PATH=""
 NOTARIZE=false
 
@@ -31,7 +32,15 @@ if [ -n "${MAC_CERTIFICATE_P12:-}" ] && [ -n "${MAC_CERTIFICATE_PASSWORD:-}" ]; 
   security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
   security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
   security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-  security import "${P12_PATH}" -P "${MAC_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+  if ! security import "${P12_PATH}" -P "${MAC_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}" 2>/dev/null; then
+    # Re-wrap PKCS12 with legacy PBE for macOS Keychain compatibility when exported from Windows/OpenSSL 3.
+    PEM_TMP="${RUNNER_TEMP:-/tmp}/localmcp-cert.pem"
+    P12_LEGACY="${RUNNER_TEMP:-/tmp}/localmcp-cert-legacy.p12"
+    openssl pkcs12 -in "${P12_PATH}" -passin "pass:${MAC_CERTIFICATE_PASSWORD}" -nodes -out "${PEM_TMP}"
+    openssl pkcs12 -export -in "${PEM_TMP}" -out "${P12_LEGACY}" -passout "pass:${MAC_CERTIFICATE_PASSWORD}" -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
+    security import "${P12_LEGACY}" -P "${MAC_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+    rm -f "${PEM_TMP}" "${P12_LEGACY}"
+  fi
   security list-keychain -d user -s "${KEYCHAIN_PATH}" login.keychain-db
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
   rm -f "${P12_PATH}"
@@ -39,12 +48,20 @@ if [ -n "${MAC_CERTIFICATE_P12:-}" ] && [ -n "${MAC_CERTIFICATE_PASSWORD:-}" ]; 
   FOUND_ID="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
   if [ -n "${FOUND_ID}" ]; then
     SIGN_IDENTITY="${FOUND_ID}"
+    SIGN_IS_DEVELOPER_ID=true
     echo "Using Developer ID signing identity: ${SIGN_IDENTITY}"
     if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
       NOTARIZE=true
     fi
   else
-    echo "::warning::MAC_CERTIFICATE_P12 imported but no Developer ID Application identity found; falling back to ad-hoc signing."
+    # Fall back to fixed self-signed code-signing identity (keeps TCC designated requirement stable across upgrades).
+    FOUND_HASH="$(security find-identity -p codesigning "${KEYCHAIN_PATH}" | awk '/1\)/ {print $2; exit}')"
+    if [ -n "${FOUND_HASH}" ]; then
+      SIGN_IDENTITY="${FOUND_HASH}"
+      echo "Using fixed self-signed code-signing identity: ${SIGN_IDENTITY}"
+    else
+      echo "::warning::MAC_CERTIFICATE_P12 imported but no codesigning identity found; falling back to ad-hoc signing."
+    fi
   fi
 else
   echo "MAC_CERTIFICATE_P12 not set — using ad-hoc signing (codesign --sign -)."
@@ -56,9 +73,13 @@ sign_target() {
     codesign --force --deep --sign - "${target}"
     return
   fi
+  if [ "${SIGN_IS_DEVELOPER_ID}" != "true" ]; then
+    codesign --force --deep --sign "${SIGN_IDENTITY}" --keychain "${KEYCHAIN_PATH}" "${target}"
+    return
+  fi
   local try
   for try in 1 2 3; do
-    if codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"; then
+    if codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" --keychain "${KEYCHAIN_PATH}" "${target}"; then
       return
     fi
     echo "codesign attempt ${try} failed, retrying in $((try * 15))s..."

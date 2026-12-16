@@ -6,6 +6,8 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,9 +15,13 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -41,7 +47,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0F172A"));
+        root.setBackgroundColor(Color.parseColor("#0B0F17"));
         root.setLayoutParams(new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -50,14 +56,17 @@ public class MainActivity extends Activity {
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.parseColor("#1E293B"));
-        int pad = dp(8);
-        topBar.setPadding(pad, dp(10), pad, dp(10));
+        topBar.setBackgroundColor(Color.parseColor("#111827"));
+        int hPad = dp(12);
+        int vPad = dp(8);
+        topBar.setPadding(hPad, vPad, hPad, vPad);
 
         statusView = new TextView(this);
         statusView.setText("LocalMCP: Starting...");
-        statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        statusView.setTextColor(Color.parseColor("#E2E8F0"));
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(TextUtils.TruncateAt.END);
         statusView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         toggleBtn = makeBarButton("Stop", () -> {
@@ -81,7 +90,12 @@ public class MainActivity extends Activity {
         topBar.addView(a11yBtn);
         topBar.addView(reloadBtn);
 
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor("#1F2937"));
+        divider.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
         webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#0B0F17"));
         webView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
@@ -99,9 +113,11 @@ public class MainActivity extends Activity {
         });
 
         root.addView(topBar);
+        root.addView(divider);
         root.addView(webView);
         setContentView(root);
 
+        applySystemBarInsets(root, topBar, hPad, vPad);
         requestInitialPermissions();
         startMcpService();
     }
@@ -191,20 +207,79 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void applySystemBarInsets(View root, View topBar, int baseHPad, int baseVPad) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsAppearance(
+                    0,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                );
+            }
+        } else {
+            @SuppressWarnings("deprecation")
+            int darkBg = Color.parseColor("#111827");
+            getWindow().setStatusBarColor(darkBg);
+            getWindow().setNavigationBarColor(Color.parseColor("#0B0F17"));
+        }
+
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top;
+            int bottom;
+            int left;
+            int right;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets bars = insets.getInsets(
+                    WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()
+                );
+                Insets navAndIme = insets.getInsets(
+                    WindowInsets.Type.navigationBars() | WindowInsets.Type.ime()
+                );
+                top = bars.top;
+                bottom = navAndIme.bottom;
+                left = Math.max(bars.left, navAndIme.left);
+                right = Math.max(bars.right, navAndIme.right);
+            } else {
+                @SuppressWarnings("deprecation")
+                int t = insets.getSystemWindowInsetTop();
+                @SuppressWarnings("deprecation")
+                int b = insets.getSystemWindowInsetBottom();
+                @SuppressWarnings("deprecation")
+                int l = insets.getSystemWindowInsetLeft();
+                @SuppressWarnings("deprecation")
+                int r = insets.getSystemWindowInsetRight();
+                top = t;
+                bottom = b;
+                left = l;
+                right = r;
+            }
+            topBar.setPadding(baseHPad + left, baseVPad + top, baseHPad + right, baseVPad);
+            v.setPadding(0, 0, 0, bottom);
+            return insets;
+        });
+        root.requestApplyInsets();
+    }
+
     private Button makeBarButton(String label, Runnable onClick) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
+        b.setSingleLine(true);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(Color.parseColor("#334155"));
-        int hPad = dp(8);
+        b.setTextColor(Color.parseColor("#E2E8F0"));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#1E293B"));
+        bg.setCornerRadius(dp(7));
+        bg.setStroke(Math.max(1, dp(1)), Color.parseColor("#334155"));
+        b.setBackground(bg);
+        int hPad = dp(9);
         int vPad = dp(4);
         b.setPadding(hPad, vPad, hPad, vPad);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(dp(32));
-        b.setMinimumHeight(dp(32));
+        b.setMinHeight(dp(30));
+        b.setMinimumHeight(dp(30));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT

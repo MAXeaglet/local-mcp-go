@@ -111,12 +111,7 @@ func StartTunnel(parent context.Context, cfg TunnelConfig) (*TunnelHandle, error
 			cancel()
 			return nil, fmt.Errorf("frp_custom requires --frp-server and --frp-domain")
 		}
-		frpPort := cfg.FRPPort
-		if frpPort <= 0 {
-			frpPort = 7000
-		}
-		ini := fmt.Sprintf("serverAddr = %q\nserverPort = %d\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = \"localmcp-%d\"\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n",
-			cfg.FRPServer, frpPort, cfg.FRPToken, cfg.LocalPort, cfg.LocalPort, cfg.FRPDomain)
+		ini, domain := core.BuildFRPCConfig(cfg.FRPServer, cfg.FRPPort, cfg.FRPToken, cfg.FRPDomain, cfg.LocalPort)
 		iniPath := filepath.Join(cfg.WorkDir, ".mcp-artifacts", "frpc.toml")
 		_ = os.MkdirAll(filepath.Dir(iniPath), 0o700)
 		if err := os.WriteFile(iniPath, []byte(ini), 0o600); err != nil {
@@ -124,7 +119,7 @@ func StartTunnel(parent context.Context, cfg TunnelConfig) (*TunnelHandle, error
 			return nil, err
 		}
 		cmd = exec.CommandContext(ctx, bin, "-c", iniPath)
-		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(cfg.FRPDomain, "https://"), "http://")
+		fixedURL = "https://" + domain
 
 	case "tunnl_gg":
 		bin, err := exec.LookPath("ssh")

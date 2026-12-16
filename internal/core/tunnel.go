@@ -719,16 +719,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.setError(mode, resolved, err)
 			return m.Snapshot(), err
 		}
-		frpPort := merged.FRPPort
-		if frpPort <= 0 {
-			frpPort = 7000
-		}
-		// loginFailExit defaults to true in frp: a single transient failure to
-		// reach the FRP server at startup makes frpc exit immediately with code 1
-		// (surfaced as "隧道进程已退出: exit status 1"). Disable it so frpc keeps
-		// retrying instead of leaving the tunnel permanently dead.
-		toml := fmt.Sprintf("serverAddr = %q\nserverPort = %d\nloginFailExit = false\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = \"localmcp-%d\"\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n",
-			merged.FRPServer, frpPort, merged.FRPToken, st.Port, st.Port, merged.FRPDomain)
+		toml, domain := BuildFRPCConfig(merged.FRPServer, merged.FRPPort, merged.FRPToken, merged.FRPDomain, st.Port)
 		tomlPath := filepath.Join(st.ArtifactDir, "frpc.toml")
 		_ = os.MkdirAll(filepath.Dir(tomlPath), 0o700)
 		if err := os.WriteFile(tomlPath, []byte(toml), 0o600); err != nil {
@@ -738,7 +729,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		}
 		cmd = exec.CommandContext(ctx, bin, "-c", tomlPath)
 		cmd.Env = cleanTunnelEnv()
-		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.FRPDomain, "https://"), "http://")
+		fixedURL = "https://" + domain
 
 	case "tunnl_gg":
 		bin := ResolveTunnelBinary(st.ArtifactDir, "ssh")
@@ -944,3 +935,41 @@ func (m *TunnelManager) setError(mode, resolved string, err error) {
 	m.lastError = err.Error()
 	m.mu.Unlock()
 }
+
+// BuildFRPCConfig normalizes the FRP custom domain and renders a frpc.toml
+// whose proxy name is scoped to the domain and local port so multiple hosts
+// can share one frps server without proxy name collisions.
+func BuildFRPCConfig(server string, port int, token, rawDomain string, localPort int) (tomlContent, domain string) {
+	if port <= 0 {
+		port = 7000
+	}
+	domain = strings.TrimSpace(rawDomain)
+	domain = strings.TrimPrefix(domain, "https://")
+	domain = strings.TrimPrefix(domain, "http://")
+	if i := strings.IndexByte(domain, '/'); i >= 0 {
+		domain = domain[:i]
+	}
+	domain = strings.ToLower(strings.TrimRight(domain, "."))
+
+	var slug strings.Builder
+	for _, r := range domain {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			slug.WriteRune(r)
+		} else if slug.Len() > 0 && slug.String()[slug.Len()-1] != '-' {
+			slug.WriteByte('-')
+		}
+	}
+	proxyName := fmt.Sprintf("localmcp-%d", localPort)
+	if s := strings.Trim(slug.String(), "-"); s != "" {
+		proxyName = fmt.Sprintf("localmcp-%s-%d", s, localPort)
+	}
+
+	// loginFailExit defaults to true in frp: disable it so transient startup
+	// network errors keep retrying instead of exiting immediately with status 1.
+	tomlContent = fmt.Sprintf(
+		"serverAddr = %q\nserverPort = %d\nloginFailExit = false\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = %q\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n",
+		server, port, token, proxyName, localPort, domain,
+	)
+	return tomlContent, domain
+}
+

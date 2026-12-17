@@ -10,8 +10,8 @@ android {
         applicationId = "com.ssesweb.localmcp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 229
-        versionName = "0.2.29-go"
+        versionCode = 230
+        versionName = "0.2.30-go"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

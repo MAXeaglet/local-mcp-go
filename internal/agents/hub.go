@@ -508,8 +508,7 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 		bin = lookBinary("qodercli", "qoder")
 		args = []string{"-p", prompt}
 	default:
-		bin = lookBinary(engine)
-		args = []string{prompt}
+		return "", fmt.Errorf("unsupported agent engine %q", engine)
 	}
 	if bin == "" {
 		return "", fmt.Errorf("engine %q CLI binary not found in PATH", engine)

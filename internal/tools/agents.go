@@ -8,7 +8,7 @@ import (
 	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
-func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
+func buildAgentTools(cfg *core.RuntimeConfig, auth *core.AuthService, hub *agents.Hub) []ToolDef {
 	return []ToolDef{
 		{
 			Name:        "agent_list",
@@ -35,20 +35,27 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action":     map[string]any{"type": "string", "enum": []string{"list", "create", "register"}},
-					"path":       map[string]any{"type": "string"},
-					"name":       map[string]any{"type": "string"},
-					"parent_dir": map[string]any{"type": "string"},
-					"git_init":   map[string]any{"type": "boolean"},
+					"action":      map[string]any{"type": "string", "enum": []string{"list", "create", "register"}},
+					"path":        map[string]any{"type": "string"},
+					"name":        map[string]any{"type": "string"},
+					"parent_dir":  map[string]any{"type": "string"},
+					"git_init":    map[string]any{"type": "boolean"},
+					"control_pin": map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
 				action := strArg(args, "action")
 				if action == "" {
 					action = "list"
 				}
 				switch action {
 				case "create":
+					if !cfg.State().AllowWrites {
+						return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
+					}
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 					target := strArg(args, "path")
 					if target == "" && strArg(args, "name") != "" {
 						parent := strArg(args, "parent_dir")
@@ -73,6 +80,9 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 					hub.RegisterProject(resolved)
 					return core.JSONResult(map[string]any{"ok": true, "project": proj})
 				case "register":
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 					resolved, err := cfg.ResolveAllowedPath(strArg(args, "path"), true, "read")
 					if err != nil {
 						return core.ErrorResult(err)
@@ -102,9 +112,13 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 					"target_id":     map[string]any{"type": "string"},
 					"status":        map[string]any{"type": "string"},
 					"ttl_seconds":   map[string]any{"type": "integer", "minimum": 60, "maximum": 604800},
+					"control_pin":   map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
 				id := strArg(args, "agent_id")
 				if id == "" {
 					return core.ErrorResult(fmt.Errorf("agent_id is required"))
@@ -142,9 +156,13 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 					"new_session":  map[string]any{"type": "boolean"},
 					"interrupt":    map[string]any{"type": "boolean"},
 					"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 20},
+					"control_pin":  map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
+				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+					return core.ErrorResult(err)
+				}
 				cwdArg := strArg(args, "cwd")
 				var cwd string
 				if cwdArg != "" {
@@ -187,12 +205,18 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 					"message":       map[string]any{"type": "string"},
 					"output_cursor": map[string]any{"type": "integer", "minimum": 0},
 					"max_chars":     map[string]any{"type": "integer", "minimum": 200, "maximum": 32000},
+					"control_pin":   map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
 				action := strArg(args, "action")
 				if action == "" {
 					action = "get"
+				}
+				if action != "get" {
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 				}
 				res, err := hub.GetOrUpdateTask(
 					strArg(args, "task_id"),
@@ -224,14 +248,18 @@ func buildAgentTools(cfg *core.RuntimeConfig, hub *agents.Hub) []ToolDef {
 					"include_read": map[string]any{"type": "boolean"},
 					"mark_read":    map[string]any{"type": "boolean"},
 					"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+					"control_pin":  map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
 				action := strArg(args, "action")
 				if action == "" {
 					action = "inbox"
 				}
 				if action == "send" {
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 					msg := hub.NotifySend(strArg(args, "from_agent"), strArg(args, "to_agent"), strArg(args, "task_id"), strArg(args, "title"), strArg(args, "message"))
 					return core.JSONResult(map[string]any{"ok": true, "message": msg})
 				}

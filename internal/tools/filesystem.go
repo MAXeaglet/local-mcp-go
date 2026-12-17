@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -74,15 +75,63 @@ func isProtectedRootPath(st core.ConfigState, p string) bool {
 	if filepath.Dir(clean) == clean {
 		return true
 	}
-	if st.Cwd != "" && core.IsPathInside(clean, st.Cwd) {
+	cleanReal, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		cleanReal = clean
+	}
+	checkRoot := func(root string) bool {
+		if root == "" {
+			return false
+		}
+		if core.IsPathInside(clean, root) || core.IsPathInside(cleanReal, root) {
+			return true
+		}
+		if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+			if core.IsPathInside(clean, realRoot) || core.IsPathInside(cleanReal, realRoot) {
+				return true
+			}
+		}
+		return false
+	}
+	if checkRoot(st.Cwd) {
 		return true
 	}
 	for _, root := range st.AllowedRoots {
-		if core.IsPathInside(clean, root) {
+		if checkRoot(root) {
 			return true
 		}
 	}
 	return false
+}
+
+func validateTransferURL(rawURL string, selfPort int) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("unsupported URL scheme %q (only http/https allowed)", u.Scheme)
+	}
+	host := strings.ToLower(u.Hostname())
+	isLoopback := host == "localhost"
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		isLoopback = true
+	}
+	if isLoopback && selfPort > 0 {
+		portStr := u.Port()
+		if portStr == "" {
+			if scheme == "https" {
+				portStr = "443"
+			} else {
+				portStr = "80"
+			}
+		}
+		if portStr == strconv.Itoa(selfPort) {
+			return fmt.Errorf("cannot target LocalMCP's own server port (%d)", selfPort)
+		}
+	}
+	return nil
 }
 
 func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []ToolDef {
@@ -720,6 +769,10 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 		if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
 			return core.ErrorResult(err)
 		}
+	} else if action == "upload_url" {
+		if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+			return core.ErrorResult(err)
+		}
 	}
 	mustExist := action != "write_chunk" && action != "download_url"
 	mode := "write"
@@ -931,6 +984,9 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 		if u == "" {
 			return core.ErrorResult(fmt.Errorf("url is required"))
 		}
+		if err := validateTransferURL(u, cfg.State().Port); err != nil {
+			return core.ErrorResult(err)
+		}
 		timeout := time.Duration(intArg(args, "timeoutMs", 30000)) * time.Millisecond
 		client := &http.Client{Timeout: timeout}
 		resp, err := client.Get(u)
@@ -952,6 +1008,9 @@ func handleTransferFile(cfg *core.RuntimeConfig, auth *core.AuthService, args ma
 		u := strArg(args, "url")
 		if u == "" {
 			return core.ErrorResult(fmt.Errorf("url is required"))
+		}
+		if err := validateTransferURL(u, cfg.State().Port); err != nil {
+			return core.ErrorResult(err)
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {

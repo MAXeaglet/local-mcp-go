@@ -186,19 +186,24 @@ func (a *AuthService) IsTrustedDirectLoopback(r *http.Request) bool {
 }
 
 // ClientIP returns the caller's IP address for rate limiting.
+// Forwarded headers are only trusted when the direct TCP peer is loopback or private (local reverse proxy / tunnel).
 func (a *AuthService) ClientIP(r *http.Request) string {
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if idx := strings.IndexByte(xff, ','); idx > 0 {
-			return strings.TrimSpace(xff[:idx])
-		}
-		return xff
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	peerIP := net.ParseIP(strings.Trim(host, "[]"))
+	trustProxy := peerIP != nil && (peerIP.IsLoopback() || peerIP.IsPrivate() || peerIP.IsLinkLocalUnicast())
+	if trustProxy {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			return cf
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if idx := strings.IndexByte(xff, ','); idx > 0 {
+				return strings.TrimSpace(xff[:idx])
+			}
+			return xff
+		}
 	}
 	return host
 }
@@ -282,7 +287,7 @@ func (a *AuthService) ValidateSecretKeyString(raw string) bool {
 
 // VerifyControlPin verifies an optional control_pin for destructive operations under OAuth.
 func (a *AuthService) VerifyControlPin(authCtx AuthContext, pin string) error {
-	if authCtx.Kind == "secret-key" || authCtx.Kind == "local" || authCtx.Kind == "ui-cookie" {
+	if authCtx.Kind == "secret-key" || authCtx.Kind == "local" || authCtx.Kind == "ui-cookie" || authCtx.Kind == "stdio" {
 		return nil
 	}
 	s := a.config.State()
@@ -717,7 +722,7 @@ func (a *AuthService) HandleToken(w http.ResponseWriter, r *http.Request) {
 		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"}, CORSHeaders())
 		return
 	}
-	if entry.RedirectURI != "" && redirectURI != "" && entry.RedirectURI != redirectURI {
+	if entry.RedirectURI != "" && entry.RedirectURI != redirectURI {
 		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"}, CORSHeaders())
 		return
 	}

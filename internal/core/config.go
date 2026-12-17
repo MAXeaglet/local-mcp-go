@@ -24,7 +24,7 @@ import (
 const Version = "0.2.28-go"
 
 var (
-	privatePathSegmentRe = regexp.MustCompile(`^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs))$`)
+	privatePathSegmentRe = regexp.MustCompile(`(?i)^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs))$`)
 	stripEnvKeyRe        = regexp.MustCompile(`(?i)^(SECRET_KEY|LOCAL_CONTROL_PIN|MCP_GUIDE_FILE|DOTENV_CONFIG_PATH|ELECTRON_RUN_AS_NODE|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE)$`)
 	defaultModelEnvRe    = regexp.MustCompile(`^(?:(?:LOCALMCP_)?DEFAULT_AGENT_(?:MODELS|EFFORTS)|(?:LOCALMCP_)?[A-Z0-9_]+_DEFAULT_(?:MODEL|EFFORT))$`)
 )
@@ -140,7 +140,14 @@ type RuntimeConfig struct {
 
 // IsPrivateRuntimeSegment reports whether a single file or directory name is a private LocalMCP runtime path.
 func IsPrivateRuntimeSegment(name string) bool {
-	return privatePathSegmentRe.MatchString(name)
+	seg := name
+	if runtime.GOOS == "windows" {
+		if idx := strings.IndexByte(seg, ':'); idx >= 0 {
+			seg = seg[:idx]
+		}
+		seg = strings.TrimRight(seg, ". ")
+	}
+	return privatePathSegmentRe.MatchString(seg)
 }
 
 // TruncateUTF8Bytes truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
@@ -906,18 +913,73 @@ func IsPathInside(root, target string) bool {
 func (rc *RuntimeConfig) assertPublicPath(candidate string) error {
 	s := rc.State()
 	clean := filepath.Clean(candidate)
-	for _, part := range strings.Split(clean, string(filepath.Separator)) {
-		if privatePathSegmentRe.MatchString(part) {
+	vol := filepath.VolumeName(clean)
+	rest := strings.TrimPrefix(clean, vol)
+	for _, part := range strings.Split(rest, string(filepath.Separator)) {
+		if part == "" {
+			continue
+		}
+		if runtime.GOOS == "windows" && strings.ContainsRune(part, ':') {
+			return errors.New("private runtime path")
+		}
+		if IsPrivateRuntimeSegment(part) {
 			return errors.New("private runtime path")
 		}
 	}
-	if s.EnvFilePath != "" {
-		rel, err := filepath.Rel(filepath.Clean(s.EnvFilePath), clean)
-		if err == nil && rel == "." {
+	for _, priv := range []string{s.EnvFilePath, s.ArtifactDir, s.AuditDir} {
+		if priv == "" {
+			continue
+		}
+		privClean := filepath.Clean(priv)
+		if IsPathInside(privClean, clean) {
+			return errors.New("private runtime path")
+		}
+		if privReal, err := filepath.EvalSymlinks(privClean); err == nil && IsPathInside(privReal, clean) {
 			return errors.New("private runtime path")
 		}
 	}
 	return nil
+}
+
+// resolveNonExistentPath resolves symlinks (including dangling symlinks) for a target path that may not exist yet.
+func resolveNonExistentPath(candidate string) (string, error) {
+	cur := candidate
+	for depth := 0; depth < 40; depth++ {
+		probe := cur
+		for {
+			fi, err := os.Lstat(probe)
+			if err == nil {
+				if fi.Mode()&os.ModeSymlink != 0 {
+					if realBase, err := filepath.EvalSymlinks(probe); err == nil {
+						rel, _ := filepath.Rel(probe, cur)
+						return filepath.Join(realBase, rel), nil
+					}
+					linkTarget, rerr := os.Readlink(probe)
+					if rerr != nil {
+						return "", rerr
+					}
+					if !filepath.IsAbs(linkTarget) {
+						linkTarget = filepath.Join(filepath.Dir(probe), linkTarget)
+					}
+					rel, _ := filepath.Rel(probe, cur)
+					cur = filepath.Clean(filepath.Join(linkTarget, rel))
+					break
+				}
+				realBase, err := filepath.EvalSymlinks(probe)
+				if err != nil {
+					realBase = probe
+				}
+				rel, _ := filepath.Rel(probe, cur)
+				return filepath.Join(realBase, rel), nil
+			}
+			parent := filepath.Dir(probe)
+			if parent == probe {
+				return cur, nil
+			}
+			probe = parent
+		}
+	}
+	return "", errors.New("too many levels of symbolic links")
 }
 
 // ResolveAllowedPath validates and resolves a path against LOCAL_CONTROL_ROOTS (and skill/guide read roots).
@@ -953,23 +1015,11 @@ func (rc *RuntimeConfig) ResolveAllowedPath(inputPath string, mustExist bool, ac
 		}
 		finalPath = real
 	} else {
-		probe := candidate
-		for {
-			if _, err := os.Lstat(probe); err == nil {
-				break
-			}
-			parent := filepath.Dir(probe)
-			if parent == probe {
-				break
-			}
-			probe = parent
+		resolved, rerr := resolveNonExistentPath(candidate)
+		if rerr != nil {
+			return "", rerr
 		}
-		realBase, err := filepath.EvalSymlinks(probe)
-		if err != nil {
-			realBase = probe
-		}
-		rel, _ := filepath.Rel(probe, candidate)
-		finalPath = filepath.Join(realBase, rel)
+		finalPath = resolved
 	}
 
 	if err := rc.assertPublicPath(finalPath); err != nil {

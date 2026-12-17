@@ -102,7 +102,7 @@ func NewRegistry(
 	all = append(all, buildFilesystemTools(cfg, auth)...)
 	all = append(all, buildWindowsGuiTools(cfg, auth)...)
 	all = append(all, buildDesktopCuaTools(cfg, auth)...)
-	all = append(all, buildAgentTools(cfg, hub)...)
+	all = append(all, buildAgentTools(cfg, auth, hub)...)
 
 	byName := make(map[string]ToolDef, len(all))
 	for _, t := range all {
@@ -169,7 +169,7 @@ func isToolVisible(name, platform string, allowAgents bool) bool {
 // DescriptorsFor returns platform-pruned MCP tool schemas for the caller.
 func (r *Registry) DescriptorsFor(authCtx core.AuthContext) []map[string]any {
 	s := r.config.State()
-	showPin := authCtx.Kind != "secret-key" && authCtx.Kind != "local" && (r.config.HasConfiguredControlPin() || s.RequireOAuthApprovalPin)
+	showPin := authCtx.Kind != "secret-key" && authCtx.Kind != "local" && authCtx.Kind != "stdio" && (r.config.HasConfiguredControlPin() || s.RequireOAuthApprovalPin)
 	out := make([]map[string]any, 0, len(r.ordered))
 	for _, t := range r.ordered {
 		if !isToolVisible(t.Name, s.Platform, s.AllowAgents) {
@@ -252,6 +252,17 @@ func (r *Registry) CallTool(name string, args map[string]any, authCtx core.AuthC
 			Caller:     authCtx.CallerID,
 		})
 		return core.ErrorResult(fmt.Errorf("unknown tool: %s", name))
+	}
+	s := r.config.State()
+	if !isToolVisible(t.Name, s.Platform, s.AllowAgents) {
+		r.audit.Record(core.AuditEvent{
+			Tool:       name,
+			OK:         false,
+			AuthKind:   authCtx.Kind,
+			DurationMs: time.Since(started).Milliseconds(),
+			Caller:     authCtx.CallerID,
+		})
+		return core.ErrorResult(fmt.Errorf("tool %q is disabled or unavailable on this platform", name))
 	}
 	res := t.Handler(args, authCtx)
 	r.audit.Record(core.AuditEvent{

@@ -62,8 +62,16 @@ func (p *PortProxy) Open(mode string, port int, label string, ttlMinutes int) (*
 	if mode == "" {
 		mode = "local"
 	}
-	if mode == "local" && (port < 1 || port > 65535) {
-		return nil, fmt.Errorf("valid port (1-65535) is required for mode=local")
+	if mode != "local" && mode != "reverse" {
+		return nil, fmt.Errorf("unsupported expose_port mode %q (must be 'local' or 'reverse')", mode)
+	}
+	if mode == "local" {
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("valid port (1-65535) is required for mode=local")
+		}
+		if port == p.config.State().Port {
+			return nil, fmt.Errorf("cannot expose LocalMCP's own server port (%d)", port)
+		}
 	}
 	if ttlMinutes <= 0 {
 		ttlMinutes = 30
@@ -71,7 +79,7 @@ func (p *PortProxy) Open(mode string, port int, label string, ttlMinutes int) (*
 	if ttlMinutes > 120 {
 		ttlMinutes = 120
 	}
-	tok := randomHex(8)
+	tok := randomHex(16)
 	prefix := "/p/" + tok
 	if mode == "reverse" {
 		prefix = "/r/" + tok

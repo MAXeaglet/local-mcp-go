@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/ssesweb/local-mcp-go/internal/core"
 )
+
+func psBase64Literal(s string) string {
+	return "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString([]byte(s)) + "'))"
+}
 
 const maxCuaDelayMs = 5000
 
@@ -170,14 +175,19 @@ func buildDesktopCuaTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 					return core.ErrorResult(fmt.Errorf("GUI/CUA tools are disabled (ALLOW_GUI=0)"))
 				}
 				mode := normalizeInspectMode(strArg(args, "mode"))
+				switch mode {
+				case "windows", "tree", "find", "interactive":
+				default:
+					return core.ErrorResult(fmt.Errorf("unsupported desktop_inspect mode %q", mode))
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 
 				if runtime.GOOS == "windows" {
-					appFilter := strings.ReplaceAll(strArg(args, "app"), "'", "''")
-					titleFilter := strings.ReplaceAll(strArg(args, "title"), "'", "''")
-					queryFilter := strings.ReplaceAll(strArg(args, "query"), "'", "''")
-					ctrlFilter := strings.ReplaceAll(strArg(args, "controlType"), "'", "''")
+					appExpr := psBase64Literal(strArg(args, "app"))
+					titleExpr := psBase64Literal(strArg(args, "title"))
+					queryExpr := psBase64Literal(strArg(args, "query"))
+					ctrlExpr := psBase64Literal(strArg(args, "controlType"))
 					hwndArg := intArg(args, "hwnd", 0)
 					maxDepth := intArg(args, "maxDepth", 4)
 					maxNodes := intArg(args, "maxNodes", 150)
@@ -185,6 +195,8 @@ func buildDesktopCuaTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 					if mode == "windows" {
 						script := fmt.Sprintf(`
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$appFilter = %s
+$titleFilter = %s
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
 $list = @()
@@ -192,8 +204,8 @@ foreach ($w in $wins) {
   try {
     $c = $w.Current
     $proc = try { (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
-    if ('%s' -ne '' -and $proc -notlike '*%s*') { continue }
-    if ('%s' -ne '' -and $c.Name -notlike '*%s*') { continue }
+    if ($appFilter -ne '' -and $proc -notlike ('*' + $appFilter + '*')) { continue }
+    if ($titleFilter -ne '' -and $c.Name -notlike ('*' + $titleFilter + '*')) { continue }
     $r = $c.BoundingRectangle
     $list += [pscustomobject]@{
       hwnd = [int64]$c.NativeWindowHandle
@@ -208,7 +220,7 @@ foreach ($w in $wins) {
   } catch {}
 }
 @{ ok=$true; mode='windows'; count=$list.Count; windows=$list } | ConvertTo-Json -Depth 5 -Compress
-`, appFilter, appFilter, titleFilter, titleFilter)
+`, appExpr, titleExpr)
 						res, err := runWindowsPSJSON(ctx, script)
 						if err != nil {
 							return core.ErrorResult(err)
@@ -219,6 +231,8 @@ foreach ($w in $wins) {
 					// tree or find mode using UIAutomationClient
 					script := fmt.Sprintf(`
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$appFilter = %s
+$titleFilter = %s
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $target = $null
 if (%d -gt 0) {
@@ -230,7 +244,7 @@ if ($null -eq $target) {
     try {
       $c = $w.Current
       $proc = try { (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
-      if (('%s' -ne '' -and $proc -like '*%s*') -or ('%s' -ne '' -and $c.Name -like '*%s*')) { $target = $w; break }
+      if (($appFilter -ne '' -and $proc -like ('*' + $appFilter + '*')) -or ($titleFilter -ne '' -and $c.Name -like ('*' + $titleFilter + '*'))) { $target = $w; break }
     } catch {}
   }
 }
@@ -239,8 +253,8 @@ $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $nodes = New-Object System.Collections.ArrayList
 $maxNodes = %d
 $maxDepth = %d
-$q = '%s'.ToLower()
-$ctFilter = '%s'.ToLower()
+$q = (%s).ToLower()
+$ctFilter = (%s).ToLower()
 $isFind = ('%s' -eq 'find')
 function Walk($el, $depth) {
   if ($nodes.Count -ge $maxNodes -or $depth -gt $maxDepth) { return }
@@ -279,7 +293,7 @@ function Walk($el, $depth) {
 Walk $target 0
 $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
 @{ ok=$true; mode='%s'; window=$target.Current.Name; process=$procName; className=$target.Current.ClassName; hwnd=[int64]$target.Current.NativeWindowHandle; count=$nodes.Count; nodes=$nodes } | ConvertTo-Json -Depth 5 -Compress
-`, hwndArg, hwndArg, appFilter, appFilter, titleFilter, titleFilter, maxNodes, maxDepth, queryFilter, ctrlFilter, mode, mode)
+`, appExpr, titleExpr, hwndArg, hwndArg, maxNodes, maxDepth, queryExpr, ctrlExpr, mode, mode)
 					res, err := runWindowsPSJSON(ctx, script)
 					if err != nil {
 						return core.ErrorResult(err)
@@ -614,17 +628,27 @@ Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class Lmc
 		return core.JSONResult(res)
 	}
 
+	switch action {
+	case "click", "invoke", "set_value", "toggle", "select", "focus", "close", "minimize", "maximize", "restore":
+	default:
+		return core.ErrorResult(fmt.Errorf("unsupported desktop_act action %q", action))
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	hwndArg := intArg(args, "hwnd", 0)
-	appFilter := strings.ReplaceAll(strArg(args, "app"), "'", "''")
-	titleFilter := strings.ReplaceAll(strArg(args, "title"), "'", "''")
-	elName := strings.ReplaceAll(strArg(args, "name"), "'", "''")
-	autoID := strings.ReplaceAll(strArg(args, "automationId"), "'", "''")
-	valStr := strings.ReplaceAll(strArg(args, "value"), "'", "''")
+	appExpr := psBase64Literal(strArg(args, "app"))
+	titleExpr := psBase64Literal(strArg(args, "title"))
+	elNameExpr := psBase64Literal(strArg(args, "name"))
+	autoIDExpr := psBase64Literal(strArg(args, "automationId"))
+	valExpr := psBase64Literal(strArg(args, "value"))
 
 	script := fmt.Sprintf(`
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$appFilter = %s
+$titleFilter = %s
+$autoID = %s
+$elName = %s
+$valStr = %s
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $win = $null
 if (%d -gt 0) { try { $win = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d) } catch {} }
@@ -634,7 +658,7 @@ if ($null -eq $win) {
     try {
       $c = $w.Current
       $proc = try { (Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue).ProcessName } catch { '' }
-      if (('%s' -ne '' -and $proc -like '*%s*') -or ('%s' -ne '' -and $c.Name -like '*%s*')) { $win = $w; break }
+      if (($appFilter -ne '' -and $proc -like ('*' + $appFilter + '*')) -or ($titleFilter -ne '' -and $c.Name -like ('*' + $titleFilter + '*'))) { $win = $w; break }
     } catch {}
   }
 }
@@ -658,10 +682,10 @@ if ($act -in @('close','minimize','maximize','restore')) {
 }
 
 $el = $win
-if ('%s' -ne '' -or '%s' -ne '') {
+if ($autoID -ne '' -or $elName -ne '') {
   $conds = @()
-  if ('%s' -ne '') { $conds += New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '%s') }
-  if ('%s' -ne '') { $conds += New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '%s') }
+  if ($autoID -ne '') { $conds += New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $autoID) }
+  if ($elName -ne '') { $conds += New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $elName) }
   $cond = if ($conds.Count -gt 1) { New-Object System.Windows.Automation.AndCondition($conds) } else { $conds[0] }
   $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
   if ($null -eq $el) { @{ ok=$false; error='Target UI element not found' } | ConvertTo-Json -Compress; exit 0 }
@@ -674,7 +698,7 @@ if ($act -eq 'invoke' -or $act -eq 'click') {
   if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); @{ ok=$true; action=$act; pattern='TogglePattern'; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
   @{ ok=$false; error='Element does not support background Invoke/Select/Toggle pattern' } | ConvertTo-Json -Compress; exit 0
 } elseif ($act -eq 'set_value') {
-  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $p.SetValue('%s'); @{ ok=$true; action=$act; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $p.SetValue($valStr); @{ ok=$true; action=$act; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
   @{ ok=$false; error='ValuePattern not supported on element' } | ConvertTo-Json -Compress; exit 0
 } elseif ($act -eq 'toggle') {
   if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); @{ ok=$true; action=$act; state=$p.Current.ToggleState.ToString() } | ConvertTo-Json -Compress; exit 0 }
@@ -687,9 +711,8 @@ if ($act -eq 'invoke' -or $act -eq 'click') {
   @{ ok=$true; action='focus'; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0
 }
 @{ ok=$false; error='Unsupported action' } | ConvertTo-Json -Compress
-`, hwndArg, hwndArg, appFilter, appFilter, titleFilter, titleFilter, action,
-		map[bool]string{true: "$true", false: "$false"}[focusFirst],
-		autoID, elName, autoID, autoID, elName, elName, valStr)
+`, appExpr, titleExpr, autoIDExpr, elNameExpr, valExpr, hwndArg, hwndArg, action,
+		map[bool]string{true: "$true", false: "$false"}[focusFirst])
 
 	res, err := runWindowsPSJSON(ctx, script)
 	if err != nil {

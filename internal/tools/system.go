@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,11 +135,12 @@ func buildSystemTools(
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action": map[string]any{"type": "string", "enum": []string{"info", "status", "stats", "report_issue", "check", "apply", "reload", "configure"}},
-					"force":  map[string]any{"type": "boolean"},
+					"action":      map[string]any{"type": "string", "enum": []string{"info", "status", "stats", "report_issue", "check", "apply", "reload", "configure"}},
+					"force":       map[string]any{"type": "boolean"},
+					"control_pin": map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
 				action := strArg(args, "action")
 				if action == "" {
 					action = "info"
@@ -150,6 +152,12 @@ func buildSystemTools(
 				case "check":
 					return core.JSONResult(core.CheckSelfUpdate(context.Background()))
 				case "apply":
+					if !s.AllowWrites {
+						return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
+					}
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 					if s.Platform == "android" || androidBridgeURL() != "" {
 						check := core.CheckSelfUpdate(context.Background())
 						return core.JSONResult(map[string]any{
@@ -166,6 +174,9 @@ func buildSystemTools(
 					}
 					return core.JSONResult(map[string]any{"ok": true, "message": "Self-update started; server will swap binary and restart automatically.", "status": st})
 				case "reload":
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 					reloaded := cfg.Reload(true)
 					if onToolsChanged != nil {
 						onToolsChanged()
@@ -208,6 +219,9 @@ func buildSystemTools(
 				},
 			},
 			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+				if !cfg.State().AllowShell {
+					return core.ErrorResult(fmt.Errorf("shell execution is disabled (ALLOW_SHELL=0)"))
+				}
 				cwd, err := cfg.ResolveAllowedPath(strArg(args, "path"), true, "read")
 				if err != nil {
 					return core.ErrorResult(err)
@@ -256,6 +270,9 @@ func buildSystemTools(
 				s := cfg.State()
 				if !s.AllowShell {
 					return core.ErrorResult(fmt.Errorf("shell execution is disabled (ALLOW_SHELL=0)"))
+				}
+				if !s.AllowUnsafeShell {
+					return core.ErrorResult(fmt.Errorf("arbitrary shell execution requires ALLOW_UNSAFE_SHELL=1 (use run_command with SAFE_EXECUTABLES or enable ALLOW_UNSAFE_SHELL=1)"))
 				}
 				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
 					return core.ErrorResult(err)
@@ -409,6 +426,9 @@ func buildSystemTools(
 				if !s.AllowShell {
 					return core.ErrorResult(fmt.Errorf("shell execution is disabled (ALLOW_SHELL=0)"))
 				}
+				if !s.AllowUnsafeShell {
+					return core.ErrorResult(fmt.Errorf("PowerShell execution requires ALLOW_UNSAFE_SHELL=1 (use run_command with SAFE_EXECUTABLES or enable ALLOW_UNSAFE_SHELL=1)"))
+				}
 				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
 					return core.ErrorResult(err)
 				}
@@ -479,9 +499,10 @@ func buildSystemTools(
 					"includeBase64": map[string]any{"type": "boolean", "description": "Also include raw PNG dataBase64 in the JSON text payload for text-only MCP channels (default false)."},
 					"maxWidth":      map[string]any{"type": "integer", "minimum": 320, "maximum": 4096, "description": "Optional max width in pixels to downscale the returned PNG image."},
 					"savePath":      map[string]any{"type": "string", "description": "Optional path inside allowed roots to save the captured PNG file."},
+					"control_pin":   map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
 				if !cfg.State().AllowScreenshot {
 					return core.ErrorResult(fmt.Errorf("screenshot is disabled (ALLOW_SCREENSHOT=0)"))
 				}
@@ -527,7 +548,10 @@ func buildSystemTools(
 						if !cfg.State().AllowWrites {
 							return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
 						}
-						target, perr := cfg.ResolveAllowedPath(rawSave, false, "")
+						if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+							return core.ErrorResult(err)
+						}
+						target, perr := cfg.ResolveAllowedPath(rawSave, false, "write")
 						if perr != nil {
 							return core.ErrorResult(perr)
 						}
@@ -619,7 +643,10 @@ func buildSystemTools(
 					if !cfg.State().AllowWrites {
 						return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
 					}
-					target, perr := cfg.ResolveAllowedPath(rawSave, false, "")
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
+					target, perr := cfg.ResolveAllowedPath(rawSave, false, "write")
 					if perr != nil {
 						return core.ErrorResult(perr)
 					}
@@ -663,9 +690,10 @@ func buildSystemTools(
 					"sampleRate":      map[string]any{"type": "integer", "minimum": 8000, "maximum": 48000, "description": "Sample rate in Hz (default 16000)"},
 					"includeBase64":   map[string]any{"type": "boolean", "description": "Also include raw WAV dataBase64 in the JSON text payload for text-only MCP channels (default false)."},
 					"savePath":        map[string]any{"type": "string", "description": "Optional path inside allowed roots to also save the captured WAV file"},
+					"control_pin":     map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
 				if androidBridgeURL() == "" {
 					return core.ErrorResult(fmt.Errorf("capture_audio requires the LocalMCP Android app bridge"))
 				}
@@ -698,7 +726,10 @@ func buildSystemTools(
 					if !cfg.State().AllowWrites {
 						return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
 					}
-					target, err := cfg.ResolveAllowedPath(rawSave, false, "")
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
+					target, err := cfg.ResolveAllowedPath(rawSave, false, "write")
 					if err != nil {
 						return core.ErrorResult(err)
 					}
@@ -751,7 +782,38 @@ func buildSystemTools(
 				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
 					return core.ErrorResult(err)
 				}
-				target := strArg(args, "target")
+				target := strings.TrimSpace(strArg(args, "target"))
+				if target == "" {
+					return core.ErrorResult(fmt.Errorf("target is required"))
+				}
+				if strings.Contains(target, "://") {
+					u, uerr := url.Parse(target)
+					if uerr != nil || u.Scheme == "" {
+						return core.ErrorResult(fmt.Errorf("invalid target URL"))
+					}
+					switch strings.ToLower(u.Scheme) {
+					case "http", "https", "mailto":
+						// Safe URL schemes
+					case "file":
+						localPath := u.Path
+						if runtime.GOOS == "windows" && len(localPath) >= 3 && localPath[0] == '/' && localPath[2] == ':' {
+							localPath = localPath[1:]
+						}
+						resolved, perr := cfg.ResolveAllowedPath(filepath.FromSlash(localPath), true, "read")
+						if perr != nil {
+							return core.ErrorResult(perr)
+						}
+						target = resolved
+					default:
+						return core.ErrorResult(fmt.Errorf("unsupported URI scheme %q in open_target", u.Scheme))
+					}
+				} else if !strings.HasPrefix(strings.ToLower(target), "mailto:") {
+					resolved, perr := cfg.ResolveAllowedPath(target, true, "read")
+					if perr != nil {
+						return core.ErrorResult(perr)
+					}
+					target = resolved
+				}
 				if err := OpenInOS(target); err != nil {
 					return core.ErrorResult(err)
 				}
@@ -769,23 +831,30 @@ func buildSystemTools(
 					"mode":       map[string]any{"type": "string", "enum": []string{"local", "reverse"}},
 					"port":       map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
 					"label":      map[string]any{"type": "string", "maxLength": 60},
-					"token":      map[string]any{"type": "string", "maxLength": 64},
-					"ttlMinutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
+					"token":       map[string]any{"type": "string", "maxLength": 64},
+					"ttlMinutes":  map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
+					"control_pin": map[string]any{"type": "string"},
 				},
 			},
-			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
+			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
 				action := strArg(args, "action")
 				if action == "" {
 					action = "list"
 				}
 				switch action {
 				case "open":
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 					exp, err := proxy.Open(strArg(args, "mode"), intArg(args, "port", 0), strArg(args, "label"), intArg(args, "ttlMinutes", 30))
 					if err != nil {
 						return core.ErrorResult(err)
 					}
 					return core.JSONResult(map[string]any{"ok": true, "exposure": exp})
 				case "close":
+					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+						return core.ErrorResult(err)
+					}
 					closed := proxy.Close(strArg(args, "token"))
 					return core.JSONResult(map[string]any{"ok": closed, "token": strArg(args, "token")})
 				default:

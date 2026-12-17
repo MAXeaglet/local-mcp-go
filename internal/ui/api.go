@@ -226,9 +226,6 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	if r.Method == http.MethodOptions {
-		for k, v := range core.CORSHeaders() {
-			w.Header().Set(k, v)
-		}
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -278,6 +275,10 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 	// All remaining /api/ui/* endpoints require UI auth
 	if !u.isUIAuthenticated(w, r) {
 		core.SendJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"}, nil)
+		return true
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !u.auth.HasValidSecretKey(r) && u.auth.HasCrossSiteWebOrigin(r) {
+		core.SendJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Cross-site request blocked"}, nil)
 		return true
 	}
 
@@ -807,6 +808,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			var mt string
 			if err == nil {
 				if info.Mode()&os.ModeSymlink != 0 {
+					if _, allowErr := u.config.ResolveAllowedPath(full, true, "read"); allowErr != nil {
+						continue
+					}
 					if st, stErr := os.Stat(full); stErr == nil {
 						info = st
 						isDir = st.IsDir()

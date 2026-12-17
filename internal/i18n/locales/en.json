@@ -4,6 +4,7 @@
   "tray.copy_mcp_url": "Copy MCP Endpoint URL",
   "tray.hide_window": "Hide Console Window",
   "tray.show_window": "Show Console Window",
+  "tray.hide_task_windows": "Hide Task Windows",
   "tray.quit": "Quit LocalMCP",
 
   "page.login.title": "Sign In · %s",

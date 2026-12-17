@@ -4,6 +4,7 @@
   "tray.copy_mcp_url": "复制 MCP 连接地址",
   "tray.hide_window": "隐藏运行窗口",
   "tray.show_window": "显示运行窗口",
+  "tray.hide_task_windows": "隐藏任务过程中的窗口",
   "tray.quit": "退出 LocalMCP",
 
   "page.login.title": "验证身份 · %s",

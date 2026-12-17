@@ -358,11 +358,15 @@ func (h *Hub) Dispatch(opts DispatchOptions) (*DispatchedTask, error) {
 	h.mu.Unlock()
 
 	const maxTaskOutputBytes = 256 * 1024
+	hideTaskWindows := true
+	if h.config != nil {
+		hideTaskWindows = h.config.State().HideTaskWindows
+	}
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
 		defer cancel()
-		out, err := runEngineCommand(ctx, engine, cwd, opts.Prompt, sessionID, opts.Model, opts.NewSession, func(chunk string) {
+		out, err := runEngineCommand(ctx, engine, cwd, opts.Prompt, sessionID, opts.Model, opts.NewSession, hideTaskWindows, func(chunk string) {
 			if chunk == "" {
 				return
 			}
@@ -447,7 +451,7 @@ func extractStreamText(line string) string {
 	return ""
 }
 
-func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model string, newSession bool, onChunk func(string)) (string, error) {
+func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model string, newSession, hideTaskWindows bool, onChunk func(string)) (string, error) {
 	var bin string
 	var args []string
 	jsonStream := false
@@ -520,15 +524,21 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 		stderr io.ReadCloser
 		err    error
 	)
-	if hp, used, herr := core.StartHiddenProcess(bin, args, cwd, core.BuildSilentCLIEnv(nil), false); used {
-		if herr != nil {
-			return "", herr
+	if hideTaskWindows {
+		if hp, used, herr := core.StartHiddenProcess(bin, args, cwd, core.BuildSilentCLIEnv(nil), false); used {
+			if herr != nil {
+				return "", herr
+			}
+			hidden = hp
+			stdout = hp.Stdout
+			stderr = hp.Stderr
 		}
-		hidden = hp
-		stdout = hp.Stdout
-		stderr = hp.Stderr
-	} else {
-		cmd = core.HideWindow(exec.CommandContext(ctx, bin, args...))
+	}
+	if hidden == nil {
+		cmd = exec.CommandContext(ctx, bin, args...)
+		if hideTaskWindows {
+			core.HideWindow(cmd)
+		}
 		cmd.Dir = cwd
 		cmd.Env = core.BuildSilentCLIEnv(nil)
 		stdout, _ = cmd.StdoutPipe()

@@ -9,9 +9,11 @@ type Config struct {
 	Tooltip         string
 	AdminURL        func() string
 	ConnectorMcpURL func() string
-	IsWindowVisible func() bool
-	OnToggleWindow  func()
-	OnQuit          func()
+	IsWindowVisible     func() bool
+	OnToggleWindow      func()
+	IsHideTaskWindows   func() bool
+	OnToggleTaskWindows func()
+	OnQuit              func()
 }
 
 // Run blocks until ctx is canceled on non-Windows platforms.

@@ -59,15 +59,17 @@ const (
 	nifIcon       = 0x00000002
 	nifTip        = 0x00000004
 	mfString      = 0x00000000
+	mfChecked     = 0x00000008
 	mfSeparator   = 0x00000800
 	tpmBottomAlign = 0x0020
 	tpmRightButton = 0x0002
 	idiApplication = 32512
 
-	cmdOpenAdmin    = 1001
-	cmdCopyMcpURL   = 1002
-	cmdQuit         = 1003
-	cmdToggleWindow = 1004
+	cmdOpenAdmin         = 1001
+	cmdCopyMcpURL        = 1002
+	cmdQuit              = 1003
+	cmdToggleWindow      = 1004
+	cmdToggleTaskWindows = 1005
 )
 
 type wndClassExW struct {
@@ -116,9 +118,11 @@ type Config struct {
 	Tooltip         string
 	AdminURL        func() string
 	ConnectorMcpURL func() string
-	IsWindowVisible func() bool
-	OnToggleWindow  func()
-	OnQuit          func()
+	IsWindowVisible     func() bool
+	OnToggleWindow      func()
+	IsHideTaskWindows   func() bool
+	OnToggleTaskWindows func()
+	OnQuit              func()
 }
 
 // Run starts a lightweight Win32 system tray icon (zero CGo) and blocks until quit or ctx cancel.
@@ -155,6 +159,10 @@ func Run(ctx context.Context, cfg Config) {
 			case cmdToggleWindow:
 				if cfg.OnToggleWindow != nil {
 					cfg.OnToggleWindow()
+				}
+			case cmdToggleTaskWindows:
+				if cfg.OnToggleTaskWindows != nil {
+					cfg.OnToggleTaskWindows()
 				}
 			case cmdQuit:
 				if cfg.OnQuit != nil {
@@ -240,6 +248,14 @@ func showMenu(hwnd uintptr, cfg Config) {
 			label = i18n.T("tray.show_window")
 		}
 		addItem(cmdToggleWindow, label)
+	}
+	if cfg.OnToggleTaskWindows != nil {
+		flags := uintptr(mfString)
+		if cfg.IsHideTaskWindows != nil && cfg.IsHideTaskWindows() {
+			flags |= mfChecked
+		}
+		u16, _ := syscall.UTF16PtrFromString(i18n.T("tray.hide_task_windows"))
+		procAppendMenuW.Call(menu, flags, cmdToggleTaskWindows, uintptr(unsafe.Pointer(u16)))
 	}
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	addItem(cmdQuit, i18n.T("tray.quit"))

@@ -83,6 +83,7 @@ type ConfigState struct {
 	QuickTunnel             bool
 	AutoOpenBrowser         bool
 	HideWindow              bool
+	HideTaskWindows         bool
 	CFTunnelToken           string
 	CFTunnelHostname        string
 	FRPServerAddr           string
@@ -634,6 +635,10 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 	if v, ok := merged["HIDE_WINDOW"]; ok && strings.TrimSpace(v) != "" {
 		hideWindow = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
 	}
+	hideTaskWindows := true
+	if v, ok := merged["HIDE_TASK_WINDOWS"]; ok && strings.TrimSpace(v) != "" {
+		hideTaskWindows = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
+	}
 
 	rc := &RuntimeConfig{
 		baseEnv:   baseEnv,
@@ -667,6 +672,7 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 			QuickTunnel:             connMode != "local" && IsQuickTunnelMode(tunnelMode),
 			AutoOpenBrowser:         autoOpenBrowser,
 			HideWindow:              hideWindow,
+			HideTaskWindows:         hideTaskWindows,
 			CFTunnelToken:           strings.TrimSpace(merged["CF_TUNNEL_TOKEN"]),
 			CFTunnelHostname:        strings.TrimSpace(merged["CF_TUNNEL_HOSTNAME"]),
 			FRPServerAddr:           strings.TrimSpace(merged["FRP_SERVER_ADDR"]),
@@ -858,6 +864,9 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	}
 	if v, ok := pick("HIDE_WINDOW"); ok && strings.TrimSpace(v) != "" {
 		rc.state.HideWindow = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	if v, ok := pick("HIDE_TASK_WINDOWS"); ok && strings.TrimSpace(v) != "" {
+		rc.state.HideTaskWindows = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
 	}
 	if v, ok := pick("CF_TUNNEL_TOKEN"); ok {
 		rc.state.CFTunnelToken = strings.TrimSpace(v)
@@ -1155,6 +1164,7 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	existing["PORT"] = strconv.Itoa(s.Port)
 	existing["AUTO_OPEN_BROWSER"] = boolEnvStr(s.AutoOpenBrowser)
 	existing["HIDE_WINDOW"] = boolEnvStr(s.HideWindow)
+	existing["HIDE_TASK_WINDOWS"] = boolEnvStr(s.HideTaskWindows)
 	existing["MCP_SERVER_NAME"] = s.ServerName
 	if s.UILanguage != "" {
 		existing["UI_LANGUAGE"] = s.UILanguage

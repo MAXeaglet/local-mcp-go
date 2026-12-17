@@ -1151,6 +1151,13 @@ tr:hover td{background:var(--surface-2)}
               </div>
               <button type="button" class="switch" id="hideWindowSwitch" role="switch" aria-checked="false" onclick="toggleHideWindow()"></button>
             </div>
+            <div class="row" id="hideTaskWindowsRow" style="display:none">
+              <div>
+                <div class="row-title">隐藏任务过程中的窗口</div>
+                <div class="row-desc">在独立隐藏桌面中静默执行命令与 Agent 任务（关闭后任务窗口将在当前桌面正常显示，立即生效）</div>
+              </div>
+              <button type="button" class="switch" id="hideTaskWindowsSwitch" role="switch" aria-checked="true" onclick="toggleHideTaskWindows()"></button>
+            </div>
             <div class="row">
               <div style="min-width:0">
                 <div class="row-title">开机自动启动</div>
@@ -2233,6 +2240,10 @@ function renderSettings() {
   if (hwRow) hwRow.style.display = d.platform === 'win32' ? '' : 'none';
   const hwSw = document.getElementById('hideWindowSwitch');
   if (hwSw) hwSw.setAttribute('aria-checked', d.hideWindow ? 'true' : 'false');
+  const htwRow = document.getElementById('hideTaskWindowsRow');
+  if (htwRow) htwRow.style.display = d.platform === 'win32' ? '' : 'none';
+  const htwSw = document.getElementById('hideTaskWindowsSwitch');
+  if (htwSw) htwSw.setAttribute('aria-checked', d.hideTaskWindows !== false ? 'true' : 'false');
   const topWinBtn = document.getElementById('topToggleWindowBtn');
   if (topWinBtn) topWinBtn.style.display = d.platform === 'win32' ? '' : 'none';
   const topWinTxt = document.getElementById('topToggleWindowText');
@@ -3266,6 +3277,22 @@ async function toggleHideWindow() {
     });
     await loadAll(false);
     toast(next ? '已隐藏运行窗口并保存设置' : '已显示运行窗口并保存设置');
+  } catch (err) {
+    toast(err.message || '保存失败', true);
+  }
+}
+
+async function toggleHideTaskWindows() {
+  if (!state.data) return;
+  const next = state.data.hideTaskWindows === false;
+  try {
+    await api('/api/ui/admin/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hideTaskWindows: next })
+    });
+    await loadAll(false);
+    toast(next ? '已开启隐藏任务过程中的窗口' : '已关闭隐藏任务过程中的窗口');
   } catch (err) {
     toast(err.message || '保存失败', true);
   }

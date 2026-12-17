@@ -362,6 +362,7 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 		"port":            3901,
 		"autoOpenBrowser": false,
 		"hideWindow":      true,
+		"hideTaskWindows": false,
 	})
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"savedAt"`) {
 		t.Fatalf("expected 200 with savedAt on port/autoOpenBrowser/hideWindow update, got %d: %s", w.Code, w.Body.String())
@@ -391,6 +392,7 @@ func TestCustomSecretKeyAndRootManagement(t *testing.T) {
 		"PORT=3901",
 		"AUTO_OPEN_BROWSER=0",
 		"HIDE_WINDOW=1",
+		"HIDE_TASK_WINDOWS=0",
 		"CF_TUNNEL_HOSTNAME=mcp.example.com",
 		"FRP_SERVER_ADDR=1.2.3.4",
 		"FRP_SERVER_PORT=7000",

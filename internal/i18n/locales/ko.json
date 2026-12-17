@@ -4,6 +4,7 @@
   "tray.copy_mcp_url": "MCP 연결 주소 복사",
   "tray.hide_window": "콘솔 창 숨기기",
   "tray.show_window": "콘솔 창 표시",
+  "tray.hide_task_windows": "작업 중 창 숨기기",
   "tray.quit": "LocalMCP 종료",
 
   "page.login.title": "인증 · %s",

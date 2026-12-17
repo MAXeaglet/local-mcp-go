@@ -4,6 +4,7 @@
   "tray.copy_mcp_url": "MCP 接続 URL をコピー",
   "tray.hide_window": "コンソールウィンドウを隠す",
   "tray.show_window": "コンソールウィンドウを表示",
+  "tray.hide_task_windows": "タスク実行中のウィンドウを隠す",
   "tray.quit": "LocalMCP を終了",
 
   "page.login.title": "認証 · %s",

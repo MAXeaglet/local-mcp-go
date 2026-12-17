@@ -31,15 +31,20 @@ func truncateOutput(s string, maxChars int) map[string]any {
 	}
 }
 
-func runExec(ctx context.Context, exe string, argv []string, cwd string) (stdout, stderr string, exitCode int, timedOut bool) {
-	if out, errOut, code, to, used := core.RunHiddenCommand(ctx, exe, argv, cwd, core.ChildEnvironment()); used {
-		return out, errOut, code, to
+func runExec(ctx context.Context, exe string, argv []string, cwd string, hideWindows bool) (stdout, stderr string, exitCode int, timedOut bool) {
+	if hideWindows {
+		if out, errOut, code, to, used := core.RunHiddenCommand(ctx, exe, argv, cwd, core.ChildEnvironment()); used {
+			return out, errOut, code, to
+		}
 	}
-	return runExecOnCurrentDesktop(ctx, exe, argv, cwd)
+	return runExecOnCurrentDesktop(ctx, exe, argv, cwd, hideWindows)
 }
 
-func runExecOnCurrentDesktop(ctx context.Context, exe string, argv []string, cwd string) (stdout, stderr string, exitCode int, timedOut bool) {
-	cmd := core.HideWindow(exec.CommandContext(ctx, exe, argv...))
+func runExecOnCurrentDesktop(ctx context.Context, exe string, argv []string, cwd string, hideWindow bool) (stdout, stderr string, exitCode int, timedOut bool) {
+	cmd := exec.CommandContext(ctx, exe, argv...)
+	if hideWindow {
+		core.HideWindow(cmd)
+	}
 	cmd.Dir = cwd
 	cmd.Env = core.ChildEnvironment()
 	var outBuf, errBuf bytes.Buffer
@@ -230,21 +235,22 @@ func buildSystemTools(
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
 
+				hideTaskWindows := cfg.State().HideTaskWindows
 				results := map[string]any{}
 				if _, err := os.Stat(filepath.Join(cwd, "go.mod")); err == nil {
 					if bin, err := exec.LookPath("go"); err == nil {
-						out, errOut, code, _ := runExec(ctx, bin, []string{"vet", "./..."}, cwd)
+						out, errOut, code, _ := runExec(ctx, bin, []string{"vet", "./..."}, cwd, hideTaskWindows)
 						results["go_vet"] = map[string]any{"exitCode": code, "output": strings.TrimSpace(out + "\n" + errOut)}
 					}
 				}
 				if _, err := os.Stat(filepath.Join(cwd, "tsconfig.json")); err == nil {
 					if bin, err := exec.LookPath("npx"); err == nil {
-						out, errOut, code, _ := runExec(ctx, bin, []string{"--no-install", "tsc", "--noEmit"}, cwd)
+						out, errOut, code, _ := runExec(ctx, bin, []string{"--no-install", "tsc", "--noEmit"}, cwd, hideTaskWindows)
 						results["tsc"] = map[string]any{"exitCode": code, "output": strings.TrimSpace(out + "\n" + errOut)}
 					}
 				}
 				if bin, err := exec.LookPath("ruff"); err == nil {
-					out, errOut, code, _ := runExec(ctx, bin, []string{"check", "."}, cwd)
+					out, errOut, code, _ := runExec(ctx, bin, []string{"check", "."}, cwd, hideTaskWindows)
 					results["ruff"] = map[string]any{"exitCode": code, "output": strings.TrimSpace(out + "\n" + errOut)}
 				}
 				return core.JSONResult(map[string]any{"ok": true, "cwd": cwd, "diagnostics": results})
@@ -323,7 +329,7 @@ func buildSystemTools(
 
 				choice := core.ResolveShell(shellArg, s.DefaultShell)
 				exe, argv := core.BuildShellCommand(choice, strArg(args, "command"))
-				stdout, stderr, code, timedOut := runExec(ctx, exe, argv, cwd)
+				stdout, stderr, code, timedOut := runExec(ctx, exe, argv, cwd, s.HideTaskWindows)
 				return core.JSONResult(map[string]any{
 					"shell":    choice.Name,
 					"cwd":      cwd,
@@ -397,7 +403,7 @@ func buildSystemTools(
 						})
 					}
 				}
-				stdout, stderr, code, timedOut := runExec(ctx, cmdSlice[0], cmdSlice[1:], cwd)
+				stdout, stderr, code, timedOut := runExec(ctx, cmdSlice[0], cmdSlice[1:], cwd, s.HideTaskWindows)
 				return core.JSONResult(map[string]any{
 					"cwd":      cwd,
 					"exitCode": code,
@@ -441,7 +447,7 @@ func buildSystemTools(
 				timeout := time.Duration(intArg(args, "timeoutMs", s.CommandTimeoutMs)) * time.Millisecond
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
-				stdout, stderr, code, timedOut := runExec(ctx, exe, argv, cwd)
+				stdout, stderr, code, timedOut := runExec(ctx, exe, argv, cwd, s.HideTaskWindows)
 				return core.JSONResult(map[string]any{
 					"shell":    choice.Name,
 					"cwd":      cwd,
@@ -478,7 +484,7 @@ func buildSystemTools(
 				timeout := time.Duration(intArg(args, "timeoutMs", 15000)) * time.Millisecond
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
-				stdout, stderr, code, timedOut := runExec(ctx, "osascript", []string{"-e", strArg(args, "script")}, cfg.State().Cwd)
+				stdout, stderr, code, timedOut := runExec(ctx, "osascript", []string{"-e", strArg(args, "script")}, cfg.State().Cwd, cfg.State().HideTaskWindows)
 				return core.JSONResult(map[string]any{
 					"exitCode": code,
 					"timedOut": timedOut,
@@ -611,7 +617,7 @@ func buildSystemTools(
 				var err error
 				switch runtime.GOOS {
 				case "android":
-					_, stderr, code, _ := runExec(ctx, "screencap", []string{"-p", tmp}, cfg.State().Cwd)
+					_, stderr, code, _ := runExec(ctx, "screencap", []string{"-p", tmp}, cfg.State().Cwd, true)
 					if code != 0 {
 						err = fmt.Errorf("screencap failed (enable Android Accessibility bridge or ADB/root): %s", stderr)
 					}
@@ -619,12 +625,12 @@ func buildSystemTools(
 					ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`, strings.ReplaceAll(tmp, "'", "''"))
 					choice := core.ResolveShell("powershell", "powershell")
 					exe, argv := core.BuildShellCommand(choice, ps)
-					_, stderr, code, _ := runExecOnCurrentDesktop(ctx, exe, argv, cfg.State().Cwd)
+					_, stderr, code, _ := runExecOnCurrentDesktop(ctx, exe, argv, cfg.State().Cwd, true)
 					if code != 0 {
 						err = fmt.Errorf("screenshot failed: %s", stderr)
 					}
 				case "darwin":
-					_, stderr, code, _ := runExec(ctx, "screencapture", []string{"-x", tmp}, cfg.State().Cwd)
+					_, stderr, code, _ := runExec(ctx, "screencapture", []string{"-x", tmp}, cfg.State().Cwd, true)
 					if code != 0 {
 						err = fmt.Errorf("screencapture failed: %s", stderr)
 					}

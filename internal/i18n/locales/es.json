@@ -4,6 +4,7 @@
   "tray.copy_mcp_url": "Copiar URL de conexión MCP",
   "tray.hide_window": "Ocultar ventana de consola",
   "tray.show_window": "Mostrar ventana de consola",
+  "tray.hide_task_windows": "Ocultar ventanas de tareas",
   "tray.quit": "Salir de LocalMCP",
 
   "page.login.title": "Iniciar sesión · %s",

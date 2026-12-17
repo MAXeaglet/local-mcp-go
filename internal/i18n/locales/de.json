@@ -4,6 +4,7 @@
   "tray.copy_mcp_url": "MCP-Verbindungs-URL kopieren",
   "tray.hide_window": "Konsolenfenster ausblenden",
   "tray.show_window": "Konsolenfenster anzeigen",
+  "tray.hide_task_windows": "Aufgabenfenster ausblenden",
   "tray.quit": "LocalMCP beenden",
 
   "page.login.title": "Anmelden · %s",

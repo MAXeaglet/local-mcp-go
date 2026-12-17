@@ -337,6 +337,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"tunnelMode":      s.TunnelMode,
 			"autoOpenBrowser": s.AutoOpenBrowser,
 			"hideWindow":      s.HideWindow,
+			"hideTaskWindows": s.HideTaskWindows,
 			"publicMcpUrl":    s.PublicMcpURL,
 			"startedAt":      s.StartedAt.Format(time.RFC3339),
 			"uptimeSeconds":  int(time.Since(s.StartedAt).Seconds()),
@@ -387,6 +388,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			Port              *int            `json:"port"`
 			AutoOpenBrowser   *bool           `json:"autoOpenBrowser"`
 			HideWindow        *bool           `json:"hideWindow"`
+			HideTaskWindows   *bool           `json:"hideTaskWindows"`
 			UILanguage        *string         `json:"uiLanguage"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
@@ -475,6 +477,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			if body.HideWindow != nil {
 				st.HideWindow = *body.HideWindow
+			}
+			if body.HideTaskWindows != nil {
+				st.HideTaskWindows = *body.HideTaskWindows
 			}
 			if body.UILanguage != nil {
 				st.UILanguage = nextLang

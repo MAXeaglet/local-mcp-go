@@ -24,7 +24,7 @@
 - **上游 MCP 自动发现、聚合与断线重连**：自动扫描本机 AI 客户端及配置管理工具（如 Claude、Cursor、VS Code、CC-Switch / CC-Switch Plus、Magpie 等）的 MCP 服务配置，支持 `stdio` / `http` / `sse` 三种传输协议、启动前连通性预检、借助 Everything / Spotlight 索引自动定位非 `PATH` 可执行文件，并在 `/admin` 中一键批量启停与前缀隔离；对未启动的 HTTP/SSE 上游服务自动标记为「待启动（offline）」并在后台定时探活，宿主应用启动后自动重连。
 
 ### 3. 不打扰桌面的后台执行与跨平台无障碍 UI 操控
-- **智能隐藏桌面执行（Windows）**：新开的 Shell 命令与交互式 Agent 引擎自动运行于专用隐藏 Windows 桌面（`LocalMCPHidden`），避免窗口弹出闪烁或抢占焦点；若检测到目标程序已在默认桌面（`Default`）可见运行，则自动保留在默认桌面执行，不强行隐藏已有前台应用。
+- **智能隐藏桌面执行（Windows）**：新开的 Shell 命令与交互式 Agent 引擎默认运行于专用隐藏 Windows 桌面（`LocalMCPHidden`），避免窗口弹出闪烁或抢占焦点；若检测到目标程序已在默认桌面（`Default`）可见运行，则自动保留在默认桌面执行，不强行隐藏已有前台应用；支持在 `/admin` 设置、系统托盘菜单或通过 `--hide-task-windows` / `--show-task-windows`（`HIDE_TASK_WINDOWS`）自由切换是否隐藏任务过程中的窗口并立即生效。
 - **后台无障碍 UI 操控**：`desktop_inspect` 与 `desktop_act` 直接通过系统无障碍树检查与操作桌面或 Android 应用，在不打断当前前台工作的前提下完成 UI 自动化；同时提供 Windows 原生键鼠控制、跨平台截屏、PowerShell 与 AppleScript 支持。
 
 ### 4. 原生 Android 支持（免 Root APK + Termux）

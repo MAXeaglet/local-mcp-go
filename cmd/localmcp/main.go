@@ -54,6 +54,8 @@ Options:
   --tray                      Run lightweight system tray icon (default: enabled on Windows)
   --no-tray                   Disable system tray icon
   --hide-window               Hide the Windows console window while running
+  --hide-task-windows         Hide windows spawned during tasks on Windows (default: enabled)
+  --show-task-windows         Show windows spawned during tasks on Windows (run on interactive desktop)
   --open-admin                Open browser management console (/admin) on startup (default: enabled)
   --no-open                   Do not automatically open browser on startup
   --cf-token TOKEN            Cloudflare Tunnel token
@@ -142,6 +144,8 @@ func main() {
 	enableTray := fs.Bool("tray", false, "")
 	noTray := fs.Bool("no-tray", false, "")
 	hideWindowFlag := fs.Bool("hide-window", false, "")
+	hideTaskWindowsFlag := fs.Bool("hide-task-windows", false, "")
+	showTaskWindowsFlag := fs.Bool("show-task-windows", false, "")
 	openAdmin := fs.Bool("open-admin", false, "")
 	noOpen := fs.Bool("no-open", false, "")
 	cfToken := fs.String("cf-token", "", "")
@@ -290,6 +294,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Error: conflicting options --read-only and --full-control")
 		os.Exit(2)
 	}
+	if *hideTaskWindowsFlag && *showTaskWindowsFlag {
+		fmt.Fprintln(os.Stderr, "Error: conflicting options --hide-task-windows and --show-task-windows")
+		os.Exit(2)
+	}
 	if *langFlag != "" {
 		normLang := i18n.NormalizeSetting(*langFlag)
 		if normLang == "" {
@@ -407,6 +415,11 @@ func main() {
 	}
 	if *p2pExtPort > 0 {
 		overrides["P2P_EXTERNAL_PORT"] = fmt.Sprintf("%d", *p2pExtPort)
+	}
+	if *hideTaskWindowsFlag {
+		overrides["HIDE_TASK_WINDOWS"] = "1"
+	} else if *showTaskWindowsFlag {
+		overrides["HIDE_TASK_WINDOWS"] = "0"
 	}
 	if *readOnly {
 		overrides["ALLOW_WRITES"] = "0"
@@ -601,6 +614,13 @@ func main() {
 				}
 				cfg.UpdateState(func(s *core.ConfigState) {
 					s.HideWindow = nextHidden
+				})
+				_ = cfg.PersistToEnv()
+			},
+			IsHideTaskWindows: func() bool { return cfg.State().HideTaskWindows },
+			OnToggleTaskWindows: func() {
+				cfg.UpdateState(func(s *core.ConfigState) {
+					s.HideTaskWindows = !s.HideTaskWindows
 				})
 				_ = cfg.PersistToEnv()
 			},

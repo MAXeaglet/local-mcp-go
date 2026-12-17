@@ -56,7 +56,7 @@ jobs:
       - name: Build Linux .deb packages (amd64 & arm64)
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          VER="${VER:-0.2.31-go}"
+          VER="${VER:-0.2.32-go}"
           for arch in amd64 arm64; do
             PKG_DIR="$(mktemp -d)"
             mkdir -p "${PKG_DIR}/DEBIAN" "${PKG_DIR}/usr/bin" "${PKG_DIR}/usr/share/applications" "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps"
@@ -113,7 +113,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           VERSION="${VERSION#v}"
-          VERSION="${VERSION:-0.2.31-go}"
+          VERSION="${VERSION:-0.2.32-go}"
           VERSION="${VERSION}" bash scripts/build-dmg.sh
 
       - uses: actions/upload-artifact@v7

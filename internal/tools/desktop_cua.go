@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -21,20 +22,64 @@ func psBase64Literal(s string) string {
 const maxCuaDelayMs = 5000
 
 var (
-	qtOrCustomAppRe  = regexp.MustCompile(`(?i)^(weixin|wechat|qq|tim|telegram|feishu|lark|dingtalk|obsidian|clash[-_a-z0-9]*|qbittorrent|vlc|obs64|wireshark|virtualbox)(\.exe)?$`)
-	largeWindowAppRe = regexp.MustCompile(`(?i)^(chrome|msedge|brave|firefox|code|antigravity|cursor|localmcp|weixin|wechat|feishu|lark|dingtalk|obsidian|electron)(\.exe)?$`)
-	qtTreeMarkerRe   = regexp.MustCompile(`(?i)qt_scrollarea|qt_splithandle|qwidget|qmainwindow|qscrollarea|qt[56]qwindow|mmuirendersubwindow`)
-	chromiumMarkerRe = regexp.MustCompile(`(?i)chrome_widgetwin|chrome_renderwidgethost`)
+	qtOrCustomAppRe     = regexp.MustCompile(`(?i)^(weixin|wechat|qq|tim|telegram|feishu|lark|dingtalk|obsidian|clash[-_a-z0-9]*|qbittorrent|vlc|obs64|wireshark|virtualbox)(\.exe)?$`)
+	largeWindowAppRe    = regexp.MustCompile(`(?i)^(chrome|msedge|brave|firefox|code|antigravity|cursor|gemini|localmcp|weixin|wechat|feishu|lark|dingtalk|obsidian|electron)(\.exe)?$`)
+	geminiDesktopAppRe  = regexp.MustCompile(`(?i)^(google\s+)?gemini(\.exe|\.app)?$`)
+	qtTreeMarkerRe      = regexp.MustCompile(`(?i)qt_scrollarea|qt_splithandle|qwidget|qmainwindow|qscrollarea|qt[56]qwindow|mmuirendersubwindow`)
+	chromiumMarkerRe    = regexp.MustCompile(`(?i)chrome_widgetwin|chrome_renderwidgethost`)
+	webContentControlRe = regexp.MustCompile(`(?i)document|edit|textarea|textbox`)
 )
+
+const geminiDesktopCuaHint = "Google Gemini desktop app exposes no CLI/CDP prompt API; use desktop_inspect (mode:'find' with query or mode:'tree') to locate the prompt Edit box, call desktop_act set_value (LocalMCP auto-restores prior foreground focus unless LOCAL_MCP_CUA_RESTORE_FOCUS=0), then re-inspect and click the Send button."
 
 // WindowCompatProfile summarizes detected UI framework & sizing characteristics
 // for Qt/custom-rendered or large windows so callers can adjust interaction strategy.
 type WindowCompatProfile struct {
-	AppName          string `json:"appName,omitempty"`
-	Framework        string `json:"framework"`
-	QtOrCustomScroll bool   `json:"qtOrCustomScroll"`
-	LargeWindow      bool   `json:"largeWindow"`
-	Suggestion       string `json:"suggestion,omitempty"`
+	AppName            string `json:"appName,omitempty"`
+	Framework          string `json:"framework"`
+	QtOrCustomScroll   bool   `json:"qtOrCustomScroll"`
+	LargeWindow        bool   `json:"largeWindow"`
+	ChromiumAxAwakened bool   `json:"chromiumAxAwakened,omitempty"`
+	GeminiDesktop      bool   `json:"geminiDesktop,omitempty"`
+	GeminiCuaHint      string `json:"geminiCuaHint,omitempty"`
+	Suggestion         string `json:"suggestion,omitempty"`
+}
+
+func isGeminiDesktopWindow(appName string) bool {
+	return geminiDesktopAppRe.MatchString(strings.TrimSpace(appName))
+}
+
+func shouldAutoRestoreCuaFocus(explicit *bool, envVal string) bool {
+	if explicit != nil {
+		return *explicit
+	}
+	raw := strings.ToLower(strings.TrimSpace(envVal))
+	if raw == "" {
+		return true
+	}
+	return raw != "0" && raw != "false" && raw != "off" && raw != "no"
+}
+
+func isUninitializedChromiumShellSnapshot(res any, prof *WindowCompatProfile, maxDepth int) bool {
+	if prof == nil || prof.Framework != "chromium_or_electron" || maxDepth <= 2 {
+		return false
+	}
+	m, ok := res.(map[string]any)
+	if !ok {
+		return false
+	}
+	nodes, _ := m["nodes"].([]any)
+	if len(nodes) == 0 || len(nodes) > 5 {
+		return false
+	}
+	for _, n := range nodes {
+		nm, _ := n.(map[string]any)
+		ct, _ := nm["controlType"].(string)
+		if webContentControlRe.MatchString(ct) {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeInspectMode(mode string) string {
@@ -85,6 +130,7 @@ func detectWindowProfile(appName, className string, nodes []any) *WindowCompatPr
 	isQtTree := qtTreeMarkerRe.MatchString(blob)
 	isChromium := chromiumMarkerRe.MatchString(blob)
 	isQtApp := qtOrCustomAppRe.MatchString(strings.TrimSpace(appName))
+	isGemini := isGeminiDesktopWindow(appName)
 	large := len(nodes) >= 120 || largeWindowAppRe.MatchString(strings.TrimSpace(appName))
 
 	framework := "native"
@@ -93,7 +139,7 @@ func detectWindowProfile(appName, className string, nodes []any) *WindowCompatPr
 	} else if isChromium || largeWindowAppRe.MatchString(strings.TrimSpace(appName)) {
 		framework = "chromium_or_electron"
 	}
-	if framework == "native" && !large {
+	if framework == "native" && !large && !isGemini {
 		return nil
 	}
 	suggestion := ""
@@ -102,16 +148,21 @@ func detectWindowProfile(appName, className string, nodes []any) *WindowCompatPr
 	} else if large {
 		suggestion = "Large window UI tree detected; prefer mode=find with query/controlType or smaller maxDepth."
 	}
-	return &WindowCompatProfile{
+	prof := &WindowCompatProfile{
 		AppName:          strings.TrimSpace(appName),
 		Framework:        framework,
 		QtOrCustomScroll: isQtTree || isQtApp,
 		LargeWindow:      large,
 		Suggestion:       suggestion,
 	}
+	if isGemini {
+		prof.GeminiDesktop = true
+		prof.GeminiCuaHint = geminiDesktopCuaHint
+	}
+	return prof
 }
 
-func attachCompatIfRelevant(res any, fallbackApp string) any {
+func attachCompatIfRelevant(res any, fallbackApp string, chromiumAxAwakened bool) any {
 	m, ok := res.(map[string]any)
 	if !ok {
 		return res
@@ -122,8 +173,38 @@ func attachCompatIfRelevant(res any, fallbackApp string) any {
 	}
 	className, _ := m["className"].(string)
 	nodes, _ := m["nodes"].([]any)
-	if prof := detectWindowProfile(appName, className, nodes); prof != nil {
+	prof := detectWindowProfile(appName, className, nodes)
+	if prof == nil && chromiumAxAwakened {
+		prof = &WindowCompatProfile{
+			AppName:            strings.TrimSpace(appName),
+			Framework:          "chromium_or_electron",
+			ChromiumAxAwakened: true,
+		}
+	} else if prof != nil && chromiumAxAwakened {
+		prof.ChromiumAxAwakened = true
+	}
+	if prof != nil {
 		m["_localmcpCompat"] = prof
+	}
+	return m
+}
+
+func attachWindowsListCompat(res any) any {
+	m, ok := res.(map[string]any)
+	if !ok {
+		return res
+	}
+	wins, _ := m["windows"].([]any)
+	for _, w := range wins {
+		wm, _ := w.(map[string]any)
+		proc, _ := wm["process"].(string)
+		if isGeminiDesktopWindow(proc) {
+			m["_localmcpCompat"] = map[string]any{
+				"geminiDesktopDetected": true,
+				"geminiCuaHint":         geminiDesktopCuaHint,
+			}
+			break
+		}
 	}
 	return m
 }
@@ -225,7 +306,7 @@ foreach ($w in $wins) {
 						if err != nil {
 							return core.ErrorResult(err)
 						}
-						return core.JSONResult(res)
+						return core.JSONResult(attachWindowsListCompat(res))
 					}
 
 					// tree or find mode using UIAutomationClient
@@ -298,7 +379,29 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 					if err != nil {
 						return core.ErrorResult(err)
 					}
-					return core.JSONResult(attachCompatIfRelevant(res, strArg(args, "app")))
+					chromiumAxAwakened := false
+					if rm, ok := res.(map[string]any); ok {
+						appName := strArg(args, "app")
+						if p, _ := rm["process"].(string); p != "" {
+							appName = p
+						}
+						className, _ := rm["className"].(string)
+						nodes, _ := rm["nodes"].([]any)
+						initProf := detectWindowProfile(appName, className, nodes)
+						if isUninitializedChromiumShellSnapshot(rm, initProf, maxDepth) {
+							time.Sleep(320 * time.Millisecond)
+							if retryRes, rerr := runWindowsPSJSON(ctx, script); rerr == nil {
+								if rrm, ok := retryRes.(map[string]any); ok {
+									retryNodes, _ := rrm["nodes"].([]any)
+									if len(retryNodes) > len(nodes) {
+										res = retryRes
+										chromiumAxAwakened = true
+									}
+								}
+							}
+						}
+					}
+					return core.JSONResult(attachCompatIfRelevant(res, strArg(args, "app"), chromiumAxAwakened))
 				}
 
 				if androidBridgeURL() != "" {
@@ -356,6 +459,7 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 					"durationMs":   map[string]any{"type": "integer", "minimum": 50, "maximum": 5000},
 					"direction":    map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},
 					"focusFirst":   map[string]any{"type": "boolean"},
+					"restoreFocus": map[string]any{"type": "boolean"},
 					"delay_ms":     map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
 					"wait_ms":      map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
 					"steps": map[string]any{
@@ -381,6 +485,7 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 								"durationMs":   map[string]any{"type": "integer", "minimum": 50, "maximum": 5000},
 								"direction":    map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},
 								"focusFirst":   map[string]any{"type": "boolean"},
+								"restoreFocus": map[string]any{"type": "boolean"},
 								"delay_ms":     map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
 								"wait_ms":      map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
 							},
@@ -549,6 +654,13 @@ func executeSingleDesktopAct(args map[string]any) core.ToolResult {
 	action := strings.TrimSpace(strArg(args, "action"))
 	delayMs := clampCuaDelayMs(intArg(args, "delay_ms", intArg(args, "wait_ms", 0)))
 	focusFirst := boolArg(args, "focusFirst", false)
+	var restoreFocusOpt *bool
+	if rawRF, exists := args["restoreFocus"]; exists {
+		if b, ok := rawRF.(bool); ok {
+			restoreFocusOpt = &b
+		}
+	}
+	autoRestoreFocus := action == "set_value" && !focusFirst && shouldAutoRestoreCuaFocus(restoreFocusOpt, os.Getenv("LOCAL_MCP_CUA_RESTORE_FOCUS"))
 	applyDelay := func() {
 		if delayMs > 0 {
 			time.Sleep(time.Duration(delayMs) * time.Millisecond)
@@ -698,7 +810,25 @@ if ($act -eq 'invoke' -or $act -eq 'click') {
   if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); @{ ok=$true; action=$act; pattern='TogglePattern'; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
   @{ ok=$false; error='Element does not support background Invoke/Select/Toggle pattern' } | ConvertTo-Json -Compress; exit 0
 } elseif ($act -eq 'set_value') {
-  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $p.SetValue($valStr); @{ ok=$true; action=$act; element=$el.Current.Name } | ConvertTo-Json -Compress; exit 0 }
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
+    $autoRestore = %s
+    $priorFg = [IntPtr]::Zero
+    if ($autoRestore) {
+      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class LmcpFocus { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); }' -ErrorAction SilentlyContinue
+      try { $priorFg = [LmcpFocus]::GetForegroundWindow() } catch {}
+    }
+    $p.SetValue($valStr)
+    $restored = $false
+    if ($autoRestore -and $priorFg -ne [IntPtr]::Zero -and $priorFg -ne [IntPtr]$win.Current.NativeWindowHandle) {
+      try {
+        $afterFg = [LmcpFocus]::GetForegroundWindow()
+        if ($afterFg -ne $priorFg) {
+          $restored = [LmcpFocus]::SetForegroundWindow($priorFg)
+        }
+      } catch {}
+    }
+    @{ ok=$true; action=$act; element=$el.Current.Name; focusRestored=$restored } | ConvertTo-Json -Compress; exit 0
+  }
   @{ ok=$false; error='ValuePattern not supported on element' } | ConvertTo-Json -Compress; exit 0
 } elseif ($act -eq 'toggle') {
   if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); @{ ok=$true; action=$act; state=$p.Current.ToggleState.ToString() } | ConvertTo-Json -Compress; exit 0 }
@@ -712,7 +842,8 @@ if ($act -eq 'invoke' -or $act -eq 'click') {
 }
 @{ ok=$false; error='Unsupported action' } | ConvertTo-Json -Compress
 `, appExpr, titleExpr, autoIDExpr, elNameExpr, valExpr, hwndArg, hwndArg, action,
-		map[bool]string{true: "$true", false: "$false"}[focusFirst])
+		map[bool]string{true: "$true", false: "$false"}[focusFirst],
+		map[bool]string{true: "$true", false: "$false"}[autoRestoreFocus])
 
 	res, err := runWindowsPSJSON(ctx, script)
 	if err != nil {

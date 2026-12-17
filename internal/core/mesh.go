@@ -13,6 +13,9 @@ description: Multi-agent cross-session orchestration skill pack for LocalMCP.
 # LocalMCP Mesh
 
 Use LocalMCP agent tools (` + "`agent_list`, `agent_project`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify`" + `) to coordinate tasks across Codex, Claude Code, OpenCode, Gemini, ZCode, WorkBuddy, DSH, and ACP engines on this machine.
+
+- Desktop apps without a CLI/CDP prompt interface (such as Google Gemini Desktop) can be driven via ` + "`desktop_inspect`" + ` and ` + "`desktop_act`" + ` (` + "`set_value`" + ` auto-restores prior foreground focus unless ` + "`LOCAL_MCP_CUA_RESTORE_FOCUS=0`" + `).
+- When replying to an orchestrator via ` + "`agent_notify`" + `, prefer a Stable LocalMCP connector (name containing ` + "`Stable`" + ` / ` + "`stable`" + ` / ` + "`稳定`" + `) when available to avoid re-authorization prompts across preview updates.
 `
 
 const calendarSkillContent = `---

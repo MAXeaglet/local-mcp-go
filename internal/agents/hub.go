@@ -520,7 +520,7 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 		stderr io.ReadCloser
 		err    error
 	)
-	if hp, used, herr := core.StartHiddenProcess(bin, args, cwd, core.ChildEnvironment(), false); used {
+	if hp, used, herr := core.StartHiddenProcess(bin, args, cwd, core.BuildSilentCLIEnv(nil), false); used {
 		if herr != nil {
 			return "", herr
 		}
@@ -530,7 +530,7 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 	} else {
 		cmd = core.HideWindow(exec.CommandContext(ctx, bin, args...))
 		cmd.Dir = cwd
-		cmd.Env = core.ChildEnvironment()
+		cmd.Env = core.BuildSilentCLIEnv(nil)
 		stdout, _ = cmd.StdoutPipe()
 		stderr, _ = cmd.StderrPipe()
 		if err = cmd.Start(); err != nil {

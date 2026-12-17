@@ -225,9 +225,45 @@ func ExpandHome(inputPath string) string {
 	return inputPath
 }
 
+var silentCLIEnvDefaults = [][2]string{
+	{"AGY_CLI_DISABLE_AUTO_UPDATE", "true"},
+	{"NO_UPDATE_NOTIFIER", "1"},
+}
+
 // ChildEnvironment returns a sanitized environment slice for child processes.
 func ChildEnvironment() []string {
-	raw := os.Environ()
+	return sanitizeEnvSlice(os.Environ())
+}
+
+// BuildSilentCLIEnv returns a sanitized environment slice for background CLI
+// probes and agent invocations with auto-updater / update-notifier flags
+// defaulted off unless explicitly set by the caller.
+func BuildSilentCLIEnv(baseEnv []string) []string {
+	if baseEnv == nil {
+		baseEnv = os.Environ()
+	}
+	out := sanitizeEnvSlice(baseEnv)
+	present := make(map[string]bool, len(silentCLIEnvDefaults))
+	for _, entry := range out {
+		idx := strings.IndexByte(entry, '=')
+		if idx <= 0 {
+			continue
+		}
+		k := strings.ToUpper(entry[:idx])
+		v := entry[idx+1:]
+		if v != "" {
+			present[k] = true
+		}
+	}
+	for _, kv := range silentCLIEnvDefaults {
+		if !present[strings.ToUpper(kv[0])] {
+			out = append(out, kv[0]+"="+kv[1])
+		}
+	}
+	return out
+}
+
+func sanitizeEnvSlice(raw []string) []string {
 	out := make([]string, 0, len(raw))
 	for _, entry := range raw {
 		idx := strings.IndexByte(entry, '=')

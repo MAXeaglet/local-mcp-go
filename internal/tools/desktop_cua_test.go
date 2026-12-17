@@ -56,3 +56,61 @@ func TestClampCuaDelayMs(t *testing.T) {
 		t.Fatalf("clamped delay = %d, want %d", got, maxCuaDelayMs)
 	}
 }
+
+func TestGeminiDesktopCompatAndRestoreFocus(t *testing.T) {
+	if !isGeminiDesktopWindow("Gemini.exe") || !isGeminiDesktopWindow("Google Gemini.app") {
+		t.Fatalf("expected Gemini desktop app names to match")
+	}
+	if isGeminiDesktopWindow("chrome.exe") {
+		t.Fatalf("did not expect chrome.exe to match Gemini desktop")
+	}
+
+	prof := detectWindowProfile("Gemini.exe", "Chrome_WidgetWin_1", nil)
+	if prof == nil || !prof.GeminiDesktop || prof.GeminiCuaHint == "" || prof.Framework != "chromium_or_electron" {
+		t.Fatalf("expected Gemini desktop compat profile, got %+v", prof)
+	}
+
+	// Empty Chromium shell snapshot triggers awaken retry
+	shellSnap := map[string]any{
+		"nodes": []any{
+			map[string]any{"controlType": "Button", "name": "Minimize"},
+			map[string]any{"controlType": "Button", "name": "Maximize"},
+			map[string]any{"controlType": "Button", "name": "Close"},
+		},
+	}
+	if !isUninitializedChromiumShellSnapshot(shellSnap, prof, 4) {
+		t.Fatalf("expected 3-button Chromium shell snapshot to be detected as uninitialized")
+	}
+	// Once web content is present, do not treat as uninitialized
+	awakeSnap := map[string]any{
+		"nodes": []any{
+			map[string]any{"controlType": "Document", "name": "Gemini"},
+			map[string]any{"controlType": "Edit", "name": "Ask Gemini"},
+		},
+	}
+	if isUninitializedChromiumShellSnapshot(awakeSnap, prof, 4) {
+		t.Fatalf("expected awakened web content snapshot not to trigger retry")
+	}
+
+	// Restore focus defaults and overrides
+	if !shouldAutoRestoreCuaFocus(nil, "") || !shouldAutoRestoreCuaFocus(nil, "1") {
+		t.Fatalf("expected auto restore focus to default true")
+	}
+	if shouldAutoRestoreCuaFocus(nil, "0") || shouldAutoRestoreCuaFocus(nil, "false") || shouldAutoRestoreCuaFocus(nil, "off") {
+		t.Fatalf("expected LOCAL_MCP_CUA_RESTORE_FOCUS=0/false/off to disable auto restore")
+	}
+	f := false
+	if shouldAutoRestoreCuaFocus(&f, "1") {
+		t.Fatalf("expected explicit restoreFocus=false to override env")
+	}
+
+	// Windows list compat hint
+	winList := attachWindowsListCompat(map[string]any{
+		"windows": []any{
+			map[string]any{"process": "Gemini", "title": "Google Gemini"},
+		},
+	}).(map[string]any)
+	if _, ok := winList["_localmcpCompat"]; !ok {
+		t.Fatalf("expected _localmcpCompat on windows list when Gemini desktop is present")
+	}
+}

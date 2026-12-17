@@ -15,11 +15,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ssesweb/local-mcp-go/internal/core"
 )
 
 const (
-	agyCatalogCacheTTL = 60 * time.Second
-	agyCLIFailCooldown = 30 * time.Second
+	agyCatalogCacheTTL     = 60 * time.Second
+	agyCLIFailCooldown     = 30 * time.Second
+	agyCLIColdStartTimeout = 12 * time.Second
 )
 
 var (
@@ -241,9 +244,11 @@ func DiscoverAntigravityModels(ctx context.Context, homeDir string, force bool) 
 		agyCatalogMu.Unlock()
 		return nil
 	}
-	cliCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	cliCtx, cancel := context.WithTimeout(ctx, agyCLIColdStartTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(cliCtx, bin, "models", "--json").Output()
+	cmd := core.HideWindow(exec.CommandContext(cliCtx, bin, "models", "--json"))
+	cmd.Env = core.BuildSilentCLIEnv(nil)
+	out, err := cmd.Output()
 	if err != nil {
 		agyCatalogMu.Lock()
 		agyCLIFailedAt = time.Now()

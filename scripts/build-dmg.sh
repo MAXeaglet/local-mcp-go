@@ -7,7 +7,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 VERSION="${VERSION:-${GITHUB_REF_NAME#v}}"
-VERSION="${VERSION:-0.2.33-go}"
+VERSION="${VERSION:-0.2.34-go}"
 ICON_PNG="internal/ui/public/favicon.png"
 
 # Optional Developer ID or fixed self-signed signing & notarization (gracefully falls back to ad-hoc signing).

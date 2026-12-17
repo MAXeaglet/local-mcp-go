@@ -1,19 +1,19 @@
 # LocalMCP Go
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![Zero CGo](https://img.shields.io/badge/CGo-0%20%7C%201%20External%20Dep-2ea44f)](#核心特点)
+[![Zero CGo](https://img.shields.io/badge/CGo-0%20%7C%20Pure%20Go-2ea44f)](#核心特点)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue)](#快速安装)
 [![License](https://img.shields.io/badge/License-Apache%202.0-orange)](./LICENSE)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white)](https://linux.do/)
 
-**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把一台本地电脑或 Android 设备变成可安全授权、随时随地接入的 **MCP 能力网关与多智能体编排中枢**——以约 **8–9 MB、零 CGo、仅 1 个外部依赖** 的原生可执行文件（以及约 **7.3 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
+**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把一台本地电脑或 Android 设备变成可安全授权、随时随地接入的 **MCP 能力网关与多智能体编排中枢**——以约 **8–9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **7.3 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
 
 ---
 
 ## 核心特点
 
 ### 1. 极致轻量：单二进制、零 CGo、超低内存常驻
-- **极简依赖**：全项目零 CGo，整个 `go.mod` 仅依赖 `golang.org/x/sys`，甚至移除了 `modernc.org/sqlite`，改用自研的零依赖纯 Go 只读 SQLite 读取器读取本地会话与工具索引。
+- **极简依赖**：全项目零 CGo，整个 `go.mod` 仅依赖 Go 官方扩展库 `golang.org/x/sys` 与 `golang.org/x/crypto`，甚至移除了 `modernc.org/sqlite`，改用自研的零依赖纯 Go 只读 SQLite 读取器读取本地会话与工具索引。
 - **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）与 Android（`arm64`）7 平台单文件二进制仅约 **7.9–8.9 MB**（桌面压缩包约 **3.2–3.6 MB**，原生 Android APK 约 **7.3 MB**），无需 Node.js、Python 或 Electron 运行时。
 - **激进的内存优化**：内置低内存配置（`GOGC=20`、`GOMEMLIMIT=4 MiB`、有界缓存通道与主动内存回收，并在 Windows 上释放 Go FIPS DRBG 预留页），作为后台常驻服务几乎无资源感知。
 
@@ -24,7 +24,7 @@
 - **上游 MCP 自动发现、聚合与断线重连**：自动扫描本机 AI 客户端及配置管理工具（如 Claude、Cursor、VS Code、CC-Switch / CC-Switch Plus、Magpie 等）的 MCP 服务配置，支持 `stdio` / `http` / `sse` 三种传输协议、启动前连通性预检、借助 Everything / Spotlight 索引自动定位非 `PATH` 可执行文件，并在 `/admin` 中一键批量启停与前缀隔离；对未启动的 HTTP/SSE 上游服务自动标记为「待启动（offline）」并在后台定时探活，宿主应用启动后自动重连。
 
 ### 3. 不打扰桌面的后台执行与跨平台无障碍 UI 操控
-- **独立隐藏桌面执行（Windows）**：Shell 命令与交互式 Agent 引擎运行于专用的隐藏 Windows 桌面（`LocalMCPHidden`），避免命令行窗口反复弹出闪烁或抢占焦点。
+- **智能隐藏桌面执行（Windows）**：新开的 Shell 命令与交互式 Agent 引擎自动运行于专用隐藏 Windows 桌面（`LocalMCPHidden`），避免窗口弹出闪烁或抢占焦点；若检测到目标程序已在默认桌面（`Default`）可见运行，则自动保留在默认桌面执行，不强行隐藏已有前台应用。
 - **后台无障碍 UI 操控**：`desktop_inspect` 与 `desktop_act` 直接通过系统无障碍树检查与操作桌面或 Android 应用，在不打断当前前台工作的前提下完成 UI 自动化；同时提供 Windows 原生键鼠控制、跨平台截屏、PowerShell 与 AppleScript 支持。
 
 ### 4. 原生 Android 支持（免 Root APK + Termux）
@@ -42,10 +42,10 @@
 - **跨引擎会话与项目索引**：自动发现并索引 Claude Code、Codex（JSONL + SQLite）、OpenCode、Gemini、DSH、ZCode、WorkBuddy、Antigravity、Pi、Accio、Factory、Hermes、OpenClaw 等本地会话与项目，通过 `agent_*` 工具实现多智能体注册、任务派发、结果回收与通知协作。
 - **技能发现与一键 Mesh**：通过 `local_skills` 按需发现与启用跨生态本地 `SKILL.md`；执行 `localmcp mesh install` 可将协同技能一键分发至 28 款主流 AI 编程工具。
 
-### 7. 轻量原生托盘、`/admin` 控制台与 8 种内网穿透
+### 7. 轻量原生托盘、`/admin` 控制台与 9 种内网穿透（含 P2P 直连打洞）
 - **原生系统托盘与窗口控制**：Windows 默认启用带专属图标的系统托盘（可通过 `--no-tray` 关闭），支持在托盘菜单或 `/admin` 顶栏一键「隐藏/显示控制台窗口」（持久化 `--hide-window` / `HIDE_WINDOW` 配置），可执行文件内置应用图标与版本资源。
 - **极简 Web 控制台 (`/admin`)**：单页集中管理 MCP 接入地址与密钥、公网隧道切换、授权根目录与安全权限开关（只读 / 全控 / 控制 PIN）、文件上传下载与临时分享、上游 MCP 聚合（含「待启动」筛选）、技能开关及审计日志。
-- **8 种隧道模式与端口穿透**：内置 `auto`、`local`、`tunnl_gg`、`localhost_run`、`cloudflare_quick`、`cloudflare_auth`、`frp_custom`、`tailscale_funnel`，自动检测或按需下载隧道客户端并清理孤儿进程；支持通过 `expose_port` 将本机服务以 `/p/` 或 `/r/` 临时暴露。
+- **9 种隧道模式与 P2P 直连打洞**：内置 `auto`、`local`、`p2p_direct`、`tunnl_gg`、`localhost_run`、`cloudflare_quick`、`cloudflare_auth`、`frp_custom`、`tailscale_funnel`；其中 `p2p_direct` 基于纯 Go 加密 UDP（X25519 + PSK + ChaCha20-Poly1305）实现局域网/DDNS/UPnP 零信令直连与内置信令 + STUN 公网 NAT 打洞；支持通过 `expose_port` 将本机服务以 `/p/` 或 `/r/` 临时暴露。
 - **系统集成与在线更新**：提供 `service install/uninstall` 开机自启与 `update` 从 GitHub Releases 在线自更新。
 
 ---
@@ -54,7 +54,7 @@
 
 | 维度 | 传统桌面端方案 | LocalMCP Go |
 | :--- | :--- | :--- |
-| 运行时与依赖 | Electron + Node.js + 原生插件 | 纯 Go 单二进制，零 CGo，仅 `golang.org/x/sys` |
+| 运行时与依赖 | Electron + Node.js + 原生插件 | 纯 Go 单二进制，零 CGo，仅 `golang.org/x/{sys,crypto}` |
 | SQLite 读取 | 依赖 CGo 或重型纯 Go 驱动 | 内置零依赖纯 Go 只读 SQLite 读取器 |
 | 二进制体积 | 数十至上百 MB | 约 8–9 MB（压缩包 ~3.5 MB，Android APK ~7.3 MB） |
 | 平台覆盖 | 桌面端为主 | Windows / macOS / Linux / Android（APK + Termux） |
@@ -121,7 +121,7 @@ localmcp start --no-tray --local-only --full-control --root E:\work
 # 只读安全模式启动（禁用写入、Shell 与桌面操控工具）
 localmcp start --read-only --root E:\work
 
-# 指定公网隧道模式（支持 auto / tunnl_gg / localhost_run / cloudflare_quick / cloudflare_auth / frp_custom / tailscale_funnel）
+# 指定公网隧道模式（支持 auto / p2p_direct / tunnl_gg / localhost_run / cloudflare_quick / cloudflare_auth / frp_custom / tailscale_funnel）
 localmcp start --tunnel cloudflare_quick --full-control --root E:\work
 ```
 
@@ -148,7 +148,32 @@ localmcp start --full-control --root /sdcard
 }
 ```
 
-### 3. 常用管理命令
+### 3. P2P 直连打洞（UDP Hole Punching）
+
+无需第三方中转，通过端到端加密 UDP（X25519 + `SECRET_KEY` + ChaCha20-Poly1305）直接连接远程 Host：
+
+```powershell
+# 1) Host 端：局域网 / 公网直连 / UPnP 模式（零信令）
+localmcp start --tunnel p2p_direct --p2p-port 18787 --p2p-upnp --full-control --root E:\work
+
+# 2) 可选：在公网 VPS 启动内置轻量信令 + RFC 5389 UDP STUN 服务
+localmcp signal --listen :8790 --udp-port 3478
+
+# 3) Host 端：配合自建信令进行公网 NAT 打洞
+localmcp start --tunnel p2p_direct --p2p-port 18787 --p2p-signal http://<VPS>:8790
+
+# 4) Client 端：直连或打洞并在本地暴露 HTTP/MCP 桥接
+localmcp p2p connect --target 192.168.1.20:18787 --secret-key <KEY>
+localmcp p2p connect --target <DEVICE_ID> --signal http://<VPS>:8790 --secret-key <KEY>
+
+# 5) Client 端：直接以 stdio MCP 模式接入 AI 客户端（支持 /admin 复制的 localmcp-p2p:// URI）
+localmcp p2p connect --target "localmcp-p2p://..." --secret-key <KEY> --stdio
+
+# 诊断本机 NAT 类型、端口步长、STUN 外网地址与 UPnP 状态
+localmcp p2p probe --upnp
+```
+
+### 4. 常用管理命令
 
 ```bash
 localmcp status               # 查看运行状态

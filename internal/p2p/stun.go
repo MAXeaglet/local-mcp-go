@@ -403,18 +403,30 @@ func probeSingleSTUN(ctx context.Context, conn *net.UDPConn, raddr *net.UDPAddr,
 	return nil, errors.New("stun probe timeout")
 }
 
-// LocalInterfaceIPs returns non-loopback, non-link-local, non-FakeIP unicast IPv4 and IPv6 addresses.
+func isVirtualInterfaceName(name string) bool {
+	n := strings.ToLower(name)
+	for _, kw := range []string{"vmware", "vmnet", "vbox", "virtual", "vethernet", "hyper-v", "wsl", "docker", "br-", "virbr", "tailscale", "zerotier", "clash", "mihomo", "sing-box", "tun", "tap", "utun", "wg", "hamachi"} {
+		if strings.Contains(n, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// LocalInterfaceIPs returns non-loopback, non-link-local, non-FakeIP unicast IPv4 and IPv6 addresses,
+// ordering physical LAN interfaces ahead of virtual adapters (VMware/VirtualBox/Hyper-V/WSL/Docker/VPN).
 func LocalInterfaceIPs() []net.IP {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	var out []net.IP
+	var physical, virtual []net.IP
 	seen := make(map[string]struct{})
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
+		isVirt := isVirtualInterfaceName(iface.Name)
 		addrs, err := iface.Addrs()
 		if err != nil {
 			continue
@@ -438,17 +450,19 @@ func LocalInterfaceIPs() []net.IP {
 				continue
 			}
 			seen[key] = struct{}{}
-			out = append(out, ip)
+			if isVirt {
+				virtual = append(virtual, ip)
+			} else {
+				physical = append(physical, ip)
+			}
 		}
 	}
-	// Deterministic order: IPv4 private/LAN first, then IPv4 public, then IPv6 global
-	sort.Slice(out, func(i, j int) bool {
-		i4 := out[i].To4() != nil
-		j4 := out[j].To4() != nil
-		if i4 != j4 {
-			return i4
-		}
-		return out[i].String() < out[j].String()
-	})
-	return out
+	sortIPv4First := func(ips []net.IP) {
+		sort.SliceStable(ips, func(i, j int) bool {
+			return (ips[i].To4() != nil) && (ips[j].To4() == nil)
+		})
+	}
+	sortIPv4First(physical)
+	sortIPv4First(virtual)
+	return append(physical, virtual...)
 }

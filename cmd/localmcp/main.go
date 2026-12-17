@@ -244,7 +244,7 @@ func main() {
 			os.Exit(1)
 		}
 		if st.PublicMcpURL != "" {
-			fmt.Printf("%s?secret-key=%s\n", st.PublicMcpURL, st.SecretKey)
+			fmt.Println(appendSecretKey(st.PublicMcpURL, st.SecretKey))
 		} else {
 			fmt.Printf("http://%s:%d%s?secret-key=%s\n", st.Host, st.Port, st.McpPath, st.SecretKey)
 		}
@@ -490,7 +490,7 @@ func main() {
 		base := fmt.Sprintf("http://%s:%d", cs.Host, cs.Port)
 		curMcpURL := fmt.Sprintf("%s%s?secret-key=%s", base, cs.McpPath, cs.SecretKey)
 		if cs.PublicMcpURL != "" {
-			curMcpURL = fmt.Sprintf("%s?secret-key=%s", cs.PublicMcpURL, cs.SecretKey)
+			curMcpURL = appendSecretKey(cs.PublicMcpURL, cs.SecretKey)
 		}
 		curAdminURL := base + "/admin?secret-key=" + cs.SecretKey
 		fmt.Printf("LocalMCP Go v%s listening on %s\n", cs.Version, base)
@@ -568,7 +568,7 @@ func main() {
 				}
 				writeRuntime()
 				if snap.PublicMcpURL != "" {
-					fmt.Printf("  Public MCP URL:   %s?secret-key=%s\n", snap.PublicMcpURL, cfg.State().SecretKey)
+					fmt.Printf("  Public MCP URL:   %s\n", appendSecretKey(snap.PublicMcpURL, cfg.State().SecretKey))
 				}
 			}()
 		}
@@ -588,7 +588,7 @@ func main() {
 			ConnectorMcpURL: func() string {
 				cs := cfg.State()
 				if cs.PublicMcpURL != "" {
-					return cs.PublicMcpURL + "?secret-key=" + cs.SecretKey
+					return appendSecretKey(cs.PublicMcpURL, cs.SecretKey)
 				}
 				return fmt.Sprintf("%s%s?secret-key=%s", localBase, cs.McpPath, cs.SecretKey)
 			},
@@ -648,4 +648,11 @@ func main() {
 			fmt.Printf("[local-mcp-go] Restarted with new process (PID %d)\n", pid)
 		}
 	}
+}
+
+func appendSecretKey(rawURL, key string) string {
+	if strings.Contains(rawURL, "?") {
+		return rawURL + "&secret-key=" + key
+	}
+	return rawURL + "?secret-key=" + key
 }

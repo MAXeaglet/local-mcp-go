@@ -98,12 +98,15 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       - uses: actions/download-artifact@v8
         with:
           name: dist-core
           path: dist
 
-      - name: Build signed macOS .app, .dmg, and .zip (arm64 & amd64)
+      - name: Build signed macOS binaries, .app, .dmg, and .zip (arm64 & amd64)
         env:
           VERSION: ${{ github.ref_name }}
           MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
@@ -120,6 +123,8 @@ jobs:
         with:
           name: dist-macos
           path: |
+            dist/localmcp-darwin-arm64
+            dist/localmcp-darwin-amd64
             dist/localmcp-darwin-*.dmg
             dist/localmcp-darwin-*.zip
 
@@ -202,14 +207,16 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: dist-macos
-          path: dist
+          path: dist-macos
       - uses: actions/download-artifact@v8
         with:
           name: dist-android
           path: dist
 
-      - name: Clean superseded macOS .command zip and regenerate SHA-256 checksums
+      - name: Merge native macOS artifacts, clean superseded .command zip, and regenerate SHA-256 checksums
         run: |
+          cp -f dist-macos/* dist/
+          rm -rf dist-macos
           cd dist
           if ls localmcp-darwin-*.zip >/dev/null 2>&1; then
             rm -f LocalMCP-darwin-*.zip

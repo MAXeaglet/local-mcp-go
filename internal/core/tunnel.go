@@ -3,6 +3,7 @@ package core
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -770,6 +771,16 @@ func (m *TunnelManager) TriggerRecoveryIfNeeded() bool {
 	return true
 }
 
+func autoTunnelProviders(artifactDir string) []string {
+	if ResolveTunnelBinary(artifactDir, "cloudflared") != "" {
+		return []string{"cloudflare_quick", "tunnl_gg", "localhost_run"}
+	}
+	if ResolveTunnelBinary(artifactDir, "ssh") != "" {
+		return []string{"tunnl_gg", "localhost_run", "cloudflare_quick"}
+	}
+	return []string{"cloudflare_quick", "tunnl_gg", "localhost_run"}
+}
+
 // Start stops any existing tunnel and starts the requested provider (auto-downloading client binaries if needed).
 func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (TunnelSnapshot, error) {
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -777,7 +788,38 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		m.Stop()
 		return m.Snapshot(), nil
 	}
+	if mode == "p2p" {
+		mode = "p2p_direct"
+	}
 
+	if mode == "auto" {
+		candidates := autoTunnelProviders(m.config.State().ArtifactDir)
+		var lastSnap TunnelSnapshot
+		var lastErr error
+		for _, candidate := range candidates {
+			if parent.Err() != nil {
+				return m.Snapshot(), parent.Err()
+			}
+			snap, err, superseded := m.startProvider(parent, req, mode, candidate)
+			if err == nil && snap.Status == "connected" {
+				return snap, nil
+			}
+			lastSnap, lastErr = snap, err
+			if superseded || parent.Err() != nil {
+				return lastSnap, lastErr
+			}
+			if errors.Is(err, context.Canceled) && parent.Err() != nil {
+				return lastSnap, lastErr
+			}
+		}
+		return lastSnap, lastErr
+	}
+
+	snap, err, _ := m.startProvider(parent, req, mode, mode)
+	return snap, err
+}
+
+func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions, mode string, resolved string) (TunnelSnapshot, error, bool) {
 	m.mu.Lock()
 	merged := m.opts
 	merged.Mode = mode
@@ -823,10 +865,6 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	if req.P2PExternalPort > 0 {
 		merged.P2PExternalPort = req.P2PExternalPort
 	}
-	if mode == "p2p" {
-		mode = "p2p_direct"
-		merged.Mode = mode
-	}
 	m.opts = merged
 	m.parentCtx = parent
 	m.certReadyCh = make(chan struct{})
@@ -836,6 +874,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	m.cancel = cancel
 	m.status = "connecting"
 	m.mode = mode
+	m.resolvedProvider = resolved
 	m.lastError = ""
 	m.publicURL = ""
 	m.download = nil
@@ -849,21 +888,6 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	}
 
 	st := m.config.State()
-	resolved := mode
-	if resolved == "auto" {
-		if ResolveTunnelBinary(st.ArtifactDir, "cloudflared") != "" {
-			resolved = "cloudflare_quick"
-		} else if ResolveTunnelBinary(st.ArtifactDir, "ssh") != "" {
-			resolved = "localhost_run"
-		} else {
-			resolved = "cloudflare_quick"
-		}
-	}
-	m.mu.Lock()
-	if m.gen == myGen {
-		m.resolvedProvider = resolved
-	}
-	m.mu.Unlock()
 
 	onDownloadProgress := func(p DownloadProgress) {
 		if !isStale() {
@@ -875,12 +899,13 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.setDownloadProgress(nil)
 		}
 	}
-	failStart := func(err error) (TunnelSnapshot, error) {
+	failStart := func(err error) (TunnelSnapshot, error, bool) {
 		cancel()
-		if !isStale() {
+		stale := isStale()
+		if !stale {
 			m.setError(mode, resolved, err)
 		}
-		return m.Snapshot(), err
+		return m.Snapshot(), err, stale
 	}
 
 	var cmd *exec.Cmd
@@ -908,21 +933,15 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		if IsAndroidRuntime() {
 			qt, err := provisionCloudflareQuickTunnel(ctx)
 			if err != nil {
-				cancel()
-				m.setError(mode, resolved, err)
-				return m.Snapshot(), err
+				return failStart(err)
 			}
 			cfgPath, err := writeCloudflareQuickFiles(st.ArtifactDir, qt, st.Port)
 			if err != nil {
-				cancel()
-				m.setError(mode, resolved, err)
-				return m.Snapshot(), err
+				return failStart(err)
 			}
 			edges, err := resolveCloudflareEdgeAddrs(ctx)
 			if err != nil {
-				cancel()
-				m.setError(mode, resolved, err)
-				return m.Snapshot(), err
+				return failStart(err)
 			}
 			args := []string{"tunnel", "--config", cfgPath, "--protocol", "http2", "--edge-ip-version", "4", "--no-autoupdate"}
 			for _, edge := range edges {
@@ -956,9 +975,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		if IsAndroidRuntime() {
 			edges, err := resolveCloudflareEdgeAddrs(ctx)
 			if err != nil {
-				cancel()
-				m.setError(mode, resolved, err)
-				return m.Snapshot(), err
+				return failStart(err)
 			}
 			args = append(args, "--protocol", "http2", "--edge-ip-version", "4")
 			for _, edge := range edges {
@@ -973,7 +990,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			cmd.Dir = st.ArtifactDir
 		}
 		cmd.Env = env
-		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.CFHostname, "https://"), "http://")
+		readyURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.CFHostname, "https://"), "http://")
 
 	case "frp_custom":
 		if merged.FRPServer == "" || merged.FRPDomain == "" {
@@ -988,9 +1005,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		tomlPath := filepath.Join(st.ArtifactDir, "frpc.toml")
 		_ = os.MkdirAll(filepath.Dir(tomlPath), 0o700)
 		if err := os.WriteFile(tomlPath, []byte(toml), 0o600); err != nil {
-			cancel()
-			m.setError(mode, resolved, err)
-			return m.Snapshot(), err
+			return failStart(err)
 		}
 		cmd = exec.CommandContext(ctx, bin, "-c", tomlPath)
 		cmd.Env = cleanTunnelEnv()
@@ -1083,7 +1098,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.mu.Unlock()
 			_ = host.Close()
 			cancel()
-			return m.Snapshot(), context.Canceled
+			return m.Snapshot(), context.Canceled, true
 		}
 		snap := host.Snapshot()
 		m.p2pHost = host
@@ -1106,13 +1121,10 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			cs.QuickTunnel = false
 			cs.PublicMcpURL = snap.ConnectURI
 		})
-		return m.Snapshot(), nil
+		return m.Snapshot(), nil, false
 
 	default:
-		cancel()
-		err := fmt.Errorf(i18n.T("tunnel.err.unsupported_mode"), resolved)
-		m.setError(mode, resolved, err)
-		return m.Snapshot(), err
+		return failStart(fmt.Errorf(i18n.T("tunnel.err.unsupported_mode"), resolved))
 	}
 
 	// Keep the most recent child output so that if the tunnel client dies we can
@@ -1132,9 +1144,17 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 		outMu.Unlock()
 	}
 
+	var cfTracker *cloudflaredLineTracker
+	if resolved == "cloudflare_quick" || resolved == "cloudflare_auth" {
+		cfTracker = newCloudflaredLineTracker(readyURL)
+	}
+
 	urlCh := make(chan string, 1)
 	exitCh := make(chan struct{})
 	handleLine := func(line string) {
+		if isStale() {
+			return
+		}
 		record(line)
 		if isTsfunnelCertReadyEvent(line) {
 			m.mu.Lock()
@@ -1147,15 +1167,18 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			}
 			m.mu.Unlock()
 		}
-		if readyURL != "" && strings.Contains(line, "Registered tunnel connection") {
-			select {
-			case urlCh <- readyURL:
-			default:
+		if cfTracker != nil {
+			if u, ready := cfTracker.Feed(line); ready {
+				select {
+				case urlCh <- u:
+				default:
+				}
+				m.applyConnectedURL(mode, resolved, u)
 			}
-			m.applyConnectedURL(mode, resolved, readyURL)
+			return
 		}
 		if match := tunnelHTTPSURLRe.FindString(line); match != "" {
-			if strings.Contains(match, "trycloudflare.com") || strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
+			if strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
 				u := strings.TrimRight(match, "/")
 				select {
 				case urlCh <- u:
@@ -1194,7 +1217,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	if isStale() || ctx.Err() != nil {
 		cancel()
-		return m.Snapshot(), context.Canceled
+		return m.Snapshot(), context.Canceled, true
 	}
 
 	if builtinSSHSpec != nil {
@@ -1207,7 +1230,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			m.mu.Unlock()
 			tun.Close()
 			cancel()
-			return m.Snapshot(), context.Canceled
+			return m.Snapshot(), context.Canceled, true
 		}
 		m.builtinSSH = tun
 		m.cancel = cancel
@@ -1246,7 +1269,7 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			}
 			release()
 			cancel()
-			return m.Snapshot(), context.Canceled
+			return m.Snapshot(), context.Canceled, true
 		}
 		m.cmd = cmd
 		m.cancel = cancel
@@ -1287,29 +1310,61 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 
 	if fixedURL != "" {
 		m.applyConnectedURL(mode, resolved, strings.TrimRight(fixedURL, "/"))
-		return m.Snapshot(), nil
+		return m.Snapshot(), nil, false
+	}
+
+	waitTimeout := 25 * time.Second
+	if mode == "auto" && resolved == "cloudflare_quick" {
+		waitTimeout = 15 * time.Second
 	}
 
 	select {
 	case u := <-urlCh:
 		m.applyConnectedURL(mode, resolved, u)
-		return m.Snapshot(), nil
+		return m.Snapshot(), nil, false
 	case <-exitCh:
 		snap := m.Snapshot()
 		if snap.LastError != "" {
-			return snap, fmt.Errorf("%s", snap.LastError)
+			return snap, fmt.Errorf("%s", snap.LastError), isStale()
 		}
-		return snap, fmt.Errorf("%s", i18n.T("tunnel.err.process_exited_unexpected"))
-	case <-time.After(25 * time.Second):
+		return snap, fmt.Errorf("%s", i18n.T("tunnel.err.process_exited_unexpected")), isStale()
+	case <-time.After(waitTimeout):
+		var timeoutErr error
+		stale := false
 		m.mu.Lock()
-		if m.publicURL == "" {
-			m.lastError = i18n.T("tunnel.err.timeout")
+		stale = m.gen != myGen
+		if !stale && m.publicURL == "" {
+			if cfTracker != nil {
+				detail := cfTracker.LastError()
+				if detail == "" {
+					outMu.Lock()
+					if len(outTail) > 0 {
+						detail = outTail[len(outTail)-1]
+					}
+					outMu.Unlock()
+				}
+				if detail != "" {
+					m.lastError = i18n.T("tunnel.err.cf_edge_timeout", detail)
+				} else {
+					m.lastError = i18n.T("tunnel.err.timeout")
+				}
+				m.stopLocked()
+				m.status = "error"
+				timeoutErr = fmt.Errorf("%s", m.lastError)
+			} else {
+				m.lastError = i18n.T("tunnel.err.timeout")
+				if mode == "auto" {
+					m.stopLocked()
+					m.status = "error"
+					timeoutErr = fmt.Errorf("%s", m.lastError)
+				}
+			}
 		}
 		m.mu.Unlock()
-		return m.Snapshot(), nil
+		return m.Snapshot(), timeoutErr, stale
 	case <-parent.Done():
 		m.Stop()
-		return m.Snapshot(), parent.Err()
+		return m.Snapshot(), parent.Err(), true
 	}
 }
 
@@ -1348,6 +1403,55 @@ func (m *TunnelManager) setError(mode, resolved string, err error) {
 	m.download = nil
 	m.lastError = RedactProxyURL(err.Error())
 	m.mu.Unlock()
+}
+
+// cloudflaredLineTracker gates Cloudflare Tunnel readiness on an actual edge
+// registration ("Registered tunnel connection") rather than the initial
+// hostname banner, preventing false "connected" states that serve HTTP 530.
+type cloudflaredLineTracker struct {
+	mu          sync.Mutex
+	pendingURL  string
+	registered  bool
+	lastErrLine string
+}
+
+func newCloudflaredLineTracker(knownURL string) *cloudflaredLineTracker {
+	return &cloudflaredLineTracker{pendingURL: strings.TrimRight(strings.TrimSpace(knownURL), "/")}
+}
+
+// Feed inspects one cloudflared log line and returns (url, true) only after
+// both the tunnel URL and a live edge registration have been observed.
+func (t *cloudflaredLineTracker) Feed(line string) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if match := tunnelHTTPSURLRe.FindString(line); match != "" && strings.Contains(match, "trycloudflare.com") {
+		t.pendingURL = strings.TrimRight(match, "/")
+	}
+	if strings.Contains(line, "Registered tunnel connection") {
+		t.registered = true
+	}
+	if isCloudflaredErrorLine(line) {
+		t.lastErrLine = strings.TrimSpace(RedactProxyURL(line))
+	}
+	if t.registered && t.pendingURL != "" {
+		return t.pendingURL, true
+	}
+	return "", false
+}
+
+func (t *cloudflaredLineTracker) LastError() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lastErrLine
+}
+
+func isCloudflaredErrorLine(line string) bool {
+	return strings.Contains(line, " ERR ") ||
+		strings.Contains(line, "Unable to establish connection") ||
+		strings.Contains(line, "Serve tunnel error") ||
+		strings.Contains(line, "Failed to dial") ||
+		strings.Contains(line, "TLS handshake")
 }
 
 // BuildFRPCConfig normalizes the FRP custom domain and renders a frpc.toml

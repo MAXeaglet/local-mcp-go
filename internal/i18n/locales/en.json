@@ -68,6 +68,7 @@
   "api.err.path_empty": "Path cannot be empty",
   "api.err.path_not_found": "Target path does not exist: %s",
   "api.err.restart_unsupported": "Auto-restart is not supported in the current run mode; please restart manually",
+  "api.err.shutdown_unsupported": "Shutdown is not supported in the current run mode; please quit the client manually",
 
   "tunnel.provider.auto": "Auto",
   "tunnel.provider.frp_custom": "Custom FRP",
@@ -87,6 +88,7 @@
   "tunnel.err.process_exited": "Tunnel process exited: %s",
   "tunnel.err.process_exited_unexpected": "Tunnel process exited unexpectedly",
   "tunnel.err.timeout": "Timed out waiting for public URL (25s); tunnel is still retrying in the background",
+  "tunnel.err.cf_edge_timeout": "Cloudflare tunnel could not connect to edge (port 7844 may be blocked by proxy/firewall); bypass proxy for cloudflared or switch tunnel provider: %s",
 
   "updater.err.check_failed": "Update check failed: %s",
   "updater.err.download_failed": "Failed to download update package: %w",

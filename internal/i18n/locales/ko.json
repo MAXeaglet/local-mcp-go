@@ -68,6 +68,7 @@
   "api.err.path_empty": "경로는 비어 있을 수 없습니다",
   "api.err.path_not_found": "대상 경로가 존재하지 않습니다: %s",
   "api.err.restart_unsupported": "현재 실행 모드에서는 자동 재시작을 지원하지 않습니다. 수동으로 재시작하세요",
+  "api.err.shutdown_unsupported": "현재 실행 모드에서는 클라이언트 종료를 지원하지 않습니다. 수동으로 종료하세요",
 
   "tunnel.provider.auto": "자동 선택",
   "tunnel.provider.frp_custom": "사용자 지정 FRP",
@@ -87,6 +88,7 @@
   "tunnel.err.process_exited": "터널 프로세스 종료: %s",
   "tunnel.err.process_exited_unexpected": "터널 프로세스가 예기치 않게 종료되었습니다",
   "tunnel.err.timeout": "공용 주소 대기 시간 초과(25초), 백그라운드에서 계속 연결 시도 중",
+  "tunnel.err.cf_edge_timeout": "Cloudflare 터널이 엣지 서버에 연결하지 못했습니다(포트 7844가 프록시/방화벽에 차단되었을 수 있습니다). cloudflared를 직결로 설정하거나 다른 터널로 전환하세요: %s",
 
   "updater.err.check_failed": "업데이트 확인 실패: %s",
   "updater.err.download_failed": "업데이트 패키지 다운로드 실패: %w",

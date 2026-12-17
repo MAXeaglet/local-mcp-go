@@ -6,7 +6,8 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 
-VERSION="${VERSION:-${GITHUB_REF_NAME#v}}"
+_REF_NAME="${GITHUB_REF_NAME:-}"
+VERSION="${VERSION:-${_REF_NAME#v}}"
 VERSION="${VERSION:-0.2.35-go}"
 ICON_PNG="internal/ui/public/favicon.png"
 
@@ -114,10 +115,16 @@ build_icns() {
 ICNS_TMP="$(mktemp -d)/AppIcon.icns"
 build_icns "${ICNS_TMP}"
 
+mkdir -p dist
+
 for arch in arm64 amd64; do
   BIN="dist/localmcp-darwin-${arch}"
-  if [ ! -f "${BIN}" ]; then
-    echo "Skipping ${arch}: ${BIN} not found (run scripts/build-all.sh first)."
+  if [ "${SKIP_GO_BUILD:-0}" != "1" ] && command -v go >/dev/null 2>&1; then
+    echo "Building darwin/${arch} (CGO_ENABLED=1) -> ${BIN}"
+    CGO_ENABLED=1 GOOS=darwin GOARCH="${arch}" MACOSX_DEPLOYMENT_TARGET=12.0 \
+      go build -trimpath -ldflags="-s -w" -o "${BIN}" ./cmd/localmcp
+  elif [ ! -f "${BIN}" ]; then
+    echo "Skipping ${arch}: ${BIN} not found and 'go' is unavailable."
     continue
   fi
 
@@ -153,8 +160,6 @@ for arch in arm64 amd64; do
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
-  <key>LSUIElement</key>
-  <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

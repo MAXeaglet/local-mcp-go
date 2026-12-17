@@ -68,6 +68,7 @@
   "api.err.path_empty": "パスを入力してください",
   "api.err.path_not_found": "指定されたパスが存在しません: %s",
   "api.err.restart_unsupported": "現在の実行モードでは自動再起動に対応していません。手動で再起動してください",
+  "api.err.shutdown_unsupported": "現在の実行モードでは終了に対応していません。手動で終了してください",
 
   "tunnel.provider.auto": "自動選択",
   "tunnel.provider.frp_custom": "カスタム FRP",
@@ -87,6 +88,7 @@
   "tunnel.err.process_exited": "トンネルプロセスが終了しました: %s",
   "tunnel.err.process_exited_unexpected": "トンネルプロセスが予期せず終了しました",
   "tunnel.err.timeout": "公開 URL の取得がタイムアウトしました（25秒）。バックグラウンドで接続を再試行中です",
+  "tunnel.err.cf_edge_timeout": "Cloudflare トンネルがエッジに接続できません（ポート 7844 がプロキシやファイアウォールで遮断されている可能性があります）。cloudflared を直接接続にするか別のトンネルに切り替えてください: %s",
 
   "updater.err.check_failed": "更新の確認に失敗しました: %s",
   "updater.err.download_failed": "更新パッケージのダウンロードに失敗しました: %w",

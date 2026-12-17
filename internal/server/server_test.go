@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/x500x/local-mcp-go/internal/core"
 	"github.com/x500x/local-mcp-go/internal/server"
@@ -946,6 +947,129 @@ func TestFilesystemEdgeFixesAndPortProxyRawPath(t *testing.T) {
 	}
 	if proxyRec.Header().Get("Content-Encoding") == "gzip" {
 		t.Fatalf("expected /p/ proxy route to bypass outer gzip wrapper")
+	}
+}
+
+func TestAdminShutdownEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := core.NewRuntimeConfigWithOverrides(tmp, map[string]string{
+		"SECRET_KEY": "shutdown-test-key",
+	})
+	srv := server.New(cfg)
+	defer srv.Close()
+	h := srv.Handler()
+
+	// Unauthenticated request must be rejected.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/ui/admin/shutdown", nil)
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated shutdown status = %d, want 401", unauthRec.Code)
+	}
+
+	// Without a registered shutdown hook, returns 400.
+	core.SetShutdownHook(nil)
+	noHookReq := httptest.NewRequest(http.MethodPost, "/api/ui/admin/shutdown?secret-key=shutdown-test-key", nil)
+	noHookRec := httptest.NewRecorder()
+	h.ServeHTTP(noHookRec, noHookReq)
+	if noHookRec.Code != http.StatusBadRequest {
+		t.Fatalf("no-hook shutdown status = %d, want 400", noHookRec.Code)
+	}
+
+	// With a registered hook, returns 200 and invokes hook asynchronously.
+	called := make(chan struct{}, 1)
+	core.SetShutdownHook(func() {
+		select {
+		case called <- struct{}{}:
+		default:
+		}
+	})
+	defer core.SetShutdownHook(nil)
+
+	okReq := httptest.NewRequest(http.MethodPost, "/api/ui/admin/shutdown?secret-key=shutdown-test-key", nil)
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("shutdown status = %d, want 200 (body=%s)", okRec.Code, okRec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(okRec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode shutdown json: %v", err)
+	}
+	if payload["ok"] != true || payload["shuttingDown"] != true {
+		t.Fatalf("unexpected shutdown payload: %v", payload)
+	}
+	select {
+	case <-called:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown hook was not invoked")
+	}
+}
+
+func TestAdminPresenceTracking(t *testing.T) {
+	dir := t.TempDir()
+	cfg := core.NewRuntimeConfigWithOverrides(dir, map[string]string{
+		"SECRET_KEY":        "presence-test-key",
+		"CONNECTION_MODE":   "local",
+		"TUNNEL_MODE":       "local",
+		"AUTO_OPEN_BROWSER": "0",
+	})
+	srv := server.New(cfg)
+	defer srv.Close()
+
+	if srv.UIRouter.HasActiveAdminClients() {
+		t.Fatal("expected no active admin clients initially")
+	}
+
+	h := srv.Handler()
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	req1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/api/ui/admin/presence?secret-key=presence-test-key", nil).WithContext(ctx1)
+	req1.RemoteAddr = "127.0.0.1:54321"
+	rec1 := httptest.NewRecorder()
+	done1 := make(chan struct{})
+	go func() {
+		h.ServeHTTP(rec1, req1)
+		close(done1)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !srv.UIRouter.HasActiveAdminClients() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !srv.UIRouter.HasActiveAdminClients() {
+		cancel1()
+		t.Fatal("expected HasActiveAdminClients=true while presence SSE is connected")
+	}
+
+	// Closing the client connection drops active count back to 0.
+	cancel1()
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("presence SSE handler did not exit on client cancel")
+	}
+	if srv.UIRouter.HasActiveAdminClients() {
+		t.Fatal("expected HasActiveAdminClients=false after client disconnect")
+	}
+
+	// Server.Close() must also terminate active presence streams immediately.
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/api/ui/admin/presence?secret-key=presence-test-key", nil)
+	req2.RemoteAddr = "127.0.0.1:54322"
+	rec2 := httptest.NewRecorder()
+	done2 := make(chan struct{})
+	go func() {
+		h.ServeHTTP(rec2, req2)
+		close(done2)
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for !srv.UIRouter.HasActiveAdminClients() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	srv.Close()
+	select {
+	case <-done2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("presence SSE handler did not exit on srv.Close()")
 	}
 }
 

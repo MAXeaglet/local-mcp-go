@@ -132,6 +132,63 @@ func TestTsfunnelCertReadyAndRetryDelay(t *testing.T) {
 	}
 }
 
+func TestCloudflaredLineTrackerRequiresEdgeRegistration(t *testing.T) {
+	tr := newCloudflaredLineTracker("")
+
+	// Hostname banner alone must NOT mark the tunnel ready (prevents HTTP 530 false-connected state).
+	if u, ok := tr.Feed("2026-12-17T16:52:34Z INF |  https://example-quick.trycloudflare.com  |"); ok || u != "" {
+		t.Fatalf("expected not ready before Registered tunnel connection, got (%q, %v)", u, ok)
+	}
+
+	// Edge TLS failure is captured for user-facing error reporting and stays unready.
+	errLine := `2026-12-17T16:52:34Z ERR Unable to establish connection with Cloudflare edge error="TLS handshake with edge error: EOF" connIndex=0 ip=198.18.1.101`
+	if u, ok := tr.Feed(errLine); ok || u != "" {
+		t.Fatalf("expected not ready after edge error, got (%q, %v)", u, ok)
+	}
+	if !strings.Contains(tr.LastError(), "TLS handshake with edge error: EOF") {
+		t.Fatalf("LastError() = %q, want TLS handshake error", tr.LastError())
+	}
+
+	// Once edge connection actually registers, tracker emits the exact base URL.
+	if u, ok := tr.Feed("2026-12-17T16:52:40Z INF Registered tunnel connection connIndex=0 location=hkg01"); !ok || u != "https://example-quick.trycloudflare.com" {
+		t.Fatalf("expected ready URL after registration, got (%q, %v)", u, ok)
+	}
+
+	// Reversed order: registration before URL banner also works.
+	trRev := newCloudflaredLineTracker("")
+	if u, ok := trRev.Feed("INF Registered tunnel connection connIndex=0"); ok || u != "" {
+		t.Fatalf("expected not ready before URL known, got (%q, %v)", u, ok)
+	}
+	if u, ok := trRev.Feed("INF |  https://reversed-order.trycloudflare.com/  |"); !ok || u != "https://reversed-order.trycloudflare.com" {
+		t.Fatalf("expected ready URL in reversed order, got (%q, %v)", u, ok)
+	}
+
+	// Named tunnel (known URL) waits for Registered tunnel connection.
+	trNamed := newCloudflaredLineTracker("https://mcp.example.com/")
+	if u, ok := trNamed.Feed("INF Starting tunnel tunnelID=abc"); ok || u != "" {
+		t.Fatalf("named tunnel should wait for edge registration, got (%q, %v)", u, ok)
+	}
+	if u, ok := trNamed.Feed("INF Registered tunnel connection connIndex=0"); !ok || u != "https://mcp.example.com" {
+		t.Fatalf("named tunnel ready = (%q, %v), want (https://mcp.example.com, true)", u, ok)
+	}
+}
+
+func TestAutoTunnelProvidersIncludesSSHFallbacks(t *testing.T) {
+	providers := autoTunnelProviders(t.TempDir())
+	if len(providers) < 3 {
+		t.Fatalf("expected at least 3 auto fallback providers, got %v", providers)
+	}
+	seen := make(map[string]bool, len(providers))
+	for _, p := range providers {
+		seen[p] = true
+	}
+	for _, want := range []string{"cloudflare_quick", "tunnl_gg", "localhost_run"} {
+		if !seen[want] {
+			t.Fatalf("expected %q in autoTunnelProviders=%v", want, providers)
+		}
+	}
+}
+
 func TestWriteCloudflareQuickFiles(t *testing.T) {
 	dir := t.TempDir()
 	creds := quickTunnelCredentials{

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -51,7 +52,7 @@ Options:
   --full-control              Enable write, shell, screenshot, open, gui, and agent tools
   --local-only                Loopback only (alias for --tunnel local)
   --tunnel MODE               auto|local|p2p_direct|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom|tailscale_funnel
-  --tray                      Run lightweight system tray icon (default: enabled on Windows)
+  --tray                      Run lightweight system tray icon (default: enabled on Windows and macOS)
   --no-tray                   Disable system tray icon
   --hide-window               Hide the Windows console window while running
   --hide-task-windows         Hide windows spawned during tasks on Windows (default: enabled)
@@ -341,7 +342,7 @@ func main() {
 		*enableTray = true
 		*openAdmin = true
 	}
-	if runtime.GOOS == "windows" && (cmd == "start" || cmd == "tray") && !*noTray {
+	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && (cmd == "start" || cmd == "tray") && !*noTray {
 		*enableTray = true
 	}
 
@@ -464,17 +465,35 @@ func main() {
 	defer cancel()
 
 	var restartRequested atomic.Bool
+	var shutdownRequested atomic.Bool
 	core.SetRestartHook(func() {
+		if shutdownRequested.Load() {
+			return
+		}
 		if restartRequested.CompareAndSwap(false, true) {
 			time.Sleep(350 * time.Millisecond)
+			cancel()
+		}
+	})
+	core.SetShutdownHook(func() {
+		if shutdownRequested.CompareAndSwap(false, true) {
+			restartRequested.Store(false)
+			time.Sleep(200 * time.Millisecond)
 			cancel()
 		}
 	})
 
 	// Start HTTP server immediately; start configured tunnel asynchronously so
 	// port 8787 and /admin are reachable right away without blocking on network/tunnel setup.
-	defer srv.Close()
-	defer srv.Tunnel.Stop()
+	var cleanupOnce sync.Once
+	cleanupResources := func() {
+		cleanupOnce.Do(func() {
+			srv.Tunnel.Stop()
+			srv.Close()
+			cli.ClearRuntimeState(workDir)
+		})
+	}
+	defer cleanupResources()
 	st := cfg.State()
 	tMode := st.TunnelMode
 	if st.ConnectionMode == "local" {
@@ -527,6 +546,7 @@ func main() {
 		writeRuntime()
 		printBanner()
 		if shouldOpen {
+			tray.MarkAdminOpened()
 			go func() {
 				_ = tools.OpenInOS(adminURL)
 			}()
@@ -586,8 +606,6 @@ func main() {
 			}()
 		}
 	}
-	defer cli.ClearRuntimeState(workDir)
-
 	if *enableTray {
 		go func() {
 			if err := srv.StartWithReady(ctx, onServerReady); err != nil {
@@ -596,8 +614,9 @@ func main() {
 			}
 		}()
 		tray.Run(ctx, tray.Config{
-			Tooltip:  fmt.Sprintf("LocalMCP Go (%s)", st.DeviceID),
-			AdminURL: func() string { return localBase + "/admin?secret-key=" + cfg.State().SecretKey },
+			Tooltip:        fmt.Sprintf("LocalMCP Go (%s)", st.DeviceID),
+			AdminURL:       func() string { return localBase + "/admin?secret-key=" + cfg.State().SecretKey },
+			HasActiveAdmin: srv.UIRouter.HasActiveAdminClients,
 			ConnectorMcpURL: func() string {
 				cs := cfg.State()
 				if cs.PublicMcpURL != "" {
@@ -624,7 +643,9 @@ func main() {
 				})
 				_ = cfg.PersistToEnv()
 			},
-			OnQuit: cancel,
+			OnQuit:            cancel,
+			OnBeforeTerminate: cleanupResources,
+			ShowDockIcon:      detectShowDockIcon(*hideWindowFlag),
 		})
 	} else {
 		if err := srv.StartWithReady(ctx, onServerReady); err != nil {

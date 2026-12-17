@@ -174,7 +174,16 @@ body{
   display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;
   font-size:12px;font-weight:500;background:var(--ok-bg);color:var(--ok);white-space:nowrap;
 }
+.status-pill.offline{background:var(--err-bg);color:var(--err);border:1px solid var(--err-border)}
 .status-dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.shutdown-banner{
+  display:none;align-items:center;gap:12px;padding:12px 16px;margin-bottom:16px;
+  border-radius:var(--radius);background:var(--err-bg);border:1px solid var(--err-border);
+  color:var(--err);font-size:13.5px;font-weight:500;
+}
+.shutdown-banner.show{display:flex}
+.shutdown-banner svg{flex:none}
+.shutdown-banner .sub{font-weight:400;color:var(--text-2);font-size:12.5px;margin-top:2px}
 .topbar-right{display:flex;align-items:center;gap:8px;flex:none}
 
 .content{width:100%;max-width:960px;margin:0 auto;padding:24px 28px 56px}
@@ -237,6 +246,18 @@ body{
 .btn.primary:hover{background:var(--accent-hover)}
 .btn.danger{color:var(--err);border-color:var(--err-border);background:transparent}
 .btn.danger:hover{background:var(--err-bg)}
+.btn.danger-solid{
+  background:#dc2626;color:#ffffff;border-color:#b91c1c;
+  box-shadow:0 1px 2px rgba(220,38,38,.22);
+}
+.btn.danger-solid:hover{background:#b91c1c;border-color:#991b1b}
+.btn.danger-solid:focus-visible{outline:2px solid #ef4444;outline-offset:2px}
+@media(prefers-color-scheme:dark){
+  :root:not([data-theme="light"]) .btn.danger-solid{background:#dc2626;border-color:#ef4444;color:#ffffff}
+  :root:not([data-theme="light"]) .btn.danger-solid:hover{background:#ef4444;border-color:#f87171}
+}
+:root[data-theme="dark"] .btn.danger-solid{background:#dc2626;border-color:#ef4444;color:#ffffff}
+:root[data-theme="dark"] .btn.danger-solid:hover{background:#ef4444;border-color:#f87171}
 .btn.copied{color:var(--ok);border-color:var(--ok);background:var(--ok-bg)}
 .btn.sm{height:28px;padding:0 10px;font-size:12px}
 .btn.icon{width:32px;padding:0}
@@ -568,7 +589,7 @@ tr:hover td{background:var(--surface-2)}
     <header class="topbar">
       <div class="topbar-left">
         <h1 class="page-title" id="topTitle">概览与接入</h1>
-        <span class="status-pill"><span class="status-dot"></span><span>运行中</span></span>
+        <span class="status-pill" id="serverStatusPill"><span class="status-dot"></span><span id="serverStatusText">运行中</span></span>
       </div>
       <div class="topbar-right">
         <span class="tag hide-sm" id="saveStatusTag" title="所有修改会自动持久化到 .env，按 Ctrl+S 可立即强制保存">自动保存</span>
@@ -579,6 +600,10 @@ tr:hover td{background:var(--surface-2)}
         <button class="btn sm hide-sm" onclick="reloadCfg()" title="从磁盘 .env 重新加载配置">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           <span>热重载</span>
+        </button>
+        <button class="btn sm danger-solid" id="topShutdownBtn" onclick="confirmShutdownClient()" title="立即关闭 LocalMCP 客户端并停止服务">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+          <span id="topShutdownText">关闭客户端</span>
         </button>
       </div>
     </header>
@@ -597,6 +622,13 @@ tr:hover td{background:var(--surface-2)}
     </div>
 
     <main class="content">
+      <div class="shutdown-banner" id="shutdownBanner" role="alert">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        <div>
+          <div id="shutdownBannerTitle">LocalMCP 客户端已关闭</div>
+          <div class="sub" id="shutdownBannerDesc">本地 MCP 服务与公网隧道已停止。如需继续使用，请重新点击应用图标启动。</div>
+        </div>
+      </div>
       <!-- 1. Overview -->
       <section class="section active" id="sec-overview">
         <div class="sec-head">
@@ -3007,6 +3039,64 @@ function confirmRestartServer() {
   });
 }
 
+let adminPresenceES = null;
+function connectAdminPresence() {
+  if (state.clientStopped || adminPresenceES || typeof EventSource === 'undefined') return;
+  try {
+    const es = new EventSource('/api/ui/admin/presence');
+    adminPresenceES = es;
+    es.onerror = () => {
+      if (state.clientStopped) closeAdminPresence();
+    };
+  } catch (_) {}
+}
+function closeAdminPresence() {
+  if (!adminPresenceES) return;
+  try { adminPresenceES.close(); } catch (_) {}
+  adminPresenceES = null;
+}
+window.addEventListener('pagehide', closeAdminPresence);
+window.addEventListener('beforeunload', closeAdminPresence);
+
+function markClientStopped() {
+  state.clientStopped = true;
+  closeAdminPresence();
+  clearInterval(state.autoTimer);
+  clearTimeout(state.slowTimer);
+  const pill = document.getElementById('serverStatusPill');
+  const pillText = document.getElementById('serverStatusText');
+  if (pill) pill.classList.add('offline');
+  if (pillText) pillText.textContent = t('已关闭');
+  const btn = document.getElementById('topShutdownBtn');
+  const btnText = document.getElementById('topShutdownText');
+  if (btn) btn.disabled = true;
+  if (btnText) btnText.textContent = t('已关闭');
+  const banner = document.getElementById('shutdownBanner');
+  if (banner) banner.classList.add('show');
+}
+
+function confirmShutdownClient() {
+  if (state.clientStopped) return;
+  openConfirm(
+    '关闭 LocalMCP 客户端',
+    '关闭后将立即停止本地 MCP 服务、断开公网隧道并退出客户端（图标消失且服务不可用）；重新打开应用图标即可恢复使用。',
+    async () => {
+      const btn = document.getElementById('topShutdownBtn');
+      if (btn) btn.disabled = true;
+      try {
+        await api('/api/ui/admin/shutdown', { method: 'POST' });
+        markClientStopped();
+        toast('客户端已关闭，服务已停止');
+        setTimeout(() => { try { window.close(); } catch (_) {} }, 500);
+      } catch (err) {
+        if (btn && !state.clientStopped) btn.disabled = false;
+        toast(err.message || '关闭客户端失败', true);
+      }
+    },
+    '确认关闭'
+  );
+}
+
 function waitForServerBackOnline() {
   let tries = 0;
   const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
@@ -3078,9 +3168,11 @@ function renderLogs() {
 }
 
 async function loadAll(showToast) {
+  if (state.clientStopped) return;
   try {
     const data = await api('/api/ui/admin/state');
     if (!data) return;
+    connectAdminPresence();
     state.data = data;
     state.uptimeBase = Number(data.uptimeSeconds || 0);
     state.uptimeFetchedAt = Date.now();
@@ -4881,7 +4973,7 @@ document.querySelectorAll('#themeSeg button').forEach(b => b.addEventListener('c
 setTheme(localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto');
 
 setInterval(() => {
-  if (!state.data) return;
+  if (!state.data || state.clientStopped) return;
   const elapsed = (Date.now() - state.uptimeFetchedAt) / 1000;
   document.getElementById('mUptime').textContent = formatUptime(state.uptimeBase + elapsed);
 }, 1000);

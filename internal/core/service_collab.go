@@ -114,7 +114,7 @@ func InstallAutostart(workDir string) (string, error) {
 <key>ProgramArguments</key><array><string>%s</string><string>start</string><string>--no-open</string></array>
 <key>WorkingDirectory</key><string>%s</string>
 <key>RunAtLoad</key><true/>
-<key>KeepAlive</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict></plist>
 `, html.EscapeString(exe), html.EscapeString(workDir))
 		if err := os.WriteFile(p, []byte(plist), 0o644); err != nil {

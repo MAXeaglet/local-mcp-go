@@ -1,22 +1,10 @@
-//go:build !windows
+//go:build !windows && !(darwin && cgo)
 
 package tray
 
 import "context"
 
-// Config configures the system tray (Windows native implementation; no-op wait on other OS).
-type Config struct {
-	Tooltip         string
-	AdminURL        func() string
-	ConnectorMcpURL func() string
-	IsWindowVisible     func() bool
-	OnToggleWindow      func()
-	IsHideTaskWindows   func() bool
-	OnToggleTaskWindows func()
-	OnQuit              func()
-}
-
-// Run blocks until ctx is canceled on non-Windows platforms.
+// Run blocks until ctx is canceled on platforms without a native tray implementation.
 func Run(ctx context.Context, _ Config) {
 	<-ctx.Done()
 }

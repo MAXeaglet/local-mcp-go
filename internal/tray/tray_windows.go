@@ -113,18 +113,6 @@ type msg struct {
 	Pt      point
 }
 
-// Config configures the lightweight Windows system tray.
-type Config struct {
-	Tooltip         string
-	AdminURL        func() string
-	ConnectorMcpURL func() string
-	IsWindowVisible     func() bool
-	OnToggleWindow      func()
-	IsHideTaskWindows   func() bool
-	OnToggleTaskWindows func()
-	OnQuit              func()
-}
-
 // Run starts a lightweight Win32 system tray icon (zero CGo) and blocks until quit or ctx cancel.
 func Run(ctx context.Context, cfg Config) {
 	runtime.LockOSThread()

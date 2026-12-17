@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/x500x/local-mcp-go/internal/agents"
@@ -50,6 +51,10 @@ type Router struct {
 	slowCache      adminSlowSnapshot
 	slowRefreshing bool
 	slowEvictTimer *time.Timer
+
+	adminPresence atomic.Int64
+	closeOnce     sync.Once
+	closeCh       chan struct{}
 }
 
 // NewRouter creates a UI Router with zero eager background scans until /admin is visited.
@@ -72,7 +77,22 @@ func NewRouter(
 		shares:         shares,
 		upstreams:      upstreams,
 		onToolsChanged: onToolsChanged,
+		closeCh:        make(chan struct{}),
 	}
+}
+
+// Close terminates any active /admin presence SSE streams so HTTP shutdown does not block.
+func (u *Router) Close() {
+	u.closeOnce.Do(func() {
+		if u.closeCh != nil {
+			close(u.closeCh)
+		}
+	})
+}
+
+// HasActiveAdminClients reports whether at least one /admin browser tab currently holds an open presence stream.
+func (u *Router) HasActiveAdminClients() bool {
+	return u.adminPresence.Load() > 0
 }
 
 // SetMasking attaches a privacy masking manager to the UI router.
@@ -310,6 +330,36 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "authenticated": true, "deviceId": s.DeviceID}, nil)
 
 	// Browser Management Console (/admin) APIs
+	case r.Method == http.MethodGet && p == "/api/ui/admin/presence":
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Streaming unsupported"}, nil)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		u.adminPresence.Add(1)
+		defer u.adminPresence.Add(-1)
+		_, _ = io.WriteString(w, ": connected\n\n")
+		flusher.Flush()
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-u.closeCh:
+				return
+			case <-ticker.C:
+				if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+
 	case r.Method == http.MethodGet && p == "/api/ui/admin/state":
 		mcpURL := fmt.Sprintf("http://127.0.0.1:%d%s?secret-key=%s", s.Port, s.McpPath, s.SecretKey)
 		if s.PublicMcpURL != "" {
@@ -1321,6 +1371,13 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true}, nil)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/shutdown":
+		if !core.TriggerShutdown() {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": t("api.err.shutdown_unsupported")}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "shuttingDown": true}, nil)
 
 	default:
 		core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Unknown UI API endpoint: " + p}, nil)

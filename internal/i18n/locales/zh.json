@@ -68,6 +68,7 @@
   "api.err.path_empty": "路径不能为空",
   "api.err.path_not_found": "目标路径不存在: %s",
   "api.err.restart_unsupported": "当前运行模式不支持自动重启，请手动重启进程",
+  "api.err.shutdown_unsupported": "当前运行模式不支持远程关闭，请手动退出客户端",
 
   "tunnel.provider.auto": "自动选择",
   "tunnel.provider.frp_custom": "自定义 FRP",
@@ -87,6 +88,7 @@
   "tunnel.err.process_exited": "隧道进程已退出: %s",
   "tunnel.err.process_exited_unexpected": "隧道进程已意外退出",
   "tunnel.err.timeout": "等待公网地址超时（25s），隧道仍在后台尝试连接",
+  "tunnel.err.cf_edge_timeout": "Cloudflare 隧道无法连接边缘节点（7844 端口可能被代理或防火墙拦截），请将 cloudflared 设为直连或切换其他隧道：%s",
 
   "updater.err.check_failed": "检查更新失败：%s",
   "updater.err.download_failed": "下载更新包失败: %w",

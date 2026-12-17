@@ -68,6 +68,7 @@
   "api.err.path_empty": "Pfad darf nicht leer sein",
   "api.err.path_not_found": "Zielpfad existiert nicht: %s",
   "api.err.restart_unsupported": "Automatischer Neustart wird im aktuellen Modus nicht unterstützt; bitte manuell neu starten",
+  "api.err.shutdown_unsupported": "Das Beenden wird im aktuellen Modus nicht unterstützt; bitte den Client manuell beenden",
 
   "tunnel.provider.auto": "Automatisch",
   "tunnel.provider.frp_custom": "Benutzerdefiniertes FRP",
@@ -87,6 +88,7 @@
   "tunnel.err.process_exited": "Tunnel-Prozess beendet: %s",
   "tunnel.err.process_exited_unexpected": "Tunnel-Prozess unerwartet beendet",
   "tunnel.err.timeout": "Zeitüberschreitung beim Warten auf öffentliche URL (25s); Tunnel versucht weiterhin im Hintergrund zu verbinden",
+  "tunnel.err.cf_edge_timeout": "Cloudflare-Tunnel konnte keine Edge-Verbindung herstellen (Port 7844 wird ggf. durch Proxy/Firewall blockiert); Proxy für cloudflared umgehen oder anderen Tunnel wählen: %s",
 
   "updater.err.check_failed": "Update-Prüfung fehlgeschlagen: %s",
   "updater.err.download_failed": "Download des Update-Pakets fehlgeschlagen: %w",

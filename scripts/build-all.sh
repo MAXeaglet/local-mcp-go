@@ -5,8 +5,14 @@ mkdir -p dist
 
 build() {
   local os="$1" arch="$2" out="$3"
-  echo "Building ${os}/${arch} -> ${out}"
-  GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/localmcp
+  if [ "${os}" = "darwin" ] && [ "$(uname -s)" = "Darwin" ]; then
+    echo "Building ${os}/${arch} (CGO_ENABLED=1) -> ${out}"
+    CGO_ENABLED=1 GOOS="${os}" GOARCH="${arch}" MACOSX_DEPLOYMENT_TARGET=12.0 \
+      go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/localmcp
+  else
+    echo "Building ${os}/${arch} -> ${out}"
+    CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/localmcp
+  fi
 }
 
 build windows amd64 dist/localmcp-windows-amd64.exe

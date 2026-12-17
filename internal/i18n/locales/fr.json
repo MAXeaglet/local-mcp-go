@@ -68,6 +68,7 @@
   "api.err.path_empty": "Le chemin ne peut pas être vide",
   "api.err.path_not_found": "Le chemin cible n'existe pas : %s",
   "api.err.restart_unsupported": "Le redémarrage automatique n'est pas pris en charge dans ce mode ; veuillez redémarrer manuellement",
+  "api.err.shutdown_unsupported": "L'arrêt n'est pas pris en charge dans ce mode ; veuillez quitter le client manuellement",
 
   "tunnel.provider.auto": "Automatique",
   "tunnel.provider.frp_custom": "FRP personnalisé",
@@ -87,6 +88,7 @@
   "tunnel.err.process_exited": "Le processus du tunnel s'est arrêté : %s",
   "tunnel.err.process_exited_unexpected": "Le processus du tunnel s'est arrêté de manière inattendue",
   "tunnel.err.timeout": "Délai d'attente dépassé pour l'URL publique (25s) ; le tunnel continue de réessayer en arrière-plan",
+  "tunnel.err.cf_edge_timeout": "Le tunnel Cloudflare n'a pas pu se connecter au réseau edge (le port 7844 est peut-être bloqué par un proxy ou pare-feu) ; contournez le proxy pour cloudflared ou changez de tunnel : %s",
 
   "updater.err.check_failed": "Échec de la vérification des mises à jour : %s",
   "updater.err.download_failed": "Échec du téléchargement de la mise à jour : %w",

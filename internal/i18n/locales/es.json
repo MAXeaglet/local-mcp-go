@@ -68,6 +68,7 @@
   "api.err.path_empty": "La ruta no puede estar vacía",
   "api.err.path_not_found": "La ruta de destino no existe: %s",
   "api.err.restart_unsupported": "El reinicio automático no está disponible en el modo actual; reinicia manualmente",
+  "api.err.shutdown_unsupported": "El cierre no está disponible en el modo actual; cierra el cliente manualmente",
 
   "tunnel.provider.auto": "Automático",
   "tunnel.provider.frp_custom": "FRP personalizado",
@@ -87,6 +88,7 @@
   "tunnel.err.process_exited": "El proceso del túnel finalizó: %s",
   "tunnel.err.process_exited_unexpected": "El proceso del túnel finalizó inesperadamente",
   "tunnel.err.timeout": "Tiempo de espera agotado para la URL pública (25s); el túnel sigue intentando conectar en segundo plano",
+  "tunnel.err.cf_edge_timeout": "El túnel de Cloudflare no pudo conectar con el edge (el puerto 7844 puede estar bloqueado por un proxy o firewall); omite el proxy para cloudflared o cambia de túnel: %s",
 
   "updater.err.check_failed": "Error al comprobar actualizaciones: %s",
   "updater.err.download_failed": "Error al descargar el paquete de actualización: %w",

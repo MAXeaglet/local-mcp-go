@@ -72,6 +72,8 @@ var (
 	updaterBusy    bool
 	restartHookMu  sync.RWMutex
 	restartHookFn  func()
+	shutdownHookMu sync.RWMutex
+	shutdownHookFn func()
 )
 
 // SetRestartHook registers the process-level graceful restart callback (wired by cmd/localmcp/main.go).
@@ -86,6 +88,25 @@ func TriggerRestart() bool {
 	restartHookMu.RLock()
 	fn := restartHookFn
 	restartHookMu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	go fn()
+	return true
+}
+
+// SetShutdownHook registers the process-level graceful shutdown callback (wired by cmd/localmcp/main.go).
+func SetShutdownHook(fn func()) {
+	shutdownHookMu.Lock()
+	shutdownHookFn = fn
+	shutdownHookMu.Unlock()
+}
+
+// TriggerShutdown invokes the registered shutdown hook asynchronously if configured.
+func TriggerShutdown() bool {
+	shutdownHookMu.RLock()
+	fn := shutdownHookFn
+	shutdownHookMu.RUnlock()
 	if fn == nil {
 		return false
 	}

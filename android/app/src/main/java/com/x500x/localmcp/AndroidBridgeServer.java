@@ -12,6 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -153,10 +154,64 @@ public class AndroidBridgeServer {
                 int durSec = Math.max(1, Math.min(60, bodyJson.optInt("durationSeconds", 5)));
                 s.setSoTimeout(Math.max(15_000, durSec * 1_000 + 15_000));
                 handleAudioCapture(output, bodyJson, durSec);
+            } else if ("POST".equals(method) && "/install-apk".equals(path)) {
+                s.setSoTimeout(120_000);
+                handleInstallApk(output, bodyJson);
             } else {
                 writeJson(output, 404, new JSONObject().put("error", "not found: " + path));
             }
         } catch (Exception ignored) {}
+    }
+
+    private void handleInstallApk(OutputStream output, JSONObject body) throws Exception {
+        String rawPath = body.optString("path", "").trim();
+        if (rawPath.isEmpty()) {
+            writeJson(output, 400, new JSONObject().put("error", "path is required"));
+            return;
+        }
+        File updatesDir = new File(context.getCacheDir(), "updates");
+        File apkFile = new File(rawPath);
+        String dirCanon = updatesDir.getCanonicalPath() + File.separator;
+        String fileCanon = apkFile.getCanonicalPath();
+        if (!fileCanon.startsWith(dirCanon) || !apkFile.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            writeJson(output, 403, new JSONObject().put("error", "APK must be inside app cache/updates directory"));
+            return;
+        }
+        if (!apkFile.isFile() || apkFile.length() < 1024) {
+            writeJson(output, 404, new JSONObject().put("error", "APK file not found or invalid"));
+            return;
+        }
+
+        // Prefer silent install via Shizuku when authorized (streams APK over stdin so uid 2000 doesn't need cache read access).
+        if (ShizukuHelper.hasPermission()) {
+            try {
+                JSONObject res = ShizukuHelper.installApk(apkFile);
+                if (res.optBoolean("ok", false)) {
+                    writeJson(output, 200, new JSONObject()
+                        .put("ok", true)
+                        .put("method", "shizuku")
+                        .put("installed", true));
+                    return;
+                }
+            } catch (Exception ignored) {
+                // Fall through to system PackageInstaller UI.
+            }
+        }
+
+        // Fallback: launch Android's native PackageInstaller via ApkFileProvider content:// URI.
+        Uri apkUri = Uri.parse("content://" + context.getPackageName() + ".apkprovider/" + apkFile.getName());
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            context.startActivity(intent);
+            writeJson(output, 200, new JSONObject()
+                .put("ok", true)
+                .put("method", "intent")
+                .put("prompted", true));
+        } catch (Exception e) {
+            writeJson(output, 500, new JSONObject().put("error", "failed to launch APK installer: " + e.getMessage()));
+        }
     }
 
     private void handleOpen(OutputStream output, JSONObject body) throws Exception {

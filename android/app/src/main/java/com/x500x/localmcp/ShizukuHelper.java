@@ -4,8 +4,11 @@ import android.content.pm.PackageManager;
 import org.json.JSONObject;
 import rikka.shizuku.Shizuku;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
@@ -90,6 +93,60 @@ public final class ShizukuHelper {
             .put("timedOut", timedOut)
             .put("stdout", stdoutBuf.toString(StandardCharsets.UTF_8.name()))
             .put("stderr", stderrBuf.toString(StandardCharsets.UTF_8.name()));
+    }
+
+    public static JSONObject installApk(File apkFile) throws Exception {
+        if (!hasPermission()) {
+            throw new IllegalStateException("Shizuku is not authorized");
+        }
+        if (apkFile == null || !apkFile.isFile()) {
+            throw new IOException("APK file not found");
+        }
+        long size = apkFile.length();
+        Process proc = startShizukuProcess(
+            new String[]{"cmd", "package", "install", "-r", "-S", String.valueOf(size)},
+            null
+        );
+
+        ByteArrayOutputStream stdoutBuf = new ByteArrayOutputStream();
+        ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
+        Thread outThread = new Thread(() -> drainCapped(proc.getInputStream(), stdoutBuf, MAX_CAPTURE_BYTES), "shizuku-apk-out");
+        Thread errThread = new Thread(() -> drainCapped(proc.getErrorStream(), stderrBuf, MAX_CAPTURE_BYTES), "shizuku-apk-err");
+        outThread.start();
+        errThread.start();
+
+        try (FileInputStream fis = new FileInputStream(apkFile);
+             OutputStream stdin = proc.getOutputStream()) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                stdin.write(buf, 0, n);
+            }
+            stdin.flush();
+        } catch (IOException ignored) {
+            // Process may exit early on error; capture exitCode/stdout/stderr below.
+        }
+
+        boolean finished = proc.waitFor(90_000, TimeUnit.MILLISECONDS);
+        boolean timedOut = !finished;
+        int exitCode = -1;
+        if (timedOut) {
+            proc.destroyForcibly();
+        } else {
+            exitCode = proc.exitValue();
+        }
+        outThread.join(1_500);
+        errThread.join(1_500);
+
+        String stdout = stdoutBuf.toString(StandardCharsets.UTF_8.name()).trim();
+        String stderr = stderrBuf.toString(StandardCharsets.UTF_8.name()).trim();
+        boolean ok = !timedOut && exitCode == 0 && stdout.contains("Success");
+        return new JSONObject()
+            .put("ok", ok)
+            .put("exitCode", exitCode)
+            .put("timedOut", timedOut)
+            .put("stdout", stdout)
+            .put("stderr", stderr);
     }
 
     public static byte[] captureScreenshotPng() {

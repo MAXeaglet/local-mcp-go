@@ -157,7 +157,29 @@ func CompareVersions(a, b string) int {
 	return 0
 }
 
+func isAndroidAppRuntime() bool {
+	if strings.TrimSpace(os.Getenv("LOCALMCP_ANDROID_BRIDGE")) != "" ||
+		strings.TrimSpace(os.Getenv("LOCALMCP_NATIVE_LIB_DIR")) != "" {
+		return true
+	}
+	if runtime.GOOS == "android" {
+		if exe, err := os.Executable(); err == nil && strings.HasPrefix(exe, "/data/app/") {
+			return true
+		}
+	}
+	return false
+}
+
 func expectedAssetNames() []string {
+	if isAndroidAppRuntime() {
+		candidates := []string{
+			fmt.Sprintf("localmcp-android-%s.apk", runtime.GOARCH),
+		}
+		if runtime.GOARCH != "arm64" {
+			candidates = append(candidates, "localmcp-android-arm64.apk")
+		}
+		return candidates
+	}
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
@@ -251,11 +273,7 @@ func fetchGithubLatestReleaseViaRedirect(ctx context.Context, repo string) (*git
 			continue
 		}
 		rememberDownloadSource(cand)
-		ext := ""
-		if runtime.GOOS == "windows" {
-			ext = ".exe"
-		}
-		assetName := fmt.Sprintf("localmcp-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
+		assetName := expectedAssetNames()[0]
 		dlBase := fmt.Sprintf("https://github.com/%s/releases/download/%s", repo, tag)
 		rel := &githubReleasePayload{
 			TagName: tag,
@@ -436,11 +454,149 @@ func fetchExpectedSHA256(ctx context.Context, checksumURL, assetName string) (st
 	return "", nil
 }
 
+func validateAPKMagic(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var head [4]byte
+	if _, err := f.Read(head[:]); err != nil {
+		return fmt.Errorf("downloaded APK too small: %w", err)
+	}
+	if head[0] != 'P' || head[1] != 'K' || head[2] != 0x03 || head[3] != 0x04 {
+		return fmt.Errorf("invalid Android APK archive header")
+	}
+	return nil
+}
+
+func requestAndroidBridgeInstallAPK(ctx context.Context, apkPath string) error {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("LOCALMCP_ANDROID_BRIDGE")), "/")
+	if base == "" {
+		return fmt.Errorf("Android bridge unavailable; APK downloaded to %s", apkPath)
+	}
+	payload, _ := json.Marshal(map[string]string{"path": apkPath})
+	reqCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/install-apk", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := strings.TrimSpace(os.Getenv("LOCALMCP_ANDROID_BRIDGE_TOKEN")); tok != "" {
+		req.Header.Set("X-Bridge-Token", tok)
+	}
+	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("android bridge install request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	var res struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&res)
+	if resp.StatusCode != http.StatusOK || !res.OK {
+		msg := strings.TrimSpace(res.Error)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("当前 Android App 版本尚不支持应用内 APK 安装（%s），请前往 GitHub Releases 手动下载安装新版 APK", msg)
+		}
+		return fmt.Errorf("android APK install failed: %s", msg)
+	}
+	return nil
+}
+
+func downloadAndInstallAndroidAPK(ctx context.Context, downloadURL, checksumURL, assetName string) error {
+	updateDir := filepath.Join(os.TempDir(), "updates")
+	if err := os.MkdirAll(updateDir, 0o755); err != nil {
+		return fmt.Errorf(i18n.T("updater.err.download_failed"), err)
+	}
+	apkPath := filepath.Join(updateDir, "localmcp-update.apk")
+	tmpPath := randomTempPath(filepath.Join(updateDir, ".localmcp-update"))
+
+	setUpdaterState(func(st *SelfUpdateStatus) {
+		st.State = "downloading"
+		st.DownloadSource = ""
+		st.Attempt = 0
+		st.TotalAttempts = 0
+		st.DownloadedBytes = 0
+		st.TotalBytes = 0
+		st.SpeedBytesPerSec = 0
+		st.ETASeconds = 0
+		st.Stage = "probing"
+		st.Percent = 0
+		st.Error = ""
+	})
+
+	res, err := DownloadFileWithFallback(ctx, DownloadOptions{
+		Name:         assetName,
+		URL:          downloadURL,
+		DestPath:     tmpPath,
+		ManualDest:   apkPath,
+		MinBytes:     1024,
+		ExpectBinary: false,
+		OnProgress: func(p DownloadProgress) {
+			setUpdaterState(func(st *SelfUpdateStatus) {
+				st.DownloadSource = p.Source
+				st.Attempt = p.Attempt
+				st.TotalAttempts = p.TotalAttempts
+				st.DownloadedBytes = p.DownloadedBytes
+				st.TotalBytes = p.TotalBytes
+				st.SpeedBytesPerSec = p.SpeedBytesPerSec
+				st.ETASeconds = p.ETASeconds
+				st.Stage = p.Stage
+				st.Percent = p.Percent
+			})
+		},
+	})
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf(i18n.T("updater.err.download_failed"), err)
+	}
+
+	setUpdaterState(func(st *SelfUpdateStatus) {
+		st.State = "verifying"
+		st.DownloadSource = res.Source
+		st.Percent = 100
+	})
+	if err := validateAPKMagic(tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf(i18n.T("updater.err.download_failed"), err)
+	}
+	if checksumURL != "" && assetName != "" {
+		expectedHash, err := fetchExpectedSHA256(ctx, checksumURL, assetName)
+		if err == nil && expectedHash != "" {
+			if !strings.EqualFold(res.SHA256, expectedHash) {
+				_ = os.Remove(tmpPath)
+				return fmt.Errorf(i18n.T("updater.err.sha256_mismatch"), expectedHash[:12], res.SHA256[:12])
+			}
+		}
+	}
+
+	_ = os.Remove(apkPath)
+	if err := os.Rename(tmpPath, apkPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf(i18n.T("updater.err.replace_failed"), err)
+	}
+
+	setUpdaterState(func(st *SelfUpdateStatus) {
+		st.State = "applying"
+	})
+	return requestAndroidBridgeInstallAPK(ctx, apkPath)
+}
+
 // DownloadAndSwapBinary downloads a new binary from downloadURL (with system proxy & GitHub mirror fallback),
 // verifies its executable header and optional SHA-256 checksum, and atomically replaces targetExe (with rollback on failure).
+// On Android APK runtimes, it downloads the release APK into the writable app cache directory and triggers installation via AndroidBridgeServer.
 func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetName, targetExe string) error {
 	if strings.TrimSpace(downloadURL) == "" {
 		return fmt.Errorf("missing downloadUrl")
+	}
+	if targetExe == "" && (isAndroidAppRuntime() || strings.HasSuffix(strings.ToLower(assetName), ".apk") || strings.HasSuffix(strings.ToLower(downloadURL), ".apk")) {
+		return downloadAndInstallAndroidAPK(ctx, downloadURL, checksumURL, assetName)
 	}
 	if targetExe == "" {
 		exe, err := os.Executable()
@@ -583,16 +739,17 @@ func StartSelfUpdateAsync(downloadURL, checksumURL, assetName string, restartAft
 			updaterMu.Unlock()
 			return
 		}
+		shouldRestart := restartAfter && !isAndroidAppRuntime()
 		updaterMu.Lock()
 		updaterBusy = false
-		if restartAfter {
+		if shouldRestart {
 			updaterState.State = "restarting"
 		} else {
 			updaterState.State = "updated"
 		}
 		updaterState.Error = ""
 		updaterMu.Unlock()
-		if restartAfter {
+		if shouldRestart {
 			time.Sleep(500 * time.Millisecond)
 			TriggerRestart()
 		}

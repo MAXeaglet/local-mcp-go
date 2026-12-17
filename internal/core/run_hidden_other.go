@@ -17,6 +17,12 @@ type HiddenProcess struct {
 func (p *HiddenProcess) Wait() (int, error) { return 0, nil }
 func (p *HiddenProcess) Kill() error        { return nil }
 
+// ShouldRunOnDefaultDesktop reports whether the target executable is already running visibly
+// on the interactive Default desktop (Windows only).
+func ShouldRunOnDefaultDesktop(_ string, _ []string) bool {
+	return false
+}
+
 // StartHiddenProcess is only used on Windows; non-Windows falls back to standard exec.
 func StartHiddenProcess(_ string, _ []string, _ string, _ []string, _ bool) (*HiddenProcess, bool, error) {
 	return nil, false, nil

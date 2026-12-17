@@ -206,3 +206,48 @@ func TestStartHiddenProcessInteractive(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractTargetProcessNames(t *testing.T) {
+	got := extractTargetProcessNames(`C:\Apps\MyApp\myapp.exe`, []string{"--flag"})
+	if len(got) != 1 || got[0] != "myapp" {
+		t.Fatalf("direct exe mismatch: %v", got)
+	}
+
+	got = extractTargetProcessNames("pwsh.exe", []string{"-NoProfile", "-Command", `& "C:\Tools\demo.exe" --open; git commit -m "fix code style"`})
+	want := map[string]bool{"demo": true, "git": true}
+	if len(got) != len(want) {
+		t.Fatalf("shell command-position mismatch: got %v", got)
+	}
+	for _, g := range got {
+		if !want[g] {
+			t.Fatalf("unexpected extracted target %q in %v", g, got)
+		}
+	}
+
+	got = extractTargetProcessNames("cmd.exe", []string{"/Q"})
+	if len(got) != 0 {
+		t.Fatalf("interactive shell should have no targets, got %v", got)
+	}
+}
+
+func TestShouldRunOnDefaultDesktopMatchesVisibleOnly(t *testing.T) {
+	if ShouldRunOnDefaultDesktop("definitely_not_running_app_xyz.exe", nil) {
+		t.Fatalf("non-running executable should stay on hidden desktop")
+	}
+
+	visible := defaultDesktopVisibleProcessNames()
+	if len(visible) == 0 {
+		t.Skip("no non-system visible windows on Default desktop")
+	}
+	var sample string
+	for name := range visible {
+		sample = name
+		break
+	}
+	if !ShouldRunOnDefaultDesktop(sample+".exe", nil) {
+		t.Fatalf("already-visible Default desktop process %q should stay on Default desktop", sample)
+	}
+	if !ShouldRunOnDefaultDesktop("pwsh.exe", []string{"-Command", "Start-Process " + sample + ".exe"}) {
+		t.Fatalf("shell launching already-visible Default desktop process %q should stay on Default desktop", sample)
+	}
+}

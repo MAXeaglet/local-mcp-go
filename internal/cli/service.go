@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/core"
 )
 
 // RuntimeState is persisted to .mcp-artifacts/runtime-state.json for status/url/stop commands.

@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace = "com.ssesweb.localmcp"
+    namespace = "com.x500x.localmcp"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.ssesweb.localmcp"
+        applicationId = "com.x500x.localmcp"
         minSdk = 26
         targetSdk = 35
         versionCode = 231

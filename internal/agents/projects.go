@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/sessions"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/sessions"
 )
 
 // ProjectInfo describes a discovered or registered workspace project.

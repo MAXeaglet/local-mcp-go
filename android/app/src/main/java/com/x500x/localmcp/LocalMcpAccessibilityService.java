@@ -1,4 +1,4 @@
-package com.ssesweb.localmcp;
+package com.x500x.localmcp;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;

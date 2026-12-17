@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/ssesweb/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/i18n"
 )
 
 // CollabNode represents a peer LocalMCP node in a multi-machine mesh.
@@ -64,7 +64,7 @@ func autostartUnitPath() (string, error) {
 		}
 		return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "LocalMCP-Go.vbs"), nil
 	case "darwin":
-		return filepath.Join(home, "Library", "LaunchAgents", "net.localmcp.go.plist"), nil
+		return filepath.Join(home, "Library", "LaunchAgents", "com.x500x.localmcp.plist"), nil
 	default:
 		return filepath.Join(home, ".config", "systemd", "user", "localmcp-go.service"), nil
 	}
@@ -110,7 +110,7 @@ func InstallAutostart(workDir string) (string, error) {
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>net.localmcp.go</string>
+<key>Label</key><string>com.x500x.localmcp</string>
 <key>ProgramArguments</key><array><string>%s</string><string>start</string><string>--no-open</string></array>
 <key>WorkingDirectory</key><string>%s</string>
 <key>RunAtLoad</key><true/>

@@ -16,8 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/sessions"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/sessions"
 )
 
 // RegisteredAgent represents an explicitly registered external or local agent.

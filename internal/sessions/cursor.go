@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/core"
 )
 
 // ParseCursorDeepLink extracts a background-agent ID (bc-*) from a Cursor or

@@ -1,4 +1,4 @@
-package com.ssesweb.localmcp;
+package com.x500x.localmcp;
 
 import android.Manifest;
 import android.annotation.SuppressLint;

@@ -1,4 +1,4 @@
-package com.ssesweb.localmcp;
+package com.x500x.localmcp;
 
 import android.app.AlarmManager;
 import android.app.Notification;
@@ -40,14 +40,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class LocalMcpService extends Service {
-    public static final String ACTION_START = "com.ssesweb.localmcp.ACTION_START";
-    public static final String ACTION_STOP = "com.ssesweb.localmcp.ACTION_STOP";
-    public static final String ACTION_ENABLE_PLAYBACK_CAPTURE = "com.ssesweb.localmcp.ACTION_ENABLE_PLAYBACK_CAPTURE";
-    public static final String ACTION_DISABLE_PLAYBACK_CAPTURE = "com.ssesweb.localmcp.ACTION_DISABLE_PLAYBACK_CAPTURE";
-    public static final String ACTION_REFRESH_FOREGROUND_TYPES = "com.ssesweb.localmcp.ACTION_REFRESH_FOREGROUND_TYPES";
-    public static final String ACTION_SHOW_OVERLAY = "com.ssesweb.localmcp.ACTION_SHOW_OVERLAY";
-    public static final String ACTION_HIDE_OVERLAY = "com.ssesweb.localmcp.ACTION_HIDE_OVERLAY";
-    public static final String ACTION_TOGGLE_OVERLAY = "com.ssesweb.localmcp.ACTION_TOGGLE_OVERLAY";
+    public static final String ACTION_START = "com.x500x.localmcp.ACTION_START";
+    public static final String ACTION_STOP = "com.x500x.localmcp.ACTION_STOP";
+    public static final String ACTION_ENABLE_PLAYBACK_CAPTURE = "com.x500x.localmcp.ACTION_ENABLE_PLAYBACK_CAPTURE";
+    public static final String ACTION_DISABLE_PLAYBACK_CAPTURE = "com.x500x.localmcp.ACTION_DISABLE_PLAYBACK_CAPTURE";
+    public static final String ACTION_REFRESH_FOREGROUND_TYPES = "com.x500x.localmcp.ACTION_REFRESH_FOREGROUND_TYPES";
+    public static final String ACTION_SHOW_OVERLAY = "com.x500x.localmcp.ACTION_SHOW_OVERLAY";
+    public static final String ACTION_HIDE_OVERLAY = "com.x500x.localmcp.ACTION_HIDE_OVERLAY";
+    public static final String ACTION_TOGGLE_OVERLAY = "com.x500x.localmcp.ACTION_TOGGLE_OVERLAY";
     public static final String EXTRA_RESULT_CODE = "resultCode";
     public static final String EXTRA_RESULT_DATA = "resultData";
     public static final int DEFAULT_PORT = 8787;

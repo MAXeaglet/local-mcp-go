@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/agents"
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
+	"github.com/x500x/local-mcp-go/internal/agents"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/mcpclient"
 )
 
 // ToolDef defines one registered MCP tool.

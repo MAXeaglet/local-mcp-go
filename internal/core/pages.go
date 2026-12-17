@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ssesweb/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/i18n"
 )
 
 // AssetLinksPath is the Android App Links declaration endpoint.
@@ -22,7 +22,7 @@ func HandleAssetLinks(w http.ResponseWriter, r *http.Request) bool {
 			"relation": []string{"delegate_permission/common.handle_all_urls"},
 			"target": map[string]any{
 				"namespace":                "android_app",
-				"package_name":             "net.localmcp.mobile",
+				"package_name":             "com.x500x.localmcp",
 				"sha256_cert_fingerprints": []string{},
 			},
 		},

@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ssesweb/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/i18n"
 )
 
 // Version is the Go LocalMCP version (synced with upstream local-mcp 0.2.11 @ 37e4262).

@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/agents"
-	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/agents"
+	"github.com/x500x/local-mcp-go/internal/core"
 )
 
 func truncateOutput(s string, maxChars int) map[string]any {
@@ -185,7 +185,7 @@ func buildSystemTools(
 				case "report_issue":
 					return core.JSONResult(map[string]any{
 						"ok":        true,
-						"issuesUrl": "https://github.com/ssesweb/local-mcp/issues/new",
+						"issuesUrl": "https://github.com/x500x/local-mcp-go/issues/new",
 						"version":   s.Version,
 						"platform":  s.Platform,
 					})

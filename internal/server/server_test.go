@@ -18,8 +18,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/server"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/server"
 )
 
 func setupTestServer(t *testing.T) (*server.Server, string, string) {

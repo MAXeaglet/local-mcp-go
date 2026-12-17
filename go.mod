@@ -1,4 +1,4 @@
-module github.com/ssesweb/local-mcp-go
+module github.com/x500x/local-mcp-go
 
 go 1.26.0
 

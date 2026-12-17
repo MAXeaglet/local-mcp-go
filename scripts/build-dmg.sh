@@ -140,7 +140,7 @@ for arch in arm64 amd64; do
   <key>CFBundleDisplayName</key>
   <string>LocalMCP</string>
   <key>CFBundleIdentifier</key>
-  <string>net.localmcp.go</string>
+  <string>com.x500x.localmcp</string>
   <key>CFBundleVersion</key>
   <string>${VERSION}</string>
   <key>CFBundleShortVersionString</key>

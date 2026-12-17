@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/p2p"
+	"github.com/x500x/local-mcp-go/internal/p2p"
 )
 
 func runSignalCmd(args []string) {

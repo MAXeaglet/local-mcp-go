@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/core"
 )
 
 // ToolSnapshot describes one upstream tool for the /admin UI.

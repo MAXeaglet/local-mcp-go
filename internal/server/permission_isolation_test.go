@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/server"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/server"
 )
 
 func callToolJSON(t *testing.T, srv *server.Server, authCtx core.AuthContext, tool string, args map[string]any) core.ToolResult {

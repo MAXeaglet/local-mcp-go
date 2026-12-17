@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/core"
 )
 
 // UpstreamTool is one tool schema discovered from an upstream MCP server.

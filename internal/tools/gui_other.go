@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/core"
 )
 
 func runCmdTimeout(timeout time.Duration, name string, args ...string) (string, error) {

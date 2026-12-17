@@ -12,13 +12,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/agents"
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/i18n"
-	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
-	"github.com/ssesweb/local-mcp-go/internal/sessions"
-	"github.com/ssesweb/local-mcp-go/internal/tools"
-	"github.com/ssesweb/local-mcp-go/internal/ui"
+	"github.com/x500x/local-mcp-go/internal/agents"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/mcpclient"
+	"github.com/x500x/local-mcp-go/internal/sessions"
+	"github.com/x500x/local-mcp-go/internal/tools"
+	"github.com/x500x/local-mcp-go/internal/ui"
 )
 
 type sseClient struct {

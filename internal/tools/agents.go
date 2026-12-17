@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/ssesweb/local-mcp-go/internal/agents"
-	"github.com/ssesweb/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/agents"
+	"github.com/x500x/local-mcp-go/internal/core"
 )
 
 func buildAgentTools(cfg *core.RuntimeConfig, auth *core.AuthService, hub *agents.Hub) []ToolDef {

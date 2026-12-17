@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ssesweb/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/i18n"
 )
 
 // RenderAdminConsoleHTML renders the modern browser management console (/admin)

@@ -15,12 +15,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/cli"
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/i18n"
-	"github.com/ssesweb/local-mcp-go/internal/server"
-	"github.com/ssesweb/local-mcp-go/internal/tools"
-	"github.com/ssesweb/local-mcp-go/internal/tray"
+	"github.com/x500x/local-mcp-go/internal/cli"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/server"
+	"github.com/x500x/local-mcp-go/internal/tools"
+	"github.com/x500x/local-mcp-go/internal/tray"
 )
 
 func printHelp() {

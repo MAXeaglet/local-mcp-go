@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssesweb/local-mcp-go/internal/core"
-	"github.com/ssesweb/local-mcp-go/internal/mcpclient"
+	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/mcpclient"
 )
 
 // TestHelperStdioMCPServer acts as a real stdio MCP server subprocess when GO_WANT_HELPER_STDIO_MCP=1.

@@ -91,6 +91,12 @@ type ConfigState struct {
 	FRPCustomDomain         string
 	TSAuthKey               string
 	TSHostname              string
+	P2PPort                 int
+	P2PSignalURL            string
+	P2PSTUNServers          string
+	P2PUPnP                 bool
+	P2PExternalHost         string
+	P2PExternalPort         int
 	ServerName              string
 	UILanguage              string
 	DefaultShell            string
@@ -633,6 +639,12 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 			FRPCustomDomain:         strings.TrimSpace(merged["FRP_CUSTOM_DOMAIN"]),
 			TSAuthKey:               strings.TrimSpace(merged["TS_AUTHKEY"]),
 			TSHostname:              strings.TrimSpace(merged["TS_HOSTNAME"]),
+			P2PPort:                 parseIntEnv(merged["P2P_PORT"], 0),
+			P2PSignalURL:            strings.TrimSpace(merged["P2P_SIGNAL_URL"]),
+			P2PSTUNServers:          strings.TrimSpace(merged["P2P_STUN_SERVERS"]),
+			P2PUPnP:                 merged["P2P_UPNP"] == "1" || strings.EqualFold(strings.TrimSpace(merged["P2P_UPNP"]), "true"),
+			P2PExternalHost:         strings.TrimSpace(merged["P2P_EXTERNAL_HOST"]),
+			P2PExternalPort:         parseIntEnv(merged["P2P_EXTERNAL_PORT"], 0),
 			ServerName:              resolveServerName(merged["MCP_SERVER_NAME"], runtimeOS, deviceName),
 			UILanguage:              uiLang,
 			DefaultShell:            NormalizeDefaultShell(merged["DEFAULT_SHELL"]),
@@ -834,6 +846,24 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	}
 	if v, ok := pick("TS_HOSTNAME"); ok {
 		rc.state.TSHostname = strings.TrimSpace(v)
+	}
+	if v, ok := pick("P2P_PORT"); ok {
+		rc.state.P2PPort = parseIntEnv(v, 0)
+	}
+	if v, ok := pick("P2P_SIGNAL_URL"); ok {
+		rc.state.P2PSignalURL = strings.TrimSpace(v)
+	}
+	if v, ok := pick("P2P_STUN_SERVERS"); ok {
+		rc.state.P2PSTUNServers = strings.TrimSpace(v)
+	}
+	if v, ok := pick("P2P_UPNP"); ok {
+		rc.state.P2PUPnP = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	if v, ok := pick("P2P_EXTERNAL_HOST"); ok {
+		rc.state.P2PExternalHost = strings.TrimSpace(v)
+	}
+	if v, ok := pick("P2P_EXTERNAL_PORT"); ok {
+		rc.state.P2PExternalPort = parseIntEnv(v, 0)
 	}
 	rc.state.ServerName = resolveServerName(pickVal("MCP_SERVER_NAME"), DetectRuntimeOS(nil), rc.state.DeviceName)
 	if lang := i18n.NormalizeSetting(pickVal("UI_LANGUAGE")); lang != "" {
@@ -1128,6 +1158,36 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	}
 	if s.TSHostname != "" {
 		existing["TS_HOSTNAME"] = s.TSHostname
+	}
+	if s.P2PPort > 0 {
+		existing["P2P_PORT"] = strconv.Itoa(s.P2PPort)
+	} else {
+		delete(existing, "P2P_PORT")
+	}
+	if s.P2PSignalURL != "" {
+		existing["P2P_SIGNAL_URL"] = s.P2PSignalURL
+	} else {
+		delete(existing, "P2P_SIGNAL_URL")
+	}
+	if s.P2PSTUNServers != "" {
+		existing["P2P_STUN_SERVERS"] = s.P2PSTUNServers
+	} else {
+		delete(existing, "P2P_STUN_SERVERS")
+	}
+	if s.P2PUPnP {
+		existing["P2P_UPNP"] = "1"
+	} else {
+		delete(existing, "P2P_UPNP")
+	}
+	if s.P2PExternalHost != "" {
+		existing["P2P_EXTERNAL_HOST"] = s.P2PExternalHost
+	} else {
+		delete(existing, "P2P_EXTERNAL_HOST")
+	}
+	if s.P2PExternalPort > 0 {
+		existing["P2P_EXTERNAL_PORT"] = strconv.Itoa(s.P2PExternalPort)
+	} else {
+		delete(existing, "P2P_EXTERNAL_PORT")
 	}
 	if s.SecretKey != "" {
 		existing["SECRET_KEY"] = s.SecretKey

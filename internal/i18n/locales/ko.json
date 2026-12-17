@@ -70,6 +70,7 @@
 
   "tunnel.provider.auto": "자동 선택",
   "tunnel.provider.frp_custom": "사용자 지정 FRP",
+  "tunnel.provider.p2p_direct": "P2P 직접 홀펀칭 (UDP)",
   "tunnel.provider.local": "로컬 루프백 전용",
   "tunnel.err.unsupported_arch": "지원되지 않는 아키텍처: %s",
   "tunnel.err.download_cloudflared": "cloudflared 자동 다운로드 실패: %w",

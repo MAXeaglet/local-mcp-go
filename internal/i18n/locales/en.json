@@ -70,6 +70,7 @@
 
   "tunnel.provider.auto": "Auto",
   "tunnel.provider.frp_custom": "Custom FRP",
+  "tunnel.provider.p2p_direct": "P2P Direct Hole Punch (UDP)",
   "tunnel.provider.local": "Local Loopback Only",
   "tunnel.err.unsupported_arch": "Unsupported architecture: %s",
   "tunnel.err.download_cloudflared": "Failed to auto-download cloudflared: %w",

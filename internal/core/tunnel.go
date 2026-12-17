@@ -15,19 +15,26 @@ import (
 	"time"
 
 	"github.com/ssesweb/local-mcp-go/internal/i18n"
+	"github.com/ssesweb/local-mcp-go/internal/p2p"
 )
 
 // TunnelOptions holds configuration for launching or switching a tunnel.
 type TunnelOptions struct {
-	Mode       string `json:"mode"`
-	CFToken    string `json:"cfToken,omitempty"`
-	CFHostname string `json:"cfHostname,omitempty"`
-	FRPServer  string `json:"frpServer,omitempty"`
-	FRPPort    int    `json:"frpPort,omitempty"`
-	FRPToken   string `json:"frpToken,omitempty"`
-	FRPDomain  string `json:"frpDomain,omitempty"`
-	TSAuthKey  string `json:"tsAuthKey,omitempty"`
-	TSHostname string `json:"tsHostname,omitempty"`
+	Mode            string `json:"mode"`
+	CFToken         string `json:"cfToken,omitempty"`
+	CFHostname      string `json:"cfHostname,omitempty"`
+	FRPServer       string `json:"frpServer,omitempty"`
+	FRPPort         int    `json:"frpPort,omitempty"`
+	FRPToken        string `json:"frpToken,omitempty"`
+	FRPDomain       string `json:"frpDomain,omitempty"`
+	TSAuthKey       string `json:"tsAuthKey,omitempty"`
+	TSHostname      string `json:"tsHostname,omitempty"`
+	P2PPort         int    `json:"p2pPort,omitempty"`
+	P2PSignalURL    string `json:"p2pSignalUrl,omitempty"`
+	P2PSTUNServers  string `json:"p2pStunServers,omitempty"`
+	P2PUPnP         bool   `json:"p2pUpnp,omitempty"`
+	P2PExternalHost string `json:"p2pExternalHost,omitempty"`
+	P2PExternalPort int    `json:"p2pExternalPort,omitempty"`
 }
 
 // TunnelProviderInfo describes a supported tunnel provider and local binary availability.
@@ -55,6 +62,13 @@ type TunnelSnapshot struct {
 	FRPPort          int                  `json:"frpPort,omitempty"`
 	FRPDomain        string               `json:"frpDomain,omitempty"`
 	TSHostname       string               `json:"tsHostname,omitempty"`
+	P2PPort          int                  `json:"p2pPort,omitempty"`
+	P2PSignalURL     string               `json:"p2pSignalUrl,omitempty"`
+	P2PSTUNServers   string               `json:"p2pStunServers,omitempty"`
+	P2PUPnP          bool                 `json:"p2pUpnp"`
+	P2PExternalHost  string               `json:"p2pExternalHost,omitempty"`
+	P2PExternalPort  int                  `json:"p2pExternalPort,omitempty"`
+	P2P              *p2p.HostSnapshot    `json:"p2p,omitempty"`
 	HasCFToken       bool                 `json:"hasCfToken"`
 	HasFRPToken      bool                 `json:"hasFrpToken"`
 	HasTSAuthKey     bool                 `json:"hasTsAuthKey"`
@@ -70,6 +84,7 @@ type TunnelManager struct {
 	gen              uint64
 	cmd              *exec.Cmd
 	builtinSSH       *builtinSSHTunnel
+	p2pHost          *p2p.Host
 	cancel           context.CancelFunc
 	releaseChild     func()
 	status           string
@@ -119,8 +134,14 @@ func NewTunnelManager(cfg *RuntimeConfig) *TunnelManager {
 			FRPPort:    frpPort,
 			FRPToken:   st.FRPAuthToken,
 			FRPDomain:  st.FRPCustomDomain,
-			TSAuthKey:  st.TSAuthKey,
-			TSHostname: st.TSHostname,
+			TSAuthKey:       st.TSAuthKey,
+			TSHostname:      st.TSHostname,
+			P2PPort:         st.P2PPort,
+			P2PSignalURL:    st.P2PSignalURL,
+			P2PSTUNServers:  st.P2PSTUNServers,
+			P2PUPnP:         st.P2PUPnP,
+			P2PExternalHost: st.P2PExternalHost,
+			P2PExternalPort: st.P2PExternalPort,
 		},
 	}
 }
@@ -157,6 +178,33 @@ func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
 	if v := strings.TrimSpace(opts.TSHostname); v != "" || opts.Mode == "tailscale_funnel" {
 		tm.opts.TSHostname = v
 	}
+	if opts.Mode == "p2p_direct" || opts.Mode == "p2p" {
+		tm.opts.P2PPort = opts.P2PPort
+		tm.opts.P2PSignalURL = strings.TrimSpace(opts.P2PSignalURL)
+		tm.opts.P2PSTUNServers = strings.TrimSpace(opts.P2PSTUNServers)
+		tm.opts.P2PUPnP = opts.P2PUPnP
+		tm.opts.P2PExternalHost = strings.TrimSpace(opts.P2PExternalHost)
+		tm.opts.P2PExternalPort = opts.P2PExternalPort
+	} else {
+		if opts.P2PPort > 0 {
+			tm.opts.P2PPort = opts.P2PPort
+		}
+		if v := strings.TrimSpace(opts.P2PSignalURL); v != "" {
+			tm.opts.P2PSignalURL = v
+		}
+		if v := strings.TrimSpace(opts.P2PSTUNServers); v != "" {
+			tm.opts.P2PSTUNServers = v
+		}
+		if opts.P2PUPnP {
+			tm.opts.P2PUPnP = true
+		}
+		if v := strings.TrimSpace(opts.P2PExternalHost); v != "" {
+			tm.opts.P2PExternalHost = v
+		}
+		if opts.P2PExternalPort > 0 {
+			tm.opts.P2PExternalPort = opts.P2PExternalPort
+		}
+	}
 	saved := tm.opts
 	tm.mu.Unlock()
 
@@ -179,6 +227,12 @@ func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
 		st.FRPCustomDomain = saved.FRPDomain
 		st.TSAuthKey = saved.TSAuthKey
 		st.TSHostname = saved.TSHostname
+		st.P2PPort = saved.P2PPort
+		st.P2PSignalURL = saved.P2PSignalURL
+		st.P2PSTUNServers = saved.P2PSTUNServers
+		st.P2PUPnP = saved.P2PUPnP
+		st.P2PExternalHost = saved.P2PExternalHost
+		st.P2PExternalPort = saved.P2PExternalPort
 	})
 }
 
@@ -524,6 +578,7 @@ func DetectTunnelProviders(artifactDir ...string) []TunnelProviderInfo {
 		{ID: "localhost_run", Name: "localhost.run (SSH)", Binary: sshBinary, Available: true, AutoDownload: sshAutoDownload, InstalledPath: sshPath, NeedsInput: false},
 		{ID: "frp_custom", Name: i18n.T("tunnel.provider.frp_custom"), Binary: "frpc", Available: true, AutoDownload: frpPath == "", InstalledPath: frpPath, NeedsInput: true},
 		{ID: "tailscale_funnel", Name: "Tailscale Funnel", Binary: "tailscale / tsfunnel", Available: true, AutoDownload: tsPath == "", InstalledPath: tsPath, NeedsInput: false},
+		{ID: "p2p_direct", Name: i18n.T("tunnel.provider.p2p_direct"), Binary: "built-in UDP", Available: true, AutoDownload: false, NeedsInput: false},
 		{ID: "local", Name: i18n.T("tunnel.provider.local"), Binary: "", Available: true, NeedsInput: false},
 	}
 }
@@ -542,6 +597,11 @@ func (m *TunnelManager) Snapshot() TunnelSnapshot {
 		c := *m.download
 		dlCopy = &c
 	}
+	var p2pSnap *p2p.HostSnapshot
+	if m.p2pHost != nil {
+		s := m.p2pHost.Snapshot()
+		p2pSnap = &s
+	}
 	return TunnelSnapshot{
 		Status:           m.status,
 		Mode:             m.mode,
@@ -555,6 +615,13 @@ func (m *TunnelManager) Snapshot() TunnelSnapshot {
 		FRPPort:          m.opts.FRPPort,
 		FRPDomain:        m.opts.FRPDomain,
 		TSHostname:       m.opts.TSHostname,
+		P2PPort:          m.opts.P2PPort,
+		P2PSignalURL:     m.opts.P2PSignalURL,
+		P2PSTUNServers:   m.opts.P2PSTUNServers,
+		P2PUPnP:          m.opts.P2PUPnP,
+		P2PExternalHost:  m.opts.P2PExternalHost,
+		P2PExternalPort:  m.opts.P2PExternalPort,
+		P2P:              p2pSnap,
 		HasCFToken:       m.opts.CFToken != "",
 		HasFRPToken:      m.opts.FRPToken != "",
 		HasTSAuthKey:     m.opts.TSAuthKey != "",
@@ -616,6 +683,10 @@ func (m *TunnelManager) stopLocked() {
 	if m.builtinSSH != nil {
 		m.builtinSSH.Close()
 		m.builtinSSH = nil
+	}
+	if m.p2pHost != nil {
+		_ = m.p2pHost.Close()
+		m.p2pHost = nil
 	}
 	if m.releaseChild != nil {
 		m.releaseChild()
@@ -733,6 +804,28 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 	}
 	if strings.TrimSpace(req.TSHostname) != "" {
 		merged.TSHostname = strings.TrimSpace(req.TSHostname)
+	}
+	if req.P2PPort > 0 {
+		merged.P2PPort = req.P2PPort
+	}
+	if strings.TrimSpace(req.P2PSignalURL) != "" {
+		merged.P2PSignalURL = strings.TrimSpace(req.P2PSignalURL)
+	}
+	if strings.TrimSpace(req.P2PSTUNServers) != "" {
+		merged.P2PSTUNServers = strings.TrimSpace(req.P2PSTUNServers)
+	}
+	if req.P2PUPnP {
+		merged.P2PUPnP = true
+	}
+	if strings.TrimSpace(req.P2PExternalHost) != "" {
+		merged.P2PExternalHost = strings.TrimSpace(req.P2PExternalHost)
+	}
+	if req.P2PExternalPort > 0 {
+		merged.P2PExternalPort = req.P2PExternalPort
+	}
+	if mode == "p2p" {
+		mode = "p2p_direct"
+		merged.Mode = mode
 	}
 	m.opts = merged
 	m.parentCtx = parent
@@ -961,6 +1054,59 @@ func (m *TunnelManager) Start(parent context.Context, req TunnelOptions) (Tunnel
 			env, _ := buildTunnelEnv(true)
 			cmd.Env = env
 		}
+
+	case "p2p_direct":
+		var stunList []string
+		if merged.P2PSTUNServers != "" {
+			for _, s := range strings.Split(merged.P2PSTUNServers, ",") {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					stunList = append(stunList, trimmed)
+				}
+			}
+		}
+		host, err := p2p.StartHost(ctx, p2p.HostConfig{
+			DeviceID:      st.DeviceID,
+			SecretKey:     st.SecretKey,
+			LocalHTTPPort: st.Port,
+			ListenPort:    merged.P2PPort,
+			SignalURL:     merged.P2PSignalURL,
+			STUNServers:   stunList,
+			EnableUPnP:    merged.P2PUPnP,
+			ExternalHost:  merged.P2PExternalHost,
+			ExternalPort:  merged.P2PExternalPort,
+		})
+		if err != nil {
+			return failStart(err)
+		}
+		m.mu.Lock()
+		if m.gen != myGen {
+			m.mu.Unlock()
+			_ = host.Close()
+			cancel()
+			return m.Snapshot(), context.Canceled
+		}
+		snap := host.Snapshot()
+		m.p2pHost = host
+		m.cancel = cancel
+		m.status = "connected"
+		m.mode = mode
+		m.resolvedProvider = resolved
+		m.publicURL = snap.ConnectURI
+		m.lastError = ""
+		m.autoRecoverable = false
+		m.retryAttempt = 0
+		if m.startedAt.IsZero() {
+			m.startedAt = time.Now().UTC()
+		}
+		m.mu.Unlock()
+
+		m.config.UpdateState(func(cs *ConfigState) {
+			cs.ConnectionMode = "tunnel"
+			cs.TunnelMode = resolved
+			cs.QuickTunnel = false
+			cs.PublicMcpURL = snap.ConnectURI
+		})
+		return m.Snapshot(), nil
 
 	default:
 		cancel()

@@ -70,6 +70,7 @@
 
   "tunnel.provider.auto": "自動選択",
   "tunnel.provider.frp_custom": "カスタム FRP",
+  "tunnel.provider.p2p_direct": "P2P 直接ホールパンチ (UDP)",
   "tunnel.provider.local": "ローカルループバックのみ",
   "tunnel.err.unsupported_arch": "サポートされていないアーキテクチャ: %s",
   "tunnel.err.download_cloudflared": "cloudflared の自動ダウンロードに失敗しました: %w",

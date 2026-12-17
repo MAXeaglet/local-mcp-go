@@ -32,6 +32,8 @@ Commands:
   start                       Start LocalMCP HTTP server (default)
   stdio                       Run LocalMCP as a local stdio MCP server (stdin/stdout JSON-RPC)
   tray                        Start LocalMCP with lightweight system tray & open browser console
+  p2p connect | probe         Connect to a remote Host via P2P UDP hole punching or probe NAT
+  signal                      Run lightweight P2P signaling + RFC 5389 UDP STUN rendezvous server
   status | url | stop         Inspect status, print MCP URL, or stop running instance
   update                      Check and apply online self-update from GitHub Releases
   mesh install | uninstall    Install/uninstall localmcp-mesh skill across 28 agent tools
@@ -48,7 +50,7 @@ Options:
   --read-only                 Disable write/shell/gui tools
   --full-control              Enable write, shell, screenshot, open, gui, and agent tools
   --local-only                Loopback only (alias for --tunnel local)
-  --tunnel MODE               auto|local|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom|tailscale_funnel
+  --tunnel MODE               auto|local|p2p_direct|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom|tailscale_funnel
   --tray                      Run lightweight system tray icon (default: enabled on Windows)
   --no-tray                   Disable system tray icon
   --hide-window               Hide the Windows console window while running
@@ -62,6 +64,12 @@ Options:
   --frp-domain DOMAIN         Custom FRP domain
   --ts-authkey KEY            Tailscale auth key
   --ts-hostname NAME          Tailscale node hostname
+  --p2p-port N                Pinned P2P UDP listen port (default: 18787)
+  --p2p-signal URL            P2P signaling server URL (e.g. http://vps:8790)
+  --p2p-stun LIST             Comma-separated STUN servers override
+  --p2p-upnp                  Enable UPnP-IGD / NAT-PMP router port mapping
+  --p2p-external-host HOST    Manual external WAN IP or DDNS hostname
+  --p2p-external-port N       Manual external forwarded UDP port
   -v, --version               Print version
   -h, --help                  Show help
 `, core.Version)
@@ -86,6 +94,12 @@ func main() {
 	// Parse leading subcommand(s)
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
+		case "p2p":
+			runP2PCmd(args[1:])
+			return
+		case "signal":
+			runSignalCmd(args[1:])
+			return
 		case "start", "stdio", "tray", "status", "url", "stop", "update":
 			cmd = args[0]
 			flagArgs = args[1:]
@@ -138,6 +152,12 @@ func main() {
 	frpDomain := fs.String("frp-domain", "", "")
 	tsAuthKey := fs.String("ts-authkey", "", "")
 	tsHost := fs.String("ts-hostname", "", "")
+	p2pPort := fs.Int("p2p-port", 0, "")
+	p2pSignal := fs.String("p2p-signal", "", "")
+	p2pStun := fs.String("p2p-stun", "", "")
+	p2pUpnp := fs.Bool("p2p-upnp", false, "")
+	p2pExtHost := fs.String("p2p-external-host", "", "")
+	p2pExtPort := fs.Int("p2p-external-port", 0, "")
 	showVer := fs.Bool("version", false, "")
 	showVerShort := fs.Bool("v", false, "")
 	showHelp := fs.Bool("help", false, "")
@@ -370,6 +390,24 @@ func main() {
 	if *tsHost != "" {
 		overrides["TS_HOSTNAME"] = strings.TrimSpace(*tsHost)
 	}
+	if *p2pPort > 0 {
+		overrides["P2P_PORT"] = fmt.Sprintf("%d", *p2pPort)
+	}
+	if *p2pSignal != "" {
+		overrides["P2P_SIGNAL_URL"] = strings.TrimSpace(*p2pSignal)
+	}
+	if *p2pStun != "" {
+		overrides["P2P_STUN_SERVERS"] = strings.TrimSpace(*p2pStun)
+	}
+	if *p2pUpnp {
+		overrides["P2P_UPNP"] = "1"
+	}
+	if *p2pExtHost != "" {
+		overrides["P2P_EXTERNAL_HOST"] = strings.TrimSpace(*p2pExtHost)
+	}
+	if *p2pExtPort > 0 {
+		overrides["P2P_EXTERNAL_PORT"] = fmt.Sprintf("%d", *p2pExtPort)
+	}
 	if *readOnly {
 		overrides["ALLOW_WRITES"] = "0"
 		overrides["ALLOW_SHELL"] = "0"
@@ -491,16 +529,30 @@ func main() {
 			if effFrpPort <= 0 || *frpPort != 7000 {
 				effFrpPort = *frpPort
 			}
+			effP2PPort := st.P2PPort
+			if *p2pPort > 0 {
+				effP2PPort = *p2pPort
+			}
+			effP2PExtPort := st.P2PExternalPort
+			if *p2pExtPort > 0 {
+				effP2PExtPort = *p2pExtPort
+			}
 			tunnelOpts := core.TunnelOptions{
-				Mode:       tMode,
-				CFToken:    pick(*cfToken, st.CFTunnelToken),
-				CFHostname: pick(*cfHost, st.CFTunnelHostname),
-				FRPServer:  pick(*frpServer, st.FRPServerAddr),
-				FRPPort:    effFrpPort,
-				FRPToken:   pick(*frpToken, st.FRPAuthToken),
-				FRPDomain:  pick(*frpDomain, st.FRPCustomDomain),
-				TSAuthKey:  pick(*tsAuthKey, st.TSAuthKey),
-				TSHostname: pick(*tsHost, st.TSHostname),
+				Mode:            tMode,
+				CFToken:         pick(*cfToken, st.CFTunnelToken),
+				CFHostname:      pick(*cfHost, st.CFTunnelHostname),
+				FRPServer:       pick(*frpServer, st.FRPServerAddr),
+				FRPPort:         effFrpPort,
+				FRPToken:        pick(*frpToken, st.FRPAuthToken),
+				FRPDomain:       pick(*frpDomain, st.FRPCustomDomain),
+				TSAuthKey:       pick(*tsAuthKey, st.TSAuthKey),
+				TSHostname:      pick(*tsHost, st.TSHostname),
+				P2PPort:         effP2PPort,
+				P2PSignalURL:    pick(*p2pSignal, st.P2PSignalURL),
+				P2PSTUNServers:  pick(*p2pStun, st.P2PSTUNServers),
+				P2PUPnP:         *p2pUpnp || st.P2PUPnP,
+				P2PExternalHost: pick(*p2pExtHost, st.P2PExternalHost),
+				P2PExternalPort: effP2PExtPort,
 			}
 			go func() {
 				if ctx.Err() != nil {

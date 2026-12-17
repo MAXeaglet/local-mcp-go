@@ -764,6 +764,38 @@ tr:hover td{background:var(--surface-2)}
               </div>
             </div>
 
+            <div id="tunnelParamsP2P" style="display:none">
+              <div class="form-grid">
+                <div>
+                  <label class="field-label" for="p2pSignalInput">信令服务器地址（可选，用于跨公网 NAT 打洞）</label>
+                  <input id="p2pSignalInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 http://vps:8790（留空则仅 IP/LAN/UPnP 直连）" />
+                </div>
+                <div>
+                  <label class="field-label" for="p2pPortInput">本机 P2P UDP 监听端口（默认 18787）</label>
+                  <input id="p2pPortInput" class="input mono tunnel-auto-input" type="number" min="0" max="65535" placeholder="18787" />
+                </div>
+                <div>
+                  <label class="field-label" for="p2pExtHostInput">自定义外网 IP / DDNS 域名（可选）</label>
+                  <input id="p2pExtHostInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 ddns.example.com" />
+                </div>
+                <div>
+                  <label class="field-label" for="p2pExtPortInput">外网映射 UDP 端口（可选）</label>
+                  <input id="p2pExtPortInput" class="input mono tunnel-auto-input" type="number" min="0" max="65535" placeholder="同本机端口" />
+                </div>
+                <div>
+                  <label class="field-label" for="p2pStunInput">自定义 STUN 服务器（逗号分隔，可选）</label>
+                  <input id="p2pStunInput" class="input mono tunnel-auto-input" type="text" placeholder="默认 stun.miwifi.com:3478, stun.qq.com:3478..." />
+                </div>
+                <div style="display:flex;align-items:center;padding-top:22px">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+                    <input id="p2pUpnpInput" class="tunnel-auto-input" type="checkbox" />
+                    <span>自动尝试 UPnP-IGD / NAT-PMP 路由器端口映射</span>
+                  </label>
+                </div>
+              </div>
+              <div id="p2pStatusBox" class="mono" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border);font-size:12px;line-height:1.6;word-break:break-all"></div>
+            </div>
+
             <div class="btn-group" style="margin-top:16px">
               <button class="btn primary" id="tunnelStartBtn" onclick="startSelectedTunnel()">开启公网隧道</button>
               <button class="btn" onclick="loadAll(true)">重新检测客户端</button>
@@ -1626,6 +1658,7 @@ const tunnelDescriptions = {
   localhost_run: '基于 SSH 的即时 HTTPS 隧道（lhr.life），支持自动下载 SSH 或内置纯 Go SSH 直连。',
   frp_custom: '连接到自建 FRP 服务端并绑定自定义域名，自动复用已有 frpc 或首次自动下载。',
   tailscale_funnel: '通过 Tailscale Funnel 直接暴露公网 HTTPS，优先使用本机 Tailscale 或自动下载免装版 tsfunnel。',
+  p2p_direct: '内置纯 Go UDP P2P 直接打洞（STUN NAT 探测 + 对称 NAT 端口预测 + UPnP/NAT-PMP + X25519/ChaCha20-Poly1305 端到端加密），支持局域网/DDNS 直连与自建信令打洞。',
   local: '关闭公网穿透，仅允许本机 127.0.0.1 回环访问。'
 };
 
@@ -1808,6 +1841,7 @@ const defaultTunnelProviders = [
   { id: 'localhost_run', name: 'localhost.run (SSH)', available: true, autoDownload: false },
   { id: 'frp_custom', name: '自定义 FRP', available: true, autoDownload: false },
   { id: 'tailscale_funnel', name: 'Tailscale Funnel', available: true, autoDownload: true },
+  { id: 'p2p_direct', name: 'P2P 直连打洞 (UDP)', available: true, autoDownload: false },
   { id: 'local', name: '仅本地回环', available: true, autoDownload: false }
 ];
 
@@ -1897,6 +1931,37 @@ function renderTunnel() {
   if (document.activeElement !== frpDom) frpDom.value = t.frpDomain || '';
   const tsHost = document.getElementById('tsHostInput');
   if (tsHost && document.activeElement !== tsHost) tsHost.value = t.tsHostname || '';
+  const p2pSig = document.getElementById('p2pSignalInput');
+  if (p2pSig && document.activeElement !== p2pSig) p2pSig.value = t.p2pSignalUrl || '';
+  const p2pPort = document.getElementById('p2pPortInput');
+  if (p2pPort && document.activeElement !== p2pPort) p2pPort.value = t.p2pPort || '';
+  const p2pExtHost = document.getElementById('p2pExtHostInput');
+  if (p2pExtHost && document.activeElement !== p2pExtHost) p2pExtHost.value = t.p2pExternalHost || '';
+  const p2pExtPort = document.getElementById('p2pExtPortInput');
+  if (p2pExtPort && document.activeElement !== p2pExtPort) p2pExtPort.value = t.p2pExternalPort || '';
+  const p2pStun = document.getElementById('p2pStunInput');
+  if (p2pStun && document.activeElement !== p2pStun) p2pStun.value = t.p2pStunServers || '';
+  const p2pUpnp = document.getElementById('p2pUpnpInput');
+  if (p2pUpnp && document.activeElement !== p2pUpnp) p2pUpnp.checked = !!t.p2pUpnp;
+  const p2pBox = document.getElementById('p2pStatusBox');
+  if (p2pBox) {
+    if (t.p2p && t.p2p.running) {
+      const p = t.p2p;
+      const lines = [
+        'UDP Port: ' + (p.listenPort || '-') + '  |  NAT: ' + (p.natType || 'unknown') + (p.portStride ? (' (stride ' + (p.portStride > 0 ? '+' : '') + p.portStride + ')') : ''),
+        p.externalAddr ? ('STUN External: ' + p.externalAddr) : '',
+        p.upnpAddr ? ('UPnP Mapped: ' + p.upnpAddr) : '',
+        p.signalUrl ? ('Signal: ' + p.signalUrl + ' (' + (p.signalOnline ? 'online' : (p.signalError || 'connecting')) + ')') : '',
+        p.connectUri ? ('Connect URI: ' + p.connectUri) : '',
+        'Active P2P Peers: ' + ((p.peers && p.peers.length) ? p.peers.map(x => x.remoteAddr + ' [' + x.route + (x.rttMs ? ', ' + x.rttMs + 'ms' : '') + ']').join(', ') : '0')
+      ].filter(Boolean);
+      p2pBox.textContent = lines.join('\n');
+      p2pBox.style.whiteSpace = 'pre-wrap';
+      p2pBox.style.display = '';
+    } else {
+      p2pBox.style.display = 'none';
+    }
+  }
   const cfTag = document.getElementById('cfTokenSavedTag');
   if (cfTag) cfTag.style.display = t.hasCfToken ? '' : 'none';
   const frpTag = document.getElementById('frpTokenSavedTag');
@@ -1926,6 +1991,8 @@ function renderTunnel() {
   document.getElementById('tunnelParamsCF').style.display = state.selectedTunnelMode === 'cloudflare_auth' ? '' : 'none';
   document.getElementById('tunnelParamsFRP').style.display = state.selectedTunnelMode === 'frp_custom' ? '' : 'none';
   document.getElementById('tunnelParamsTS').style.display = state.selectedTunnelMode === 'tailscale_funnel' ? '' : 'none';
+  const p2pParamsEl = document.getElementById('tunnelParamsP2P');
+  if (p2pParamsEl) p2pParamsEl.style.display = state.selectedTunnelMode === 'p2p_direct' ? '' : 'none';
 
   const startBtn = document.getElementById('tunnelStartBtn');
   if (!state.tunnelBusy) {
@@ -1987,7 +2054,13 @@ async function startSelectedTunnel() {
       frpToken: document.getElementById('frpTokenInput').value.trim(),
       frpDomain: document.getElementById('frpDomainInput').value.trim(),
       tsAuthKey: document.getElementById('tsAuthKeyInput').value.trim(),
-      tsHostname: document.getElementById('tsHostInput').value.trim()
+      tsHostname: document.getElementById('tsHostInput').value.trim(),
+      p2pSignalUrl: (document.getElementById('p2pSignalInput')?.value || '').trim(),
+      p2pPort: Number(document.getElementById('p2pPortInput')?.value || 0),
+      p2pExternalHost: (document.getElementById('p2pExtHostInput')?.value || '').trim(),
+      p2pExternalPort: Number(document.getElementById('p2pExtPortInput')?.value || 0),
+      p2pStunServers: (document.getElementById('p2pStunInput')?.value || '').trim(),
+      p2pUpnp: !!(document.getElementById('p2pUpnpInput')?.checked)
     };
     await api('/api/ui/admin/tunnel/start', {
       method: 'POST',
@@ -2019,7 +2092,13 @@ async function saveTunnelConfig(silent) {
       frpToken: document.getElementById('frpTokenInput').value.trim(),
       frpDomain: document.getElementById('frpDomainInput').value.trim(),
       tsAuthKey: document.getElementById('tsAuthKeyInput').value.trim(),
-      tsHostname: document.getElementById('tsHostInput').value.trim()
+      tsHostname: document.getElementById('tsHostInput').value.trim(),
+      p2pSignalUrl: (document.getElementById('p2pSignalInput')?.value || '').trim(),
+      p2pPort: Number(document.getElementById('p2pPortInput')?.value || 0),
+      p2pExternalHost: (document.getElementById('p2pExtHostInput')?.value || '').trim(),
+      p2pExternalPort: Number(document.getElementById('p2pExtPortInput')?.value || 0),
+      p2pStunServers: (document.getElementById('p2pStunInput')?.value || '').trim(),
+      p2pUpnp: !!(document.getElementById('p2pUpnpInput')?.checked)
     };
     const res = await api('/api/ui/admin/tunnel/save', {
       method: 'POST',

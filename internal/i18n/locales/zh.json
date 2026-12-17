@@ -70,6 +70,7 @@
 
   "tunnel.provider.auto": "自动选择",
   "tunnel.provider.frp_custom": "自定义 FRP",
+  "tunnel.provider.p2p_direct": "P2P 直连打洞 (UDP)",
   "tunnel.provider.local": "仅本地回环",
   "tunnel.err.unsupported_arch": "不支持的架构: %s",
   "tunnel.err.download_cloudflared": "自动下载 cloudflared 失败: %w",

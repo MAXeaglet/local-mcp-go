@@ -70,6 +70,7 @@
 
   "tunnel.provider.auto": "Automatique",
   "tunnel.provider.frp_custom": "FRP personnalisé",
+  "tunnel.provider.p2p_direct": "P2P Direct Hole Punch (UDP)",
   "tunnel.provider.local": "Boucle locale uniquement",
   "tunnel.err.unsupported_arch": "Architecture non prise en charge : %s",
   "tunnel.err.download_cloudflared": "Échec du téléchargement automatique de cloudflared : %w",

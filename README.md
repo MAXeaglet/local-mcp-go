@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-orange)](./LICENSE)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white)](https://linux.do/)
 
-**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把一台本地电脑或 Android 设备变成可安全授权、随时随地接入的 **MCP 能力网关与多智能体编排中枢**——以约 **8–9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **7.3 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
+**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把一台本地电脑或 Android 设备变成可安全授权、随时随地接入的 **MCP 能力网关与多智能体编排中枢**——以约 **9.6–10.9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **27.8 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
 
 ---
 
@@ -14,7 +14,7 @@
 
 ### 1. 极致轻量：单二进制、零 CGo、超低内存常驻
 - **极简依赖**：全项目零 CGo，整个 `go.mod` 仅依赖 Go 官方扩展库 `golang.org/x/sys` 与 `golang.org/x/crypto`，甚至移除了 `modernc.org/sqlite`，改用自研的零依赖纯 Go 只读 SQLite 读取器读取本地会话与工具索引。
-- **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）与 Android（`arm64`）7 平台单文件二进制仅约 **7.9–8.9 MB**（桌面压缩包约 **3.2–3.6 MB**，原生 Android APK 约 **7.3 MB**），无需 Node.js、Python 或 Electron 运行时。
+- **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）与 Android（`arm64`）7 平台单文件二进制约 **9.6–10.9 MB**（`.deb` 约 **3.2–3.6 MB**，`.tar.gz`/`.zip` 约 **3.9–4.5 MB**，`.AppImage`/`.dmg` 约 **4.4–5.1 MB**，原生 Android APK 约 **27.8 MB**），无需 Node.js、Python 或 Electron 运行时。
 - **激进的内存优化**：内置低内存配置（`GOGC=20`、`GOMEMLIMIT=4 MiB`、有界缓存通道与主动内存回收，并在 Windows 上释放 Go FIPS DRBG 预留页），作为后台常驻服务几乎无资源感知。
 
 ### 2. 双协议接入 + 上游 MCP 聚合网关
@@ -29,7 +29,7 @@
 
 ### 4. 原生 Android 支持（免 Root APK + Termux）
 - **原生 Android APK**：将零 CGo 的 `android/arm64` Go 核心内嵌为 `liblocalmcp.so`（符合 Android 10+ W^X 规范），配合前台常驻服务（`LocalMcpService`）与内置本地 HTTP Bridge，免 Root 即可在手机上完整运行 MCP 网关与 `/admin` 控制台。
-- **Android 无障碍桥接**：开启 `LocalMcpAccessibilityService` 后，`desktop_inspect`、`desktop_act`、`take_screenshot` 与 `open_target` 会自动路由至 Android 无障碍桥接，支持查看界面控件树、点击/输入/滑动等操作以及截屏与应用拉起。
+- **Android 无障碍桥接与音频采集**：开启 `LocalMcpAccessibilityService` 后，`desktop_inspect`、`desktop_act`（支持单步与 `steps[]` 批量操作）、`take_screenshot` 与 `open_target` 会自动路由至 Android 无障碍桥接，支持界面控件树检查、点击/输入/滑动、截屏与应用拉起；同时提供 `capture_audio` 支持 Android 麦克风与系统播放音频（Android 10+）直采为 WAV。
 - **移动网络 DNS 竞速探测与缓存**：启动时自动探测并缓存可用的系统/网关/公共 DNS 解析器，并自动复用 Linux `arm64` 隧道客户端（`cloudflared` / `frpc`），确保 Android 与 Termux 环境下的公网穿透稳定可用。
 - **Termux 命令行支持**：同时提供独立 `localmcp-android-arm64` 二进制与 `install-termux.sh` 一键脚本，方便在 Termux 中以 CLI 方式运行。
 
@@ -56,22 +56,22 @@
 | :--- | :--- | :--- |
 | 运行时与依赖 | Electron + Node.js + 原生插件 | 纯 Go 单二进制，零 CGo，仅 `golang.org/x/{sys,crypto}` |
 | SQLite 读取 | 依赖 CGo 或重型纯 Go 驱动 | 内置零依赖纯 Go 只读 SQLite 读取器 |
-| 二进制体积 | 数十至上百 MB | 约 8–9 MB（压缩包 ~3.5 MB，Android APK ~7.3 MB） |
+| 二进制体积 | 数十至上百 MB | 约 9.6–10.9 MB（压缩包 ~3.2–5.1 MB，Android APK ~27.8 MB） |
 | 平台覆盖 | 桌面端为主 | Windows / macOS / Linux / Android（APK + Termux） |
 | 桌面界面 | Electron 独立窗口 | 轻量原生系统托盘 + 内置浏览器 `/admin` 控制台 |
 | 内存控制 | 常规进程常驻 | `GOGC=20` / `GOMEMLIMIT=4 MiB` + 主动内存回收 |
-| 执行体验 | 容易弹窗或抢占焦点 | Windows 隐藏桌面执行 + 桌面/Android 无障碍树后台操控 |
+| 执行体验 | 容易弹窗或抢占焦点 | Windows 智能隐藏桌面执行 + 桌面/Android 无障碍树后台操控 |
 
 ---
 
 ## 内置 MCP 工具一览
 
-内置 **31 个** MCP 工具，会依据当前操作系统（Windows / macOS / Linux / Android）与权限开关自动裁剪，并可无缝叠加已启用的上游聚合 MCP 工具：
+内置 **32 个** MCP 工具，会依据当前操作系统（Windows / macOS / Linux / Android）与权限开关自动裁剪，并可无缝叠加已启用的上游聚合 MCP 工具：
 
 | 分类 | 工具列表 |
 | :--- | :--- |
 | **文件与检索** | `list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`、`local_skills` |
-| **系统与命令** | `computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell` *(Win)*、`run_applescript` *(macOS)*、`take_screenshot` *(桌面/Android)*、`open_target` *(桌面/Android)*、`expose_port` |
+| **系统与命令** | `computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell` *(Win)*、`run_applescript` *(macOS)*、`take_screenshot` *(桌面/Android)*、`capture_audio` *(Android)*、`open_target` *(桌面/Android)*、`expose_port` |
 | **桌面 / 移动自动化** | `desktop_inspect` *(桌面/Android)*、`desktop_act` *(桌面/Android)*、`get_cursor_position` *(Win)*、`move_mouse` *(Win)*、`mouse_click` *(Win)*、`press_keys` *(Win)*、`type_text` *(Win)* |
 | **多智能体编排** | `agent_list`、`agent_project`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify` |
 
@@ -229,10 +229,10 @@ go test -v ./...
 本项目基于 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（Copyright 2026 Tong Li / QuietPhoenix `@ssesweb`）以 Go 语言重写与二次开发，继续遵循 **Apache License, Version 2.0** 开源发布，完整保留上游 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE) 文件。
 
 依据 Apache License 2.0 第 4(b) 条，本派生版本的主要变更包括：
-- 使用纯 Go（零 CGo、仅 `golang.org/x/sys` 单外部依赖）重写后端服务、CLI、MCP 工具集与多引擎会话索引，并以自研零依赖只读 SQLite 读取器替代外部 SQLite 驱动；
-- 以轻量原生系统托盘（支持 Windows 默认托盘与控制台窗口显隐切换）和极简 Web 管理控制台（`/admin`）替代原 Electron 桌面端，并移除内置远程工作台与 WebRTC P2P 栈；
+- 使用纯 Go（零 CGo、仅 `golang.org/x/sys` 与 `golang.org/x/crypto` 两个官方扩展依赖）重写后端服务、CLI、MCP 工具集与多引擎会话索引，并以自研零依赖只读 SQLite 读取器替代外部 SQLite 驱动；
+- 以轻量原生系统托盘（支持 Windows 默认托盘与控制台窗口显隐切换）和极简 Web 管理控制台（`/admin`，支持 7 种语言）替代原 Electron 桌面端，移除原内置远程工作台与 WebRTC 栈，改为纯 Go 零 CGo 加密 UDP P2P 直连打洞（`p2p_direct`）及内置轻量信令/STUN 服务（`localmcp signal`）；
 - 新增本地 `stdio` 模式、上游本地/远程 MCP 自动发现与聚合网关（含离线 HTTP/SSE 自动探活重连）、按需技能启用与临时文件分享链接；
-- 新增 Windows 独立隐藏桌面执行、无焦点干扰的桌面/Android 无障碍操控、原生 Android APK（前台服务 + 无障碍桥接 + 智能 DNS 探测）与 Termux 支持、深度低内存运行配置，以及 7 平台单二进制 / `.dmg` / `.AppImage` / `.deb` / `.apk` 打包支持。
+- 新增 Windows 智能隐藏桌面执行（默认桌面已有可见窗口时保留在默认桌面，新开进程放隐藏桌面）、无焦点干扰的桌面/Android 无障碍操控与 Android 音频采集（`capture_audio`）、原生 Android APK（前台服务 + 无障碍桥接 + 智能 DNS 探测）与 Termux 支持、深度低内存运行配置，以及 7 平台单二进制 / `.dmg` / `.AppImage` / `.deb` / `.apk` 打包支持。
 
 ---
 

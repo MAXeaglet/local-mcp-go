@@ -208,3 +208,80 @@ func TestAndroidTakeScreenshotRawAndFallback(t *testing.T) {
 		t.Fatalf("legacy fallback failed: %+v", resLegacy.Content)
 	}
 }
+
+func TestAndroidDesktopActBatchSteps(t *testing.T) {
+	var gotPayload map[string]any
+	callCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/act" {
+			http.NotFound(w, r)
+			return
+		}
+		callCount++
+		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":             true,
+			"batch":          true,
+			"total":          3,
+			"executed":       3,
+			"succeeded":      3,
+			"failed":         0,
+			"stoppedOnError": false,
+			"results": []map[string]any{
+				{"index": 0, "ok": true, "action": "click", "x": 100, "y": 200},
+				{"index": 1, "ok": true, "action": "wait", "durationMs": 100},
+				{"index": 2, "ok": true, "action": "set_value"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("LOCALMCP_ANDROID_BRIDGE", srv.URL)
+	tmp := t.TempDir()
+	cfg := core.NewRuntimeConfig(tmp)
+	cfg.UpdateState(func(st *core.ConfigState) {
+		st.AllowGui = true
+	})
+	auth := core.NewAuthService(cfg)
+	reg := NewRegistry(cfg, auth, nil, nil, nil, nil, nil)
+	tool := reg.byName["desktop_act"]
+
+	res := tool.Handler(map[string]any{
+		"stopOnError": false,
+		"delay_ms":    50,
+		"steps": []any{
+			map[string]any{"action": "click", "x": 100, "y": 200},
+			map[string]any{"action": "wait", "durationMs": 100},
+			map[string]any{"action": "set_value", "name": "搜索", "value": "hello", "delay_ms": 20},
+		},
+	}, core.AuthContext{Kind: "local"})
+	if res.IsError {
+		t.Fatalf("batch desktop_act returned error: %+v", res.Content)
+	}
+	if callCount != 1 {
+		t.Fatalf("expected single /act round-trip for batch, got %d", callCount)
+	}
+	steps, ok := gotPayload["steps"].([]any)
+	if !ok || len(steps) != 3 {
+		t.Fatalf("expected 3 steps in /act payload, got %#v", gotPayload)
+	}
+	if gotPayload["stopOnError"] != false {
+		t.Fatalf("expected stopOnError=false, got %#v", gotPayload["stopOnError"])
+	}
+	if gotPayload["delay_ms"] != float64(50) {
+		t.Fatalf("expected delay_ms=50, got %#v", gotPayload["delay_ms"])
+	}
+
+	// Missing both action and steps returns error.
+	resEmpty := tool.Handler(map[string]any{}, core.AuthContext{Kind: "local"})
+	if !resEmpty.IsError {
+		t.Fatalf("expected error when neither action nor steps is provided")
+	}
+
+	// Empty steps array returns error.
+	resEmptySteps := tool.Handler(map[string]any{"steps": []any{}}, core.AuthContext{Kind: "local"})
+	if !resEmptySteps.IsError {
+		t.Fatalf("expected error when steps is empty")
+	}
+}

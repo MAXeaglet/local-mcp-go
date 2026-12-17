@@ -322,13 +322,12 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 		},
 		{
 			Name:        "desktop_act",
-			Description: "Execute background UI action on desktop app without stealing focus (inspect target first).",
+			Description: "Execute single or batch (steps[]) UI action(s) on desktop/Android app without stealing focus (inspect target first).",
 			Destructive: true,
 			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"action"},
+				"type": "object",
 				"properties": map[string]any{
-					"action":       map[string]any{"type": "string", "enum": []string{"invoke", "click", "long_click", "swipe", "scroll", "set_value", "toggle", "select", "focus", "close", "minimize", "maximize", "restore", "back", "home", "recents", "notifications", "keyevent"}},
+					"action":       map[string]any{"type": "string", "enum": []string{"invoke", "click", "long_click", "swipe", "scroll", "set_value", "toggle", "select", "focus", "close", "minimize", "maximize", "restore", "back", "home", "recents", "notifications", "keyevent", "wait"}},
 					"hwnd":         map[string]any{"type": "integer"},
 					"app":          map[string]any{"type": "string"},
 					"title":        map[string]any{"type": "string"},
@@ -340,12 +339,41 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 					"y":            map[string]any{"type": "integer"},
 					"endX":         map[string]any{"type": "integer"},
 					"endY":         map[string]any{"type": "integer"},
-					"durationMs":   map[string]any{"type": "integer", "minimum": 50, "maximum": 3000},
+					"durationMs":   map[string]any{"type": "integer", "minimum": 50, "maximum": 5000},
 					"direction":    map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},
 					"focusFirst":   map[string]any{"type": "boolean"},
 					"delay_ms":     map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
 					"wait_ms":      map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
-					"control_pin":  map[string]any{"type": "string"},
+					"steps": map[string]any{
+						"type":        "array",
+						"maxItems":    50,
+						"description": "Batch of UI actions executed sequentially (replaces top-level action).",
+						"items": map[string]any{
+							"type":     "object",
+							"required": []string{"action"},
+							"properties": map[string]any{
+								"action":       map[string]any{"type": "string", "enum": []string{"invoke", "click", "long_click", "swipe", "scroll", "set_value", "toggle", "select", "focus", "close", "minimize", "maximize", "restore", "back", "home", "recents", "notifications", "keyevent", "wait"}},
+								"hwnd":         map[string]any{"type": "integer"},
+								"app":          map[string]any{"type": "string"},
+								"title":        map[string]any{"type": "string"},
+								"name":         map[string]any{"type": "string"},
+								"automationId": map[string]any{"type": "string"},
+								"controlType":  map[string]any{"type": "string"},
+								"value":        map[string]any{"type": "string"},
+								"x":            map[string]any{"type": "integer"},
+								"y":            map[string]any{"type": "integer"},
+								"endX":         map[string]any{"type": "integer"},
+								"endY":         map[string]any{"type": "integer"},
+								"durationMs":   map[string]any{"type": "integer", "minimum": 50, "maximum": 5000},
+								"direction":    map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},
+								"focusFirst":   map[string]any{"type": "boolean"},
+								"delay_ms":     map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
+								"wait_ms":      map[string]any{"type": "integer", "minimum": 0, "maximum": 5000},
+							},
+						},
+					},
+					"stopOnError": map[string]any{"type": "boolean", "description": "Stop batch execution on first failed step (default true)."},
+					"control_pin": map[string]any{"type": "string"},
 				},
 			},
 			Handler: func(args map[string]any, authCtx core.AuthContext) core.ToolResult {
@@ -355,89 +383,247 @@ $procName = try { (Get-Process -Id $target.Current.ProcessId -ErrorAction Silent
 				if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
 					return core.ErrorResult(err)
 				}
-				action := strArg(args, "action")
-				delayMs := clampCuaDelayMs(intArg(args, "delay_ms", intArg(args, "wait_ms", 0)))
-				focusFirst := boolArg(args, "focusFirst", false)
-				applyDelay := func() {
-					if delayMs > 0 {
-						time.Sleep(time.Duration(delayMs) * time.Millisecond)
+
+				if rawSteps, hasSteps := args["steps"]; hasSteps && rawSteps != nil {
+					stepSlice, ok := rawSteps.([]any)
+					if !ok || len(stepSlice) == 0 {
+						return core.ErrorResult(fmt.Errorf("steps must be a non-empty array of action objects"))
 					}
-				}
-				if androidBridgeURL() != "" {
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					res, err := callAndroidBridgeJSON(ctx, "/act", map[string]any{
-						"action":       action,
-						"app":          strArg(args, "app"),
-						"title":        strArg(args, "title"),
-						"name":         strArg(args, "name"),
-						"automationId": strArg(args, "automationId"),
-						"controlType":  strArg(args, "controlType"),
-						"value":        strArg(args, "value"),
-						"x":            intArg(args, "x", -1),
-						"y":            intArg(args, "y", -1),
-						"endX":         intArg(args, "endX", -1),
-						"endY":         intArg(args, "endY", -1),
-						"durationMs":   intArg(args, "durationMs", 0),
-						"direction":    strArg(args, "direction"),
+					if len(stepSlice) > 50 {
+						return core.ErrorResult(fmt.Errorf("steps exceeds maximum of 50"))
+					}
+					stopOnError := boolArg(args, "stopOnError", true)
+					defaultDelayMs := clampCuaDelayMs(intArg(args, "delay_ms", intArg(args, "wait_ms", 0)))
+
+					if androidBridgeURL() != "" {
+						stepsPayload := make([]map[string]any, 0, len(stepSlice))
+						totalDelayMs := 0
+						for i, raw := range stepSlice {
+							sm, ok := raw.(map[string]any)
+							if !ok {
+								return core.ErrorResult(fmt.Errorf("steps[%d] must be an object", i))
+							}
+							stepAct := strings.TrimSpace(strArg(sm, "action"))
+							if stepAct == "" {
+								return core.ErrorResult(fmt.Errorf("steps[%d].action is required", i))
+							}
+							stepObj := map[string]any{
+								"action":       stepAct,
+								"app":          strArg(sm, "app"),
+								"title":        strArg(sm, "title"),
+								"name":         strArg(sm, "name"),
+								"automationId": strArg(sm, "automationId"),
+								"controlType":  strArg(sm, "controlType"),
+								"value":        strArg(sm, "value"),
+								"x":            intArg(sm, "x", -1),
+								"y":            intArg(sm, "y", -1),
+								"endX":         intArg(sm, "endX", -1),
+								"endY":         intArg(sm, "endY", -1),
+								"durationMs":   intArg(sm, "durationMs", 0),
+								"direction":    strArg(sm, "direction"),
+							}
+							if _, hasD := sm["delay_ms"]; hasD {
+								d := clampCuaDelayMs(intArg(sm, "delay_ms", 0))
+								stepObj["delay_ms"] = d
+								totalDelayMs += d
+							} else if _, hasW := sm["wait_ms"]; hasW {
+								d := clampCuaDelayMs(intArg(sm, "wait_ms", 0))
+								stepObj["wait_ms"] = d
+								totalDelayMs += d
+							} else if defaultDelayMs > 0 {
+								totalDelayMs += defaultDelayMs
+							}
+							if strings.EqualFold(stepAct, "wait") {
+								totalDelayMs += clampCuaDelayMs(intArg(sm, "durationMs", intArg(sm, "delay_ms", intArg(sm, "wait_ms", 0))))
+							}
+							stepsPayload = append(stepsPayload, stepObj)
+						}
+						timeout := 15*time.Second + time.Duration(totalDelayMs)*time.Millisecond + time.Duration(len(stepsPayload))*2*time.Second
+						if timeout > 120*time.Second {
+							timeout = 120 * time.Second
+						}
+						ctx, cancel := context.WithTimeout(context.Background(), timeout)
+						defer cancel()
+						res, err := callAndroidBridgeJSON(ctx, "/act", map[string]any{
+							"steps":       stepsPayload,
+							"stopOnError": stopOnError,
+							"delay_ms":    defaultDelayMs,
+						})
+						if err != nil {
+							return core.ErrorResult(err)
+						}
+						return core.JSONResult(res)
+					}
+
+					// Desktop platforms: execute steps sequentially.
+					results := make([]map[string]any, 0, len(stepSlice))
+					succeeded, failed := 0, 0
+					stoppedEarly := false
+					for i, raw := range stepSlice {
+						sm, ok := raw.(map[string]any)
+						if !ok {
+							failed++
+							results = append(results, map[string]any{"index": i, "ok": false, "error": "step must be an object"})
+							if stopOnError {
+								stoppedEarly = true
+								break
+							}
+							continue
+						}
+						stepArgs := make(map[string]any, len(sm)+1)
+						for k, v := range sm {
+							stepArgs[k] = v
+						}
+						if _, hasD := stepArgs["delay_ms"]; !hasD {
+							if _, hasW := stepArgs["wait_ms"]; !hasW && defaultDelayMs > 0 && i < len(stepSlice)-1 {
+								stepArgs["delay_ms"] = defaultDelayMs
+							}
+						}
+						res := executeSingleDesktopAct(stepArgs)
+						stepOK := !res.IsError
+						entry := map[string]any{"index": i, "ok": stepOK}
+						if len(res.Content) > 0 {
+							var parsed map[string]any
+							if json.Unmarshal([]byte(res.Content[0].Text), &parsed) == nil {
+								for k, v := range parsed {
+									entry[k] = v
+								}
+								if b, exists := parsed["ok"].(bool); exists {
+									stepOK = b
+								}
+							} else if res.IsError {
+								entry["error"] = res.Content[0].Text
+							} else {
+								entry["output"] = res.Content[0].Text
+							}
+						}
+						entry["ok"] = stepOK
+						results = append(results, entry)
+						if stepOK {
+							succeeded++
+						} else {
+							failed++
+							if stopOnError {
+								stoppedEarly = true
+								break
+							}
+						}
+					}
+					return core.JSONResult(map[string]any{
+						"ok":             failed == 0,
+						"batch":          true,
+						"total":          len(stepSlice),
+						"executed":       len(results),
+						"succeeded":      succeeded,
+						"failed":         failed,
+						"stoppedOnError": stoppedEarly,
+						"results":        results,
 					})
-					if err != nil {
-						return core.ErrorResult(err)
-					}
-					applyDelay()
-					return core.JSONResult(res)
-				}
-				if runtime.GOOS == "darwin" {
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					res, err := darwinDesktopAct(ctx, action, strArg(args, "app"), strArg(args, "title"), strArg(args, "name"), strArg(args, "value"), intArg(args, "x", -1), intArg(args, "y", -1))
-					if err != nil {
-						return core.ErrorResult(err)
-					}
-					return core.JSONResult(res)
-				}
-				if runtime.GOOS == "linux" {
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					res, err := linuxDesktopAct(ctx, action, intArg(args, "hwnd", 0), strArg(args, "app"), strArg(args, "title"), strArg(args, "value"), intArg(args, "x", -1), intArg(args, "y", -1))
-					if err != nil {
-						return core.ErrorResult(err)
-					}
-					return core.JSONResult(res)
-				}
-				if runtime.GOOS != "windows" {
-					return core.ErrorResult(fmt.Errorf("desktop_act is not supported on %s", runtime.GOOS))
 				}
 
-				if action == "click" && intArg(args, "x", -1) >= 0 && intArg(args, "y", -1) >= 0 && strArg(args, "name") == "" && strArg(args, "automationId") == "" {
-					cx, cy := intArg(args, "x", 0), intArg(args, "y", 0)
-					ctxClick, cancelClick := context.WithTimeout(context.Background(), 10*time.Second)
-					defer cancelClick()
-					clickScript := fmt.Sprintf(`
+				action := strings.TrimSpace(strArg(args, "action"))
+				if action == "" {
+					return core.ErrorResult(fmt.Errorf("action or steps is required"))
+				}
+				return executeSingleDesktopAct(args)
+			},
+		},
+	}
+}
+
+func executeSingleDesktopAct(args map[string]any) core.ToolResult {
+	action := strings.TrimSpace(strArg(args, "action"))
+	delayMs := clampCuaDelayMs(intArg(args, "delay_ms", intArg(args, "wait_ms", 0)))
+	focusFirst := boolArg(args, "focusFirst", false)
+	applyDelay := func() {
+		if delayMs > 0 {
+			time.Sleep(time.Duration(delayMs) * time.Millisecond)
+		}
+	}
+	if strings.EqualFold(action, "wait") {
+		dur := clampCuaDelayMs(intArg(args, "durationMs", delayMs))
+		if dur > 0 {
+			time.Sleep(time.Duration(dur) * time.Millisecond)
+		}
+		return core.JSONResult(map[string]any{"ok": true, "action": "wait", "durationMs": dur})
+	}
+	if androidBridgeURL() != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := callAndroidBridgeJSON(ctx, "/act", map[string]any{
+			"action":       action,
+			"app":          strArg(args, "app"),
+			"title":        strArg(args, "title"),
+			"name":         strArg(args, "name"),
+			"automationId": strArg(args, "automationId"),
+			"controlType":  strArg(args, "controlType"),
+			"value":        strArg(args, "value"),
+			"x":            intArg(args, "x", -1),
+			"y":            intArg(args, "y", -1),
+			"endX":         intArg(args, "endX", -1),
+			"endY":         intArg(args, "endY", -1),
+			"durationMs":   intArg(args, "durationMs", 0),
+			"direction":    strArg(args, "direction"),
+		})
+		if err != nil {
+			return core.ErrorResult(err)
+		}
+		applyDelay()
+		return core.JSONResult(res)
+	}
+	if runtime.GOOS == "darwin" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := darwinDesktopAct(ctx, action, strArg(args, "app"), strArg(args, "title"), strArg(args, "name"), strArg(args, "value"), intArg(args, "x", -1), intArg(args, "y", -1))
+		if err != nil {
+			return core.ErrorResult(err)
+		}
+		applyDelay()
+		return core.JSONResult(res)
+	}
+	if runtime.GOOS == "linux" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := linuxDesktopAct(ctx, action, intArg(args, "hwnd", 0), strArg(args, "app"), strArg(args, "title"), strArg(args, "value"), intArg(args, "x", -1), intArg(args, "y", -1))
+		if err != nil {
+			return core.ErrorResult(err)
+		}
+		applyDelay()
+		return core.JSONResult(res)
+	}
+	if runtime.GOOS != "windows" {
+		return core.ErrorResult(fmt.Errorf("desktop_act is not supported on %s", runtime.GOOS))
+	}
+
+	if action == "click" && intArg(args, "x", -1) >= 0 && intArg(args, "y", -1) >= 0 && strArg(args, "name") == "" && strArg(args, "automationId") == "" {
+		cx, cy := intArg(args, "x", 0), intArg(args, "y", 0)
+		ctxClick, cancelClick := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelClick()
+		clickScript := fmt.Sprintf(`
 Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class LmcpClick { [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, int e); }'
 [LmcpClick]::SetCursorPos(%d, %d) | Out-Null
 [LmcpClick]::mouse_event(0x0002, 0, 0, 0, 0)
 [LmcpClick]::mouse_event(0x0004, 0, 0, 0, 0)
 @{ ok = $true; action = 'click'; x = %d; y = %d } | ConvertTo-Json -Compress
 `, cx, cy, cx, cy)
-					res, err := runWindowsPSJSON(ctxClick, clickScript)
-					if err != nil {
-						return core.ErrorResult(err)
-					}
-					applyDelay()
-					return core.JSONResult(res)
-				}
+		res, err := runWindowsPSJSON(ctxClick, clickScript)
+		if err != nil {
+			return core.ErrorResult(err)
+		}
+		applyDelay()
+		return core.JSONResult(res)
+	}
 
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				hwndArg := intArg(args, "hwnd", 0)
-				appFilter := strings.ReplaceAll(strArg(args, "app"), "'", "''")
-				titleFilter := strings.ReplaceAll(strArg(args, "title"), "'", "''")
-				elName := strings.ReplaceAll(strArg(args, "name"), "'", "''")
-				autoID := strings.ReplaceAll(strArg(args, "automationId"), "'", "''")
-				valStr := strings.ReplaceAll(strArg(args, "value"), "'", "''")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	hwndArg := intArg(args, "hwnd", 0)
+	appFilter := strings.ReplaceAll(strArg(args, "app"), "'", "''")
+	titleFilter := strings.ReplaceAll(strArg(args, "title"), "'", "''")
+	elName := strings.ReplaceAll(strArg(args, "name"), "'", "''")
+	autoID := strings.ReplaceAll(strArg(args, "automationId"), "'", "''")
+	valStr := strings.ReplaceAll(strArg(args, "value"), "'", "''")
 
-				script := fmt.Sprintf(`
+	script := fmt.Sprintf(`
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $win = $null
@@ -502,16 +688,13 @@ if ($act -eq 'invoke' -or $act -eq 'click') {
 }
 @{ ok=$false; error='Unsupported action' } | ConvertTo-Json -Compress
 `, hwndArg, hwndArg, appFilter, appFilter, titleFilter, titleFilter, action,
-					map[bool]string{true: "$true", false: "$false"}[focusFirst],
-					autoID, elName, autoID, autoID, elName, elName, valStr)
+		map[bool]string{true: "$true", false: "$false"}[focusFirst],
+		autoID, elName, autoID, autoID, elName, elName, valStr)
 
-				res, err := runWindowsPSJSON(ctx, script)
-				if err != nil {
-					return core.ErrorResult(err)
-				}
-				applyDelay()
-				return core.JSONResult(res)
-			},
-		},
+	res, err := runWindowsPSJSON(ctx, script)
+	if err != nil {
+		return core.ErrorResult(err)
 	}
+	applyDelay()
+	return core.JSONResult(res)
 }

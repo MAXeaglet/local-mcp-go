@@ -154,7 +154,11 @@ func callAndroidBridgeJSON(ctx context.Context, path string, payload any) (any, 
 	if tok := strings.TrimSpace(os.Getenv("LOCALMCP_ANDROID_BRIDGE_TOKEN")); tok != "" {
 		req.Header.Set("X-Bridge-Token", tok)
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	var timeout time.Duration
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		timeout = 15 * time.Second
+	}
+	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("android bridge request failed: %w", err)

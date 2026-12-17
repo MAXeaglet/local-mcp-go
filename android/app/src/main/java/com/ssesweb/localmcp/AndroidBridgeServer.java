@@ -141,6 +141,9 @@ public class AndroidBridgeServer {
             } else if ("POST".equals(method) && "/inspect".equals(path)) {
                 handleInspect(output, bodyJson);
             } else if ("POST".equals(method) && "/act".equals(path)) {
+                if (bodyJson.has("steps")) {
+                    s.setSoTimeout(120_000);
+                }
                 handleAct(output, bodyJson);
             } else if ("POST".equals(method) && "/shizuku/exec".equals(path)) {
                 int timeoutMs = Math.max(1_000, Math.min(120_000, bodyJson.optInt("timeoutMs", 30_000)));
@@ -370,7 +373,100 @@ public class AndroidBridgeServer {
         writeJson(output, 200, res);
     }
 
+    private static final int MAX_BATCH_STEPS = 50;
+    private static final int MAX_DELAY_MS = 5000;
+
+    private static int clampDelayMs(int ms) {
+        return Math.max(0, Math.min(MAX_DELAY_MS, ms));
+    }
+
+    private static final class ActOutcome {
+        final int status;
+        final JSONObject body;
+
+        ActOutcome(int status, JSONObject body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
     private void handleAct(OutputStream output, JSONObject body) throws Exception {
+        JSONArray steps = body.optJSONArray("steps");
+        if (steps != null) {
+            if (steps.length() == 0) {
+                writeJson(output, 400, new JSONObject().put("ok", false).put("error", "steps must be a non-empty array"));
+                return;
+            }
+            if (steps.length() > MAX_BATCH_STEPS) {
+                writeJson(output, 400, new JSONObject().put("ok", false).put("error", "steps exceeds maximum of " + MAX_BATCH_STEPS));
+                return;
+            }
+            boolean stopOnError = body.optBoolean("stopOnError", true);
+            int defaultDelayMs = clampDelayMs(body.optInt("delay_ms", body.optInt("wait_ms", 0)));
+            JSONArray results = new JSONArray();
+            int succeeded = 0;
+            int failed = 0;
+            boolean stoppedEarly = false;
+
+            for (int i = 0; i < steps.length(); i++) {
+                JSONObject step = steps.optJSONObject(i);
+                if (step == null) {
+                    failed++;
+                    results.put(new JSONObject().put("index", i).put("ok", false).put("error", "step must be an object"));
+                    if (stopOnError) {
+                        stoppedEarly = true;
+                        break;
+                    }
+                    continue;
+                }
+                ActOutcome outcome = executeSingleAct(step);
+                JSONObject stepRes = outcome.body;
+                stepRes.put("index", i);
+                results.put(stepRes);
+                boolean ok = stepRes.optBoolean("ok", false);
+                if (ok) {
+                    succeeded++;
+                } else {
+                    failed++;
+                    if (stopOnError) {
+                        stoppedEarly = true;
+                        break;
+                    }
+                }
+                int stepDelay = 0;
+                if (step.has("delay_ms") || step.has("wait_ms")) {
+                    stepDelay = clampDelayMs(step.optInt("delay_ms", step.optInt("wait_ms", 0)));
+                } else if (defaultDelayMs > 0 && i < steps.length() - 1) {
+                    stepDelay = defaultDelayMs;
+                }
+                if (stepDelay > 0) {
+                    try {
+                        Thread.sleep(stepDelay);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        stoppedEarly = true;
+                        break;
+                    }
+                }
+            }
+
+            writeJson(output, 200, new JSONObject()
+                .put("ok", failed == 0)
+                .put("batch", true)
+                .put("total", steps.length())
+                .put("executed", results.length())
+                .put("succeeded", succeeded)
+                .put("failed", failed)
+                .put("stoppedOnError", stoppedEarly)
+                .put("results", results));
+            return;
+        }
+
+        ActOutcome outcome = executeSingleAct(body);
+        writeJson(output, outcome.status, outcome.body);
+    }
+
+    private ActOutcome executeSingleAct(JSONObject body) throws Exception {
         String action = body.optString("action", "").trim().toLowerCase(Locale.ROOT);
         String name = body.optString("name", "");
         String automationId = body.optString("automationId", "");
@@ -383,27 +479,36 @@ public class AndroidBridgeServer {
         int durationMs = body.optInt("durationMs", 0);
         String direction = body.optString("direction", "");
 
+        if ("wait".equals(action)) {
+            int dur = clampDelayMs(durationMs > 0 ? durationMs : body.optInt("delay_ms", body.optInt("wait_ms", 0)));
+            if (dur > 0) {
+                try {
+                    Thread.sleep(dur);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return new ActOutcome(500, new JSONObject().put("ok", false).put("action", "wait").put("error", "interrupted"));
+                }
+            }
+            return new ActOutcome(200, new JSONObject().put("ok", true).put("action", "wait").put("durationMs", dur));
+        }
+
         if ("keyevent".equals(action)) {
             if (value.trim().isEmpty()) {
-                writeJson(output, 400, new JSONObject().put("ok", false).put("error", "keyevent requires value (e.g. ENTER, BACK, DEL)"));
-                return;
+                return new ActOutcome(400, new JSONObject().put("ok", false).put("error", "keyevent requires value (e.g. ENTER, BACK, DEL)"));
             }
             if (!ShizukuHelper.hasPermission()) {
-                writeJson(output, 403, new JSONObject().put("ok", false).put("error", "keyevent requires Shizuku permission"));
-                return;
+                return new ActOutcome(403, new JSONObject().put("ok", false).put("error", "keyevent requires Shizuku permission"));
             }
             JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "keyevent", value.trim()}, "", 10_000);
             boolean ok = shRes.optInt("exitCode", -1) == 0;
-            writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "keyevent").put("value", value.trim()).put("via", "shizuku"));
-            return;
+            return new ActOutcome(ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "keyevent").put("value", value.trim()).put("via", "shizuku"));
         }
 
         LocalMcpAccessibilityService svc = LocalMcpAccessibilityService.getInstance();
         if (svc != null) {
             JSONObject res = svc.performUiAction(action, name, automationId, controlType, value, x, y, endX, endY, durationMs, direction);
             int status = res.optBoolean("ok", false) ? 200 : 400;
-            writeJson(output, status, res);
-            return;
+            return new ActOutcome(status, res);
         }
 
         // Shizuku fallback for coordinate/global actions when Accessibility is unavailable
@@ -411,31 +516,27 @@ public class AndroidBridgeServer {
             if ("click".equals(action) && x >= 0 && y >= 0) {
                 JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "tap", String.valueOf(x), String.valueOf(y)}, "", 10_000);
                 boolean ok = shRes.optInt("exitCode", -1) == 0;
-                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "click").put("x", x).put("y", y).put("via", "shizuku"));
-                return;
+                return new ActOutcome(ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "click").put("x", x).put("y", y).put("via", "shizuku"));
             }
             if ("swipe".equals(action) && x >= 0 && y >= 0 && endX >= 0 && endY >= 0) {
                 int dur = durationMs > 0 ? Math.max(50, Math.min(3000, durationMs)) : 320;
                 JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "swipe", String.valueOf(x), String.valueOf(y), String.valueOf(endX), String.valueOf(endY), String.valueOf(dur)}, "", 10_000);
                 boolean ok = shRes.optInt("exitCode", -1) == 0;
-                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "swipe").put("x", x).put("y", y).put("endX", endX).put("endY", endY).put("via", "shizuku"));
-                return;
+                return new ActOutcome(ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "swipe").put("x", x).put("y", y).put("endX", endX).put("endY", endY).put("via", "shizuku"));
             }
             if ("back".equals(action) || "close".equals(action)) {
                 JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "keyevent", "KEYCODE_BACK"}, "", 10_000);
                 boolean ok = shRes.optInt("exitCode", -1) == 0;
-                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "back").put("via", "shizuku"));
-                return;
+                return new ActOutcome(ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "back").put("via", "shizuku"));
             }
             if ("home".equals(action) || "minimize".equals(action)) {
                 JSONObject shRes = ShizukuHelper.exec(new String[]{"input", "keyevent", "KEYCODE_HOME"}, "", 10_000);
                 boolean ok = shRes.optInt("exitCode", -1) == 0;
-                writeJson(output, ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "home").put("via", "shizuku"));
-                return;
+                return new ActOutcome(ok ? 200 : 500, new JSONObject().put("ok", ok).put("action", "home").put("via", "shizuku"));
             }
         }
 
-        writeJson(output, 503, new JSONObject().put("error", "LocalMCP Accessibility Service is not enabled"));
+        return new ActOutcome(503, new JSONObject().put("ok", false).put("error", "LocalMCP Accessibility Service is not enabled"));
     }
 
     private void handleAudioCapture(OutputStream output, JSONObject body, int durSec) throws Exception {

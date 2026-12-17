@@ -9,6 +9,7 @@ import (
 
 	"github.com/x500x/local-mcp-go/internal/agents"
 	"github.com/x500x/local-mcp-go/internal/core"
+	"github.com/x500x/local-mcp-go/internal/masking"
 	"github.com/x500x/local-mcp-go/internal/mcpclient"
 )
 
@@ -83,8 +84,14 @@ type Registry struct {
 	config    *core.RuntimeConfig
 	audit     *core.AuditLogger
 	upstreams *mcpclient.Manager
+	masking   *masking.Manager
 	byName    map[string]ToolDef
 	ordered   []ToolDef
+}
+
+// SetMasking attaches a privacy masking manager to the tool registry.
+func (r *Registry) SetMasking(m *masking.Manager) {
+	r.masking = m
 }
 
 // NewRegistry constructs the MCP Registry.
@@ -230,10 +237,16 @@ func (r *Registry) ComputeToolsHash(authCtx core.AuthContext) string {
 // CallTool executes an MCP tool by name and logs an audit event.
 func (r *Registry) CallTool(name string, args map[string]any, authCtx core.AuthContext) core.ToolResult {
 	started := time.Now()
+	if r.masking != nil {
+		args = r.masking.RestoreArgs(args)
+	}
 	t, ok := r.byName[name]
 	if !ok {
 		if r.upstreams != nil {
 			if res, handled := r.upstreams.CallTool(name, args); handled {
+				if r.masking != nil {
+					res, _, _ = r.masking.MaskToolResult(name, res)
+				}
 				r.audit.Record(core.AuditEvent{
 					Tool:       name,
 					OK:         !res.IsError,
@@ -265,6 +278,9 @@ func (r *Registry) CallTool(name string, args map[string]any, authCtx core.AuthC
 		return core.ErrorResult(fmt.Errorf("tool %q is disabled or unavailable on this platform", name))
 	}
 	res := t.Handler(args, authCtx)
+	if r.masking != nil {
+		res, _, _ = r.masking.MaskToolResult(name, res)
+	}
 	r.audit.Record(core.AuditEvent{
 		Tool:       name,
 		OK:         !res.IsError,

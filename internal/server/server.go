@@ -15,6 +15,7 @@ import (
 	"github.com/x500x/local-mcp-go/internal/agents"
 	"github.com/x500x/local-mcp-go/internal/core"
 	"github.com/x500x/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/masking"
 	"github.com/x500x/local-mcp-go/internal/mcpclient"
 	"github.com/x500x/local-mcp-go/internal/sessions"
 	"github.com/x500x/local-mcp-go/internal/tools"
@@ -36,6 +37,7 @@ type Server struct {
 	Proxy     *core.PortProxy
 	Shares    *core.FileShareManager
 	Tunnel    *core.TunnelManager
+	Masking   *masking.Manager
 	Upstreams *mcpclient.Manager
 	Registry  *tools.Registry
 	UIRouter  *ui.Router
@@ -55,6 +57,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 		Proxy:      core.NewPortProxy(cfg),
 		Shares:     core.NewFileShareManager(cfg),
 		Tunnel:     core.NewTunnelManager(cfg),
+		Masking:    masking.NewManager(cfg.State().ArtifactDir),
 		sseClients: make(map[*sseClient]struct{}),
 	}
 	s.Hub = agents.NewHub(cfg, s.Sessions)
@@ -64,9 +67,11 @@ func New(cfg *core.RuntimeConfig) *Server {
 	s.Registry = tools.NewRegistry(cfg, s.Auth, s.Audit, s.Hub, s.Proxy, s.Upstreams, func() {
 		s.BroadcastToolsListChanged()
 	})
+	s.Registry.SetMasking(s.Masking)
 	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, s.Shares, s.Upstreams, func() {
 		s.BroadcastToolsListChanged()
 	})
+	s.UIRouter.SetMasking(s.Masking)
 	s.Upstreams.StartAll()
 	time.AfterFunc(2500*time.Millisecond, core.ReclaimOSMemory)
 	return s

@@ -527,6 +527,11 @@ tr:hover td{background:var(--surface-2)}
         <span>权限控制</span>
         <span class="nav-badge tnum" id="navPermCount">-</span>
       </button>
+      <button class="nav-btn" data-sec="masking">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>隐私脱敏</span>
+        <span class="nav-badge" id="navMaskBadge">关</span>
+      </button>
       <button class="nav-btn" data-sec="settings">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>服务与安全</span>
@@ -584,6 +589,7 @@ tr:hover td{background:var(--surface-2)}
       <button class="nav-btn" data-sec="files">文件传输</button>
       <button class="nav-btn" data-sec="roots">目录</button>
       <button class="nav-btn" data-sec="permissions">权限</button>
+      <button class="nav-btn" data-sec="masking">脱敏</button>
       <button class="nav-btn" data-sec="settings">安全</button>
       <button class="nav-btn" data-sec="mcp">外部 MCP</button>
       <button class="nav-btn" data-sec="skills">技能</button>
@@ -1263,6 +1269,197 @@ tr:hover td{background:var(--surface-2)}
         </div>
       </section>
 
+      <!-- 4.5 Privacy Masking (Magpie port) -->
+      <section class="section" id="sec-masking">
+        <div class="sec-head">
+          <div>
+            <h2>隐私脱敏</h2>
+            <p>移植自 yetone/magpie 的本地脱敏引擎：在工具结果返回云端模型前自动将密钥、个人数据、自定义词与截图文字替换为占位符，并在工具入参回传时自动还原。</p>
+          </div>
+          <div class="btn-group">
+            <span class="tag" id="maskStatusBadge">未开启</span>
+            <button class="btn sm" onclick="exportMaskSet()">导出配置</button>
+            <button class="btn sm" onclick="openMaskImport()">导入配置</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>核心脱敏开关</h3>
+            <span class="sub">修改立即持久化到 masking.json</span>
+          </div>
+          <div class="card-b">
+            <div class="row">
+              <div>
+                <div class="row-title">脱敏密钥与凭据 (Mask secrets)</div>
+                <div class="row-sub">自动识别并替换 API Key、私钥、Token、连接串密码与赋值凭据，回传参数时自动还原。</div>
+              </div>
+              <button type="button" class="switch" id="swRedact" role="switch" aria-checked="false" onclick="toggleMaskBool('redact')"></button>
+            </div>
+            <div class="row" id="rowRedactShape" style="display:none">
+              <div>
+                <div class="row-title">保持密钥形态 (Keep a key's form)</div>
+                <div class="row-sub">将密钥替换为同形态伪造密钥（例如 sk-... 保持 sk-... 形态），而非 {{API_KEY_...}} 占位符。</div>
+              </div>
+              <button type="button" class="switch" id="swRedactShape" role="switch" aria-checked="false" onclick="toggleMaskBool('redactShape')"></button>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-title">脱敏个人数据 (Mask personal data)</div>
+                <div class="row-sub">自动识别邮箱、手机号、身份证号、银行卡号及下方启用的个人信息类别。</div>
+              </div>
+              <button type="button" class="switch" id="swRedactPersonal" role="switch" aria-checked="false" onclick="toggleMaskBool('redactPersonal')"></button>
+            </div>
+            <div id="maskKindsWrap" style="display:none;margin:10px 0 6px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg)">
+              <div class="kv-label" style="margin-bottom:8px">个人数据细分开关</div>
+              <div id="maskKindsGrid" class="grid-2" style="gap:8px"></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-title">图片 OCR 脱敏</div>
+                <div class="row-sub">使用本机 OCR（当前引擎：<span class="mono" id="maskImgEngine">-</span>）识别截图与图片中的敏感文字并打码标注占位符。</div>
+              </div>
+              <button type="button" class="switch" id="swRedactImages" role="switch" aria-checked="true" onclick="toggleMaskImagesOn()"></button>
+            </div>
+            <div class="row" id="rowRedactImagesStrict">
+              <div>
+                <div class="row-title">图片无法读取时拦截 (Strict image masking)</div>
+                <div class="row-sub">当系统无可用 OCR 引擎或图片解码失败时，拒绝返回该图片而不是原样发送。</div>
+              </div>
+              <button type="button" class="switch" id="swRedactImagesStrict" role="switch" aria-checked="false" onclick="toggleMaskBool('redactImagesStrict')"></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-h">
+              <h3>自定义脱敏词 (Masked words)</h3>
+              <span class="sub">每行或逗号分隔</span>
+            </div>
+            <div class="card-b">
+              <textarea id="maskWordsInput" class="textarea" style="min-height:110px" placeholder="例如：内部项目代号、客户名、私有域名..."></textarea>
+              <div class="row" style="margin-top:8px">
+                <div>
+                  <div class="row-title">忽略大小写 (Any case)</div>
+                  <div class="row-sub">Nightjar 同时匹配 NIGHTJAR 和 nightjar</div>
+                </div>
+                <button type="button" class="switch" id="swRedactWordsAnyCase" role="switch" aria-checked="false" onclick="toggleMaskBool('redactWordsAnyCase')"></button>
+              </div>
+              <div class="row">
+                <div>
+                  <div class="row-title">仅全词匹配 (Whole words only)</div>
+                  <div class="row-sub">不匹配更长单词或数字内部的子串</div>
+                </div>
+                <button type="button" class="switch" id="swRedactWordsWhole" role="switch" aria-checked="false" onclick="toggleMaskBool('redactWordsWhole')"></button>
+              </div>
+              <div class="btn-group" style="margin-top:10px">
+                <button class="btn sm primary" onclick="saveMaskWords()">保存脱敏词</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h">
+              <h3>永不脱敏白名单 (Never mask)</h3>
+              <span class="sub">每行或逗号分隔，大小写不敏感</span>
+            </div>
+            <div class="card-b">
+              <textarea id="maskAllowInput" class="textarea" style="min-height:110px" placeholder="例如：public@example.com、测试占位值..."></textarea>
+              <div class="btn-group" style="margin-top:10px">
+                <button class="btn sm primary" onclick="saveMaskAllow()">保存白名单</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-h">
+              <h3>自定义规则 (Custom rules)</h3>
+              <span class="sub">随密钥脱敏生效，支持前缀或正则</span>
+            </div>
+            <div class="card-b">
+              <div id="maskRulesList" style="margin-bottom:10px"></div>
+              <div class="input-row" style="gap:6px;flex-wrap:wrap">
+                <input id="maskRuleKind" class="input" style="max-width:130px" placeholder="类型 如 CORP_KEY" />
+                <select id="maskRuleMode" class="input" style="max-width:96px">
+                  <option value="prefix">前缀</option>
+                  <option value="regex">正则</option>
+                </select>
+                <input id="maskRuleExpr" class="input" style="flex:1;min-width:140px" placeholder="例如 oc_sk_ 或 正则表达式" />
+                <button class="btn sm primary" onclick="addMaskRule()">添加</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h">
+              <h3>按类型动作 (Actions)</h3>
+              <span class="sub">默认 mask；可设为 warn（放行告警）或 block（拦截）</span>
+            </div>
+            <div class="card-b">
+              <div id="maskActionsList" style="margin-bottom:10px"></div>
+              <div class="input-row" style="gap:6px;flex-wrap:wrap">
+                <input id="maskActionKind" class="input" style="flex:1;min-width:120px" placeholder="类型 如 API_KEY / EMAIL / PHONE" />
+                <select id="maskActionVal" class="input" style="max-width:110px">
+                  <option value="warn">warn (告警)</option>
+                  <option value="block">block (拦截)</option>
+                  <option value="mask">mask (默认)</option>
+                </select>
+                <button class="btn sm primary" onclick="addMaskAction()">设置</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>实时脱敏测试 (Preview)</h3>
+            <span class="sub">试跑当前规则，不会写入占位符记忆</span>
+          </div>
+          <div class="card-b">
+            <textarea id="maskPreviewInput" class="textarea" style="min-height:84px" placeholder="粘贴测试文本（如 API Key、手机号、邮箱、自定义词）..."></textarea>
+            <div class="btn-group" style="margin:10px 0">
+              <button class="btn sm primary" onclick="runMaskPreview()">测试脱敏</button>
+              <span class="sub" id="maskPreviewNote"></span>
+            </div>
+            <pre id="maskPreviewOut" class="skill-preview-pre" style="display:none;max-height:220px"></pre>
+            <div id="maskPreviewHits" class="chip-bar" style="margin-top:8px"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <div>
+              <h3>近期脱敏记录</h3>
+              <span class="sub" id="maskSummaryText">仅保存在内存中，原始敏感值不落盘</span>
+            </div>
+            <div class="btn-group">
+              <button class="btn sm" onclick="refreshMaskingState()">刷新</button>
+              <button class="btn sm danger" onclick="clearMaskRecords()">清空记录</button>
+            </div>
+          </div>
+          <div class="card-b">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>工具</th>
+                    <th>状态</th>
+                    <th>命中详情</th>
+                  </tr>
+                </thead>
+                <tbody id="maskRecordsBody">
+                  <tr><td colspan="4" class="empty">暂无脱敏记录</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- 5. Audit Logs -->
       <section class="section" id="sec-logs">
         <div class="sec-head">
@@ -1650,6 +1847,7 @@ const sectionTitles = {
   tunnel: '公网隧道',
   files: '文件传输',
   permissions: '权限控制',
+  masking: '隐私脱敏',
   roots: '授权目录',
   mcp: '外部 MCP 聚合',
   skills: '技能与规则',
@@ -2893,6 +3091,7 @@ async function loadAll(showToast) {
     renderSkills();
     renderSettings();
     renderLogs();
+    renderMasking();
     updateFileSharesFromState(data.fileShares);
     updateMcpNavBadge(data.upstreamMcp);
     loadMcpServers();
@@ -4316,6 +4515,300 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('beforeunload', (e) => {
   if (state._guideDirty) { e.preventDefault(); e.returnValue = ''; }
 });
+
+const maskKindLabels = {
+  ssn: '社会安全号 (SSN)',
+  passport: '护照号 (Passport)',
+  iban: '国际银行账号 (IBAN)',
+  birthday: '生日日期 (Birthday)',
+  mac: 'MAC 地址',
+  serial: '设备序列号 (Serial)',
+  home: '主目录用户名 (Home)',
+  userhost: 'SSH user@host',
+  ip: '公网 IP 地址',
+  bucket: '云存储桶名 (Bucket)'
+};
+
+function getMaskState() {
+  return (state.data && state.data.masking) || {
+    wanted: false,
+    settings: {},
+    categories: [],
+    imageEngine: '',
+    summary: { totalRecords: 0, totalHits: 0, blockedCount: 0, kinds: [] },
+    records: []
+  };
+}
+
+function renderMasking() {
+  const m = getMaskState();
+  const s = m.settings || {};
+  const wanted = !!m.wanted;
+  const badge = document.getElementById('navMaskBadge');
+  if (badge) badge.textContent = wanted ? '开' : '关';
+  const stBadge = document.getElementById('maskStatusBadge');
+  if (stBadge) {
+    stBadge.textContent = wanted ? '已开启' : '未开启';
+    stBadge.className = 'tag ' + (wanted ? 'ok' : '');
+  }
+  const setSw = (id, on) => {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('aria-checked', on ? 'true' : 'false');
+  };
+  setSw('swRedact', !!s.redact);
+  setSw('swRedactShape', !!s.redactShape);
+  setSw('swRedactPersonal', !!s.redactPersonal);
+  setSw('swRedactImages', !s.redactImagesOff);
+  setSw('swRedactImagesStrict', !!s.redactImagesStrict);
+  setSw('swRedactWordsAnyCase', !!s.redactWordsAnyCase);
+  setSw('swRedactWordsWhole', !!s.redactWordsWhole);
+
+  const rowShape = document.getElementById('rowRedactShape');
+  if (rowShape) rowShape.style.display = s.redact ? '' : 'none';
+  const rowStrict = document.getElementById('rowRedactImagesStrict');
+  if (rowStrict) rowStrict.style.display = s.redactImagesOff ? 'none' : '';
+  const engEl = document.getElementById('maskImgEngine');
+  if (engEl) engEl.textContent = m.imageEngine || '无可用 OCR';
+
+  const kindsWrap = document.getElementById('maskKindsWrap');
+  const kindsGrid = document.getElementById('maskKindsGrid');
+  if (kindsWrap && kindsGrid) {
+    kindsWrap.style.display = s.redactPersonal ? '' : 'none';
+    const curKinds = s.redactKinds || {};
+    kindsGrid.innerHTML = (m.categories || []).map(c => {
+      const on = Object.prototype.hasOwnProperty.call(curKinds, c.id) ? !!curKinds[c.id] : !!c.on;
+      const label = maskKindLabels[c.id] || c.id;
+      return '<div class="engine-item"><span class="engine-name">' + esc(label) + '</span>' +
+        '<button type="button" class="switch" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" onclick="toggleMaskKind(\'' + esc(c.id) + '\',' + (!on) + ')"></button></div>';
+    }).join('');
+  }
+
+  const wordsEl = document.getElementById('maskWordsInput');
+  if (wordsEl && document.activeElement !== wordsEl) {
+    wordsEl.value = (s.redactWords || []).join('\n');
+  }
+  const allowEl = document.getElementById('maskAllowInput');
+  if (allowEl && document.activeElement !== allowEl) {
+    allowEl.value = (s.redactAllow || []).join('\n');
+  }
+
+  const rulesEl = document.getElementById('maskRulesList');
+  if (rulesEl) {
+    const rules = s.redactRules || [];
+    rulesEl.innerHTML = rules.length ? rules.map((r, idx) =>
+      '<div class="file-row"><div class="file-main"><span class="tag mono">' + esc(r.kind || 'CUSTOM') + '</span>' +
+      '<span class="mono file-name">' + esc(r.prefix ? ('prefix: ' + r.prefix) : ('regex: ' + (r.regex || ''))) + '</span></div>' +
+      '<button class="btn sm danger" onclick="removeMaskRule(' + idx + ')">删除</button></div>'
+    ).join('') : '<div class="sub">暂无自定义规则</div>';
+  }
+
+  const actionsEl = document.getElementById('maskActionsList');
+  if (actionsEl) {
+    const entries = Object.entries(s.redactActions || {});
+    actionsEl.innerHTML = entries.length ? entries.map(([k, v]) =>
+      '<div class="file-row"><div class="file-main"><span class="tag mono">' + esc(k) + '</span><span class="tag ' + (v === 'block' ? 'err' : 'warn') + '">' + esc(v) + '</span></div>' +
+      '<button class="btn sm danger" onclick="removeMaskAction(\'' + esc(k) + '\')">恢复默认</button></div>'
+    ).join('') : '<div class="sub">所有类型默认执行脱敏替换 (mask)</div>';
+  }
+
+  const sum = m.summary || { totalRecords: 0, totalHits: 0, blockedCount: 0 };
+  const sumEl = document.getElementById('maskSummaryText');
+  if (sumEl) sumEl.textContent = '记录 ' + sum.totalRecords + ' 条 · 命中 ' + sum.totalHits + ' 处 · 拦截 ' + sum.blockedCount + ' 次（仅内存保存，不落盘）';
+
+  const bodyEl = document.getElementById('maskRecordsBody');
+  if (bodyEl) {
+    const recs = m.records || [];
+    if (!recs.length) {
+      bodyEl.innerHTML = '<tr><td colspan="4" class="empty">暂无脱敏记录</td></tr>';
+    } else {
+      bodyEl.innerHTML = recs.map(r => {
+        const ts = r.timestamp ? new Date(r.timestamp).toLocaleTimeString() : '-';
+        const stTag = r.blocked ? '<span class="tag err">已拦截</span>' : '<span class="tag ok">已脱敏</span>';
+        const chips = (r.hits || []).map(h => {
+          const ph = h.placeholder ? (' ' + h.placeholder) : '';
+          const allowBtn = h.placeholder ? (' <button class="btn sm" style="padding:1px 6px;height:20px;font-size:11px" onclick="allowMaskPlaceholder(\'' + esc(h.placeholder) + '\')">放行</button>') : '';
+          return '<span class="chip mono">' + esc(h.kind + (h.image ? '[IMG]' : '') + ph) + allowBtn + '</span>';
+        }).join(' ');
+        return '<tr><td class="mono tnum">' + esc(ts) + '</td><td class="mono">' + esc(r.tool || '') + '</td><td>' + stTag + '</td><td>' + chips + '</td></tr>';
+      }).join('');
+    }
+  }
+}
+
+async function applyMaskPatch(patch) {
+  try {
+    const res = await api('/api/ui/masking/settings', { method: 'POST', body: JSON.stringify(patch) });
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.masking = res;
+      renderMasking();
+      toast('脱敏配置已保存');
+    }
+  } catch (e) {
+    toast(e.message || '保存脱敏配置失败', true);
+  }
+}
+
+function toggleMaskBool(field) {
+  const s = (getMaskState().settings) || {};
+  const patch = {};
+  patch[field] = !s[field];
+  applyMaskPatch(patch);
+}
+
+function toggleMaskImagesOn() {
+  const s = (getMaskState().settings) || {};
+  applyMaskPatch({ redactImagesOff: !s.redactImagesOff });
+}
+
+function toggleMaskKind(id, nextVal) {
+  const s = (getMaskState().settings) || {};
+  const kinds = Object.assign({}, s.redactKinds || {});
+  kinds[id] = nextVal;
+  applyMaskPatch({ redactKinds: kinds });
+}
+
+function splitMaskList(raw) {
+  return String(raw || '').split(/[,，\r\n]+/).map(x => x.trim()).filter(Boolean);
+}
+
+function saveMaskWords() {
+  const val = document.getElementById('maskWordsInput')?.value || '';
+  applyMaskPatch({ redactWords: splitMaskList(val) });
+}
+
+function saveMaskAllow() {
+  const val = document.getElementById('maskAllowInput')?.value || '';
+  applyMaskPatch({ redactAllow: splitMaskList(val) });
+}
+
+function addMaskRule() {
+  const kind = (document.getElementById('maskRuleKind')?.value || '').trim();
+  const mode = document.getElementById('maskRuleMode')?.value || 'prefix';
+  const expr = (document.getElementById('maskRuleExpr')?.value || '').trim();
+  if (!expr) return toast('请填写前缀或正则表达式', true);
+  const rules = ((getMaskState().settings || {}).redactRules || []).slice();
+  const rule = { kind: kind || 'CUSTOM' };
+  if (mode === 'prefix') rule.prefix = expr; else rule.regex = expr;
+  rules.push(rule);
+  applyMaskPatch({ redactRules: rules }).then(() => {
+    const e1 = document.getElementById('maskRuleExpr');
+    if (e1) e1.value = '';
+  });
+}
+
+function removeMaskRule(idx) {
+  const rules = ((getMaskState().settings || {}).redactRules || []).slice();
+  rules.splice(idx, 1);
+  applyMaskPatch({ redactRules: rules });
+}
+
+function addMaskAction() {
+  const kind = (document.getElementById('maskActionKind')?.value || '').trim().toUpperCase();
+  const val = document.getElementById('maskActionVal')?.value || 'warn';
+  if (!kind) return toast('请输入类型名称（如 API_KEY、EMAIL）', true);
+  const actions = Object.assign({}, (getMaskState().settings || {}).redactActions || {});
+  if (val === 'mask') delete actions[kind]; else actions[kind] = val;
+  applyMaskPatch({ redactActions: actions }).then(() => {
+    const e1 = document.getElementById('maskActionKind');
+    if (e1) e1.value = '';
+  });
+}
+
+function removeMaskAction(kind) {
+  const actions = Object.assign({}, (getMaskState().settings || {}).redactActions || {});
+  delete actions[kind];
+  applyMaskPatch({ redactActions: actions });
+}
+
+async function runMaskPreview() {
+  const text = document.getElementById('maskPreviewInput')?.value || '';
+  if (!text.trim()) return toast('请输入要测试的文本', true);
+  try {
+    const res = await api('/api/ui/masking/preview', { method: 'POST', body: JSON.stringify({ text }) });
+    const outEl = document.getElementById('maskPreviewOut');
+    const hitsEl = document.getElementById('maskPreviewHits');
+    const noteEl = document.getElementById('maskPreviewNote');
+    if (outEl) {
+      outEl.style.display = '';
+      outEl.textContent = res.text || '';
+    }
+    if (noteEl) noteEl.textContent = res.off ? '当前脱敏总开关未开，本次按默认规则试跑' : ('命中 ' + (res.hits || []).length + ' 处');
+    if (hitsEl) {
+      hitsEl.innerHTML = (res.hits || []).map(h =>
+        '<span class="chip mono">' + esc(h.kind + ' · ' + (h.action || 'mask') + (h.placeholder ? (' → ' + h.placeholder) : '')) + '</span>'
+      ).join('');
+    }
+  } catch (e) {
+    toast(e.message || '测试失败', true);
+  }
+}
+
+async function exportMaskSet() {
+  try {
+    const res = await api('/api/ui/masking/export');
+    if (res && res.text) {
+      await navigator.clipboard.writeText(res.text);
+      toast('已复制 Magpie 兼容脱敏配置 JSON 到剪贴板');
+    }
+  } catch (e) {
+    toast(e.message || '导出失败', true);
+  }
+}
+
+function openMaskImport() {
+  const raw = prompt('粘贴 Magpie 导出的 magpie-masking JSON 配置：');
+  if (!raw || !raw.trim()) return;
+  api('/api/ui/masking/import', { method: 'POST', body: JSON.stringify({ text: raw }) }).then(res => {
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.masking = res;
+      renderMasking();
+      toast('已导入脱敏配置');
+    }
+  }).catch(e => toast(e.message || '导入失败', true));
+}
+
+async function refreshMaskingState() {
+  try {
+    const res = await api('/api/ui/masking/state');
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.masking = res;
+      renderMasking();
+    }
+  } catch (e) {
+    toast(e.message || '刷新失败', true);
+  }
+}
+
+async function clearMaskRecords() {
+  try {
+    const res = await api('/api/ui/masking/clear', { method: 'POST', body: '{}' });
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.masking = res;
+      renderMasking();
+      toast('已清空脱敏记录');
+    }
+  } catch (e) {
+    toast(e.message || '清空失败', true);
+  }
+}
+
+async function allowMaskPlaceholder(ph) {
+  try {
+    const res = await api('/api/ui/masking/allow', { method: 'POST', body: JSON.stringify({ p: ph }) });
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.masking = res;
+      renderMasking();
+      toast('已将原始值加入永不脱敏白名单');
+    }
+  } catch (e) {
+    toast(e.message || '加入白名单失败', true);
+  }
+}
 
 function toggleAutoRefresh() {
   state.autoRefresh = !state.autoRefresh;

@@ -20,6 +20,7 @@ import (
 	"github.com/x500x/local-mcp-go/internal/agents"
 	"github.com/x500x/local-mcp-go/internal/core"
 	"github.com/x500x/local-mcp-go/internal/i18n"
+	"github.com/x500x/local-mcp-go/internal/masking"
 	"github.com/x500x/local-mcp-go/internal/mcpclient"
 	"github.com/x500x/local-mcp-go/internal/tools"
 )
@@ -42,6 +43,7 @@ type Router struct {
 	tunnel         *core.TunnelManager
 	shares         *core.FileShareManager
 	upstreams      *mcpclient.Manager
+	masking        *masking.Manager
 	onToolsChanged func()
 
 	slowMu         sync.RWMutex
@@ -71,6 +73,11 @@ func NewRouter(
 		upstreams:      upstreams,
 		onToolsChanged: onToolsChanged,
 	}
+}
+
+// SetMasking attaches a privacy masking manager to the UI router.
+func (u *Router) SetMasking(m *masking.Manager) {
+	u.masking = m
 }
 
 func (u *Router) refreshAdminSlowCache() {
@@ -292,6 +299,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 	lang := i18n.ResolveRequest(s.UILanguage, r)
 	t := func(key string, args ...any) string { return i18n.TLang(lang, key, args...) }
 
+	if u.handleMaskingAPI(w, r) {
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && p == "/api/ui/ping":
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "ts": time.Now().UnixMilli()}, nil)
@@ -364,6 +374,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"iconPreset":     s.CustomIconPath,
 			"collabNodes":    core.ListCollabNodes(s.ArtifactDir),
 			"upstreamMcp":    u.upstreams.Summary(),
+			"masking":        u.maskingStatePayload(),
 			"permissions": map[string]bool{
 				"allowWrites":      s.AllowWrites,
 				"allowShell":       s.AllowShell,

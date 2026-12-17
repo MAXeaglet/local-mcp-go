@@ -498,6 +498,254 @@ func TestDownloadSourceCooldownDemotesFailedMirror(t *testing.T) {
 	}
 }
 
+func TestDownloadFileWithFallbackPreservesPartialAcrossNonRangeMirror(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	payload := fakePlatformBinary(160 * 1024)
+	for i := 16; i < len(payload); i++ {
+		payload[i] = byte((i * 7) % 251)
+	}
+	wantSum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(wantSum[:])
+	cut := 80 * 1024
+
+	// Mirror 1: sends 80KB then drops connection; ignores Range on retry.
+	flakyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		if r.Header.Get("Range") != "" {
+			return
+		}
+		_, _ = w.Write(payload[:cut])
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer flakyMirror.Close()
+
+	// Mirror 2: does NOT support Range (returns 200 OK). Must be deferred without wiping partial progress!
+	noRangeMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer noRangeMirror.Close()
+
+	// Mirror 3: supports Range and serves remaining bytes.
+	gotRange := ""
+	rangeMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		if gotRange == fmt.Sprintf("bytes=%d-", cut) {
+			rem := payload[cut:]
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", cut, len(payload)-1, len(payload)))
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(rem)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(rem)
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer rangeMirror.Close()
+
+	t.Setenv("LOCALMCP_GITHUB_MIRROR", flakyMirror.URL+","+noRangeMirror.URL+","+rangeMirror.URL)
+	dest := filepath.Join(t.TempDir(), "preserved"+exeExt())
+	var maxSeen int64
+	res, err := DownloadFileWithFallback(context.Background(), DownloadOptions{
+		Name:         "preserved",
+		URL:          "https://github.com/example/repo/releases/latest/download/bin",
+		DestPath:     dest,
+		MinBytes:     64 * 1024,
+		ExpectBinary: true,
+		DisableProbe: true,
+		OnProgress: func(p DownloadProgress) {
+			if p.DownloadedBytes > maxSeen {
+				maxSeen = p.DownloadedBytes
+			}
+			if maxSeen >= int64(cut) && p.DownloadedBytes == 0 {
+				t.Errorf("progress regressed to 0 after reaching %d bytes: %+v", maxSeen, p)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("DownloadFileWithFallback failed: %v", err)
+	}
+	if gotRange != fmt.Sprintf("bytes=%d-", cut) {
+		t.Fatalf("expected Range bytes=%d- on mirror 3, got %q", cut, gotRange)
+	}
+	if res.Bytes != int64(len(payload)) || res.SHA256 != wantHex {
+		t.Fatalf("unexpected result: bytes=%d sha=%s", res.Bytes, res.SHA256)
+	}
+}
+
+func TestDownloadFileWithFallbackSameSourceRangeRetry(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	payload := fakePlatformBinary(160 * 1024)
+	cut := 80 * 1024
+	reqs := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs++
+		if reqs == 1 {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:cut])
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
+		if r.Header.Get("Range") != fmt.Sprintf("bytes=%d-", cut) {
+			http.Error(w, "missing range", http.StatusBadRequest)
+			return
+		}
+		rem := payload[cut:]
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", cut, len(payload)-1, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(rem)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(rem)
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "samesrc"+exeExt())
+	res, err := DownloadFileWithFallback(context.Background(), DownloadOptions{
+		Name:         "samesrc",
+		URL:          srv.URL + "/bin",
+		DestPath:     dest,
+		MinBytes:     64 * 1024,
+		ExpectBinary: true,
+	})
+	if err != nil {
+		t.Fatalf("same-source Range retry failed: %v", err)
+	}
+	if reqs != 2 || res.Bytes != int64(len(payload)) {
+		t.Fatalf("expected 2 requests and %d bytes, got reqs=%d bytes=%d", len(payload), reqs, res.Bytes)
+	}
+}
+
+func TestDownloadFileWithFallbackPersistentPartResumesAcrossCalls(t *testing.T) {
+	resetRememberedDownloadSource()
+	defer resetRememberedDownloadSource()
+
+	payload := fakePlatformBinary(160 * 1024)
+	cut := 80 * 1024
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "persist"+exeExt())
+	partPath := filepath.Join(dir, ".persist.part")
+
+	// Run 1: server drops after 80KB on both initial attempt and same-source retry.
+	dropSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload[:cut])
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer dropSrv.Close()
+
+	if _, err := DownloadFileWithFallback(context.Background(), DownloadOptions{
+		Name:         "persist",
+		URL:          dropSrv.URL + "/bin",
+		DestPath:     dest,
+		PartPath:     partPath,
+		MinBytes:     64 * 1024,
+		ExpectBinary: true,
+	}); err == nil {
+		t.Fatalf("expected run 1 to fail")
+	}
+	info, err := os.Stat(partPath)
+	if err != nil || info.Size() != int64(cut) {
+		t.Fatalf("expected persistent .part of %d bytes, got err=%v info=%v", cut, err, info)
+	}
+
+	// Run 2: new call with same PartPath must resume from 80KB.
+	gotRange := ""
+	resumeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		rem := payload[cut:]
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", cut, len(payload)-1, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(rem)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(rem)
+	}))
+	defer resumeSrv.Close()
+
+	res, err := DownloadFileWithFallback(context.Background(), DownloadOptions{
+		Name:         "persist",
+		URL:          resumeSrv.URL + "/bin",
+		DestPath:     dest,
+		PartPath:     partPath,
+		MinBytes:     64 * 1024,
+		ExpectBinary: true,
+	})
+	if err != nil {
+		t.Fatalf("run 2 resume failed: %v", err)
+	}
+	if gotRange != fmt.Sprintf("bytes=%d-", cut) {
+		t.Fatalf("expected run 2 Range bytes=%d-, got %q", cut, gotRange)
+	}
+	if res.Bytes != int64(len(payload)) {
+		t.Fatalf("expected %d bytes, got %d", len(payload), res.Bytes)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("resumed file mismatch: err=%v", err)
+	}
+}
+
+func TestProbeFastestCandidatesPrefersRange206(t *testing.T) {
+	noRangeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer noRangeSrv.Close()
+
+	rangeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte{'M'})
+	}))
+	defer rangeSrv.Close()
+
+	cands := []downloadCandidate{
+		{Label: "no-range", URL: noRangeSrv.URL + "/bin"},
+		{Label: "range-206", URL: rangeSrv.URL + "/bin"},
+	}
+	reordered := probeFastestCandidates(context.Background(), cands, true)
+	if reordered[0].Label != "range-206" {
+		t.Fatalf("expected Range-capable 206 mirror promoted to index 0, got %+v", reordered)
+	}
+}
+
 func TestTunnelManagerStopCancelsInFlightDownload(t *testing.T) {
 	resetRememberedDownloadSource()
 	defer resetRememberedDownloadSource()

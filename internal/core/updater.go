@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -530,6 +532,21 @@ func requestAndroidBridgeInstallAPK(ctx context.Context, apkPath string) error {
 	return nil
 }
 
+func updatePartPath(dir, downloadURL string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(downloadURL)))
+	name := ".localmcp-update-" + hex.EncodeToString(sum[:6]) + ".part"
+	partPath := filepath.Join(dir, name)
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			n := e.Name()
+			if !e.IsDir() && strings.HasPrefix(n, ".localmcp-update-") && strings.HasSuffix(n, ".part") && n != name {
+				_ = os.Remove(filepath.Join(dir, n))
+			}
+		}
+	}
+	return partPath
+}
+
 func downloadAndInstallAndroidAPK(ctx context.Context, downloadURL, checksumURL, assetName string) error {
 	updateDir := filepath.Join(os.TempDir(), "updates")
 	if err := os.MkdirAll(updateDir, 0o755); err != nil {
@@ -537,6 +554,7 @@ func downloadAndInstallAndroidAPK(ctx context.Context, downloadURL, checksumURL,
 	}
 	apkPath := filepath.Join(updateDir, "localmcp-update.apk")
 	tmpPath := randomTempPath(filepath.Join(updateDir, ".localmcp-update"))
+	partPath := updatePartPath(updateDir, downloadURL)
 
 	setUpdaterState(func(st *SelfUpdateStatus) {
 		st.State = "downloading"
@@ -556,6 +574,7 @@ func downloadAndInstallAndroidAPK(ctx context.Context, downloadURL, checksumURL,
 		Name:         assetName,
 		URL:          downloadURL,
 		DestPath:     tmpPath,
+		PartPath:     partPath,
 		ManualDest:   apkPath,
 		MinBytes:     1024,
 		ExpectBinary: false,
@@ -565,11 +584,15 @@ func downloadAndInstallAndroidAPK(ctx context.Context, downloadURL, checksumURL,
 				st.Attempt = p.Attempt
 				st.TotalAttempts = p.TotalAttempts
 				st.DownloadedBytes = p.DownloadedBytes
-				st.TotalBytes = p.TotalBytes
+				if p.TotalBytes > 0 {
+					st.TotalBytes = p.TotalBytes
+				}
 				st.SpeedBytesPerSec = p.SpeedBytesPerSec
 				st.ETASeconds = p.ETASeconds
 				st.Stage = p.Stage
-				st.Percent = p.Percent
+				if p.Percent > 0 || p.DownloadedBytes == 0 {
+					st.Percent = p.Percent
+				}
 			})
 		},
 	})
@@ -585,6 +608,7 @@ func downloadAndInstallAndroidAPK(ctx context.Context, downloadURL, checksumURL,
 	})
 	if err := validateAPKMagic(tmpPath); err != nil {
 		_ = os.Remove(tmpPath)
+		_ = os.Remove(partPath)
 		return fmt.Errorf(i18n.T("updater.err.download_failed"), err)
 	}
 	if checksumURL != "" && assetName != "" {
@@ -592,6 +616,7 @@ func downloadAndInstallAndroidAPK(ctx context.Context, downloadURL, checksumURL,
 		if err == nil && expectedHash != "" {
 			if !strings.EqualFold(res.SHA256, expectedHash) {
 				_ = os.Remove(tmpPath)
+				_ = os.Remove(partPath)
 				return fmt.Errorf(i18n.T("updater.err.sha256_mismatch"), expectedHash[:12], res.SHA256[:12])
 			}
 		}
@@ -645,10 +670,12 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 	})
 
 	tmpPath := randomTempPath(filepath.Join(filepath.Dir(targetExe), ".localmcp-update"))
+	partPath := updatePartPath(filepath.Dir(targetExe), downloadURL)
 	res, err := DownloadFileWithFallback(ctx, DownloadOptions{
 		Name:         assetName,
 		URL:          downloadURL,
 		DestPath:     tmpPath,
+		PartPath:     partPath,
 		ManualDest:   targetExe,
 		MinBytes:     4,
 		ExpectBinary: true,
@@ -658,11 +685,15 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 				st.Attempt = p.Attempt
 				st.TotalAttempts = p.TotalAttempts
 				st.DownloadedBytes = p.DownloadedBytes
-				st.TotalBytes = p.TotalBytes
+				if p.TotalBytes > 0 {
+					st.TotalBytes = p.TotalBytes
+				}
 				st.SpeedBytesPerSec = p.SpeedBytesPerSec
 				st.ETASeconds = p.ETASeconds
 				st.Stage = p.Stage
-				st.Percent = p.Percent
+				if p.Percent > 0 || p.DownloadedBytes == 0 {
+					st.Percent = p.Percent
+				}
 			})
 		},
 	})
@@ -681,6 +712,7 @@ func DownloadAndSwapBinary(ctx context.Context, downloadURL, checksumURL, assetN
 		if err == nil && expectedHash != "" {
 			if !strings.EqualFold(res.SHA256, expectedHash) {
 				_ = os.Remove(tmpPath)
+				_ = os.Remove(partPath)
 				return fmt.Errorf(i18n.T("updater.err.sha256_mismatch"), expectedHash[:12], res.SHA256[:12])
 			}
 		}

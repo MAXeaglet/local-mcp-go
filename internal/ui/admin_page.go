@@ -834,6 +834,36 @@ tr:hover td{background:var(--surface-2)}
               <div id="p2pStatusBox" class="mono" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border);font-size:12px;line-height:1.6;word-break:break-all"></div>
             </div>
 
+            <div id="tunnelParamsLocal" style="display:none;margin-top:12px;padding:14px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg-2)">
+              <div class="row" style="padding:0 0 10px;border-bottom:1px solid var(--border)">
+                <div style="flex:1;min-width:180px">
+                  <div class="row-title">启用本地 HTTPS（同端口双协议复用）</div>
+                  <div class="row-desc">在同一监听端口同时支持 HTTP 与 HTTPS，实时生效无需重启；未指定证书时自动在 .mcp-artifacts/tls/ 生成本地 CA 与服务器证书。</div>
+                </div>
+                <button type="button" class="switch" id="localHttpsSwitch" role="switch" aria-checked="false" onclick="toggleLocalHttps()"></button>
+              </div>
+              <div class="form-grid" style="margin-top:12px">
+                <div>
+                  <label class="field-label" for="localTlsHostsInput">额外域名 / IP（SAN，逗号分隔，可选）</label>
+                  <input id="localTlsHostsInput" class="input mono" type="text" placeholder="默认已包含 localhost, 127.0.0.1, ::1" />
+                </div>
+                <div>
+                  <label class="field-label" for="localTlsCertInput">自定义证书路径（PEM/CRT，可选）</label>
+                  <input id="localTlsCertInput" class="input mono" type="text" placeholder="留空则使用自动生成的本地证书" />
+                </div>
+                <div>
+                  <label class="field-label" for="localTlsKeyInput">自定义私钥路径（KEY，可选）</label>
+                  <input id="localTlsKeyInput" class="input mono" type="text" placeholder="留空则使用自动生成的本地私钥" />
+                </div>
+              </div>
+              <div id="localTlsStatusBox" class="mono" style="display:none;margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--bg-1);border:1px solid var(--border);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all"></div>
+              <div class="btn-group" style="margin-top:12px">
+                <button type="button" class="btn sm primary" onclick="saveLocalTlsConfig()">保存本地 HTTPS 配置</button>
+                <a class="btn sm" id="localTlsCaDownloadBtn" href="/api/ui/admin/tls/ca.crt" download="localmcp-local-ca.crt" style="display:none;text-decoration:none">下载本地根证书 (CA)</a>
+                <button type="button" class="btn sm" id="localTlsRegenBtn" onclick="regenerateLocalTlsCert()">重新生成证书</button>
+              </div>
+            </div>
+
             <div class="btn-group" style="margin-top:16px">
               <button class="btn primary" id="tunnelStartBtn" onclick="startSelectedTunnel()">开启公网隧道</button>
               <button class="btn" onclick="loadAll(true)">重新检测客户端</button>
@@ -1896,7 +1926,7 @@ const tunnelDescriptions = {
   frp_custom: '连接到自建 FRP 服务端并绑定自定义域名，自动复用已有 frpc 或首次自动下载。',
   tailscale_funnel: '通过 Tailscale Funnel 直接暴露公网 HTTPS，优先使用本机 Tailscale 或自动下载免装版 tsfunnel。',
   p2p_direct: '内置纯 Go UDP P2P 直接打洞（STUN NAT 探测 + 对称 NAT 端口预测 + UPnP/NAT-PMP + X25519/ChaCha20-Poly1305 端到端加密），支持局域网/DDNS 直连与自建信令打洞。',
-  local: '关闭公网穿透，仅允许本机 127.0.0.1 回环访问。'
+  local: '关闭公网穿透，仅允许本机 127.0.0.1 回环访问，可选开启同端口本地 HTTPS。'
 };
 
 function esc(s) {
@@ -2003,7 +2033,8 @@ function buildSnippet(type) {
   if (type === 'generic') {
     return JSON.stringify({ name: d.serverName, transport: 'streamable-http', url }, null, 2);
   }
-  return 'curl -s -X POST \\\n  -H "Content-Type: application/json" \\\n  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\' \\\n  "' + url + '"';
+  const isLocalSelfSigned = !d.publicMcpUrl && !!d.localHttps && d.localTls?.source !== 'custom';
+  return 'curl ' + (isLocalSelfSigned ? '-k ' : '') + '-s -X POST \\\n  -H "Content-Type: application/json" \\\n  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\' \\\n  "' + url + '"';
 }
 
 const permPresets = {
@@ -2028,14 +2059,17 @@ function renderOverview() {
   document.getElementById('mUptime').textContent = formatUptime(state.uptimeBase);
   document.getElementById('mPlatform').textContent = (d.platform || 'go') + ' · v' + (d.version || '');
   const isPublic = d.tunnel?.status === 'connected' && !!d.tunnel?.publicUrl;
-  document.getElementById('mPort').textContent = isPublic ? t('公网 HTTPS') : (':' + (d.port || 8787));
+  const isLocalHttps = !isPublic && !!d.localHttps;
+  document.getElementById('mPort').textContent = isPublic ? t('公网 HTTPS') : (isLocalHttps ? t('本地 HTTPS') : (':' + (d.port || 8787)));
   document.getElementById('mMode').textContent = isPublic
     ? t('通道 · {0}', d.tunnel.resolvedProvider || d.tunnel.mode)
-    : (d.connectionMode === 'local' ? t('仅本地回环访问') : t('端口 :{0} · 未连隧道', d.port || 8787));
+    : (d.connectionMode === 'local'
+        ? (isLocalHttps ? t('端口 :{0} · 本地 HTTPS + HTTP', d.port || 8787) : t('仅本地回环访问'))
+        : (isLocalHttps ? t('端口 :{0} · 本地 HTTPS', d.port || 8787) : t('端口 :{0} · 未连隧道', d.port || 8787)));
   const modeBadge = document.getElementById('overviewModeBadge');
   if (modeBadge) {
-    modeBadge.textContent = isPublic ? t('公网 HTTPS') : t('仅本地');
-    modeBadge.className = 'tag ' + (isPublic ? 'ok' : '');
+    modeBadge.textContent = isPublic ? t('公网 HTTPS') : (isLocalHttps ? t('本地 HTTPS') : t('仅本地'));
+    modeBadge.className = 'tag ' + ((isPublic || isLocalHttps) ? 'ok' : '');
   }
   const localHint = document.getElementById('overviewLocalHint');
   if (localHint) localHint.style.display = isPublic ? 'none' : '';
@@ -2230,11 +2264,89 @@ function renderTunnel() {
   document.getElementById('tunnelParamsTS').style.display = state.selectedTunnelMode === 'tailscale_funnel' ? '' : 'none';
   const p2pParamsEl = document.getElementById('tunnelParamsP2P');
   if (p2pParamsEl) p2pParamsEl.style.display = state.selectedTunnelMode === 'p2p_direct' ? '' : 'none';
+  const localParamsEl = document.getElementById('tunnelParamsLocal');
+  if (localParamsEl) {
+    localParamsEl.style.display = state.selectedTunnelMode === 'local' ? '' : 'none';
+    const d = state.data || {};
+    const sw = document.getElementById('localHttpsSwitch');
+    if (sw) sw.setAttribute('aria-checked', String(!!d.localHttps));
+    const hIn = document.getElementById('localTlsHostsInput');
+    if (hIn && document.activeElement !== hIn) hIn.value = d.localTlsHosts || '';
+    const cIn = document.getElementById('localTlsCertInput');
+    if (cIn && document.activeElement !== cIn) cIn.value = d.localTlsCert || '';
+    const kIn = document.getElementById('localTlsKeyInput');
+    if (kIn && document.activeElement !== kIn) kIn.value = d.localTlsKey || '';
+    const tlsInfo = d.localTls || null;
+    const caBtn = document.getElementById('localTlsCaDownloadBtn');
+    if (caBtn) caBtn.style.display = (tlsInfo && tlsInfo.hasCa) ? '' : 'none';
+    const regenBtn = document.getElementById('localTlsRegenBtn');
+    if (regenBtn) regenBtn.style.display = (tlsInfo && tlsInfo.source === 'custom') ? 'none' : '';
+    const stBox = document.getElementById('localTlsStatusBox');
+    if (stBox) {
+      if (tlsInfo && (tlsInfo.enabled || tlsInfo.ready || tlsInfo.error)) {
+        const lines = [
+          'Status: ' + (tlsInfo.enabled ? (tlsInfo.ready ? 'HTTPS active (same port as HTTP)' : 'Enabled (initializing)') : 'Disabled'),
+          'Source: ' + (tlsInfo.source === 'custom' ? 'Custom certificate' : 'Auto local CA'),
+          (tlsInfo.hosts && tlsInfo.hosts.length) ? ('SAN Hosts: ' + tlsInfo.hosts.join(', ')) : '',
+          tlsInfo.certPath ? ('Cert: ' + tlsInfo.certPath) : '',
+          tlsInfo.caPath ? ('Local CA: ' + tlsInfo.caPath) : '',
+          tlsInfo.notAfter ? ('Expires: ' + tlsInfo.notAfter) : '',
+          tlsInfo.fingerprintSha256 ? ('SHA-256: ' + tlsInfo.fingerprintSha256) : '',
+          tlsInfo.error ? ('Error: ' + tlsInfo.error) : ''
+        ].filter(Boolean);
+        stBox.textContent = lines.join('\n');
+        stBox.style.display = '';
+      } else {
+        stBox.style.display = 'none';
+      }
+    }
+  }
 
   const startBtn = document.getElementById('tunnelStartBtn');
   if (!state.tunnelBusy) {
     startBtn.disabled = false;
     startBtn.textContent = state.selectedTunnelMode === 'local' ? window.t('切换为仅本地模式') : (t.status === 'connected' ? window.t('切换并重启隧道') : window.t('开启公网隧道'));
+  }
+}
+
+async function toggleLocalHttps() {
+  const cur = !!(state.data && state.data.localHttps);
+  await saveLocalTlsConfig(!cur);
+}
+
+async function saveLocalTlsConfig(forceEnabled) {
+  const enabled = typeof forceEnabled === 'boolean' ? forceEnabled : !!(state.data && state.data.localHttps);
+  const payload = {
+    localHttps: enabled,
+    localTlsHosts: (document.getElementById('localTlsHostsInput')?.value || '').trim(),
+    localTlsCert: (document.getElementById('localTlsCertInput')?.value || '').trim(),
+    localTlsKey: (document.getElementById('localTlsKeyInput')?.value || '').trim()
+  };
+  try {
+    await api('/api/ui/admin/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    await loadAll(false);
+    toast(enabled ? '本地 HTTPS 已启用并实时生效' : '已保存本地 HTTPS 配置');
+  } catch (err) {
+    await loadAll(false);
+    toast(err.message || '保存本地 HTTPS 配置失败', true);
+  }
+}
+
+async function regenerateLocalTlsCert() {
+  try {
+    await api('/api/ui/admin/tls/regenerate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resetCa: false })
+    });
+    await loadAll(false);
+    toast('已重新生成本地 TLS 证书');
+  } catch (err) {
+    toast(err.message || '重新生成证书失败', true);
   }
 }
 

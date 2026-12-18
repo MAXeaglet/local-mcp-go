@@ -68,6 +68,10 @@ type ConfigState struct {
 	GuideFilePath           string
 	Port                    int
 	ConnectionMode          string
+	LocalHTTPS              bool
+	LocalTLSCert            string
+	LocalTLSKey             string
+	LocalTLSHosts           []string
 	PrimarySkillDir         string
 	EnabledSkills           []string
 	DisabledSkills          []string
@@ -657,6 +661,10 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 			GuideFilePath:           guideFilePath,
 			Port:                    parseIntEnv(merged["PORT"], 8787),
 			ConnectionMode:          connMode,
+			LocalHTTPS:              merged["LOCAL_HTTPS"] == "1" || strings.EqualFold(strings.TrimSpace(merged["LOCAL_HTTPS"]), "true"),
+			LocalTLSCert:            ExpandHome(strings.TrimSpace(merged["LOCAL_TLS_CERT"])),
+			LocalTLSKey:             ExpandHome(strings.TrimSpace(merged["LOCAL_TLS_KEY"])),
+			LocalTLSHosts:           parseCSV(merged["LOCAL_TLS_HOSTS"], false, 32),
 			PrimarySkillDir:         ExpandHome(merged["PRIMARY_SKILL_DIR"]),
 			EnabledSkills:           parseCSV(merged["ENABLED_SKILLS"], false, 0),
 			DisabledSkills:          parseCSV(merged["DISABLED_SKILLS"], false, 0),
@@ -853,6 +861,18 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	}
 	if cm := strings.TrimSpace(pickVal("CONNECTION_MODE")); cm == "local" || cm == "tunnel" {
 		rc.state.ConnectionMode = cm
+	}
+	if v, ok := pick("LOCAL_HTTPS"); ok {
+		rc.state.LocalHTTPS = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	if v, ok := pick("LOCAL_TLS_CERT"); ok {
+		rc.state.LocalTLSCert = ExpandHome(strings.TrimSpace(v))
+	}
+	if v, ok := pick("LOCAL_TLS_KEY"); ok {
+		rc.state.LocalTLSKey = ExpandHome(strings.TrimSpace(v))
+	}
+	if v, ok := pick("LOCAL_TLS_HOSTS"); ok {
+		rc.state.LocalTLSHosts = parseCSV(v, false, 32)
 	}
 	rc.state.TunnelMode = strings.ToLower(strings.TrimSpace(pickVal("TUNNEL_MODE")))
 	if fp := strings.ToLower(strings.TrimSpace(pickVal("FRP_PROXY_TYPE"))); fp != "" {
@@ -1178,6 +1198,26 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	existing["ALLOW_GUI"] = boolEnvStr(s.AllowGui)
 	existing["ALLOW_AGENTS"] = boolEnvStr(s.AllowAgents)
 	existing["CONNECTION_MODE"] = s.ConnectionMode
+	if s.LocalHTTPS {
+		existing["LOCAL_HTTPS"] = "1"
+	} else {
+		delete(existing, "LOCAL_HTTPS")
+	}
+	if s.LocalTLSCert != "" {
+		existing["LOCAL_TLS_CERT"] = s.LocalTLSCert
+	} else {
+		delete(existing, "LOCAL_TLS_CERT")
+	}
+	if s.LocalTLSKey != "" {
+		existing["LOCAL_TLS_KEY"] = s.LocalTLSKey
+	} else {
+		delete(existing, "LOCAL_TLS_KEY")
+	}
+	if len(s.LocalTLSHosts) > 0 {
+		existing["LOCAL_TLS_HOSTS"] = strings.Join(s.LocalTLSHosts, ",")
+	} else {
+		delete(existing, "LOCAL_TLS_HOSTS")
+	}
 	if s.TunnelMode != "" {
 		existing["TUNNEL_MODE"] = s.TunnelMode
 	}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,6 +38,7 @@ type Server struct {
 	Proxy     *core.PortProxy
 	Shares    *core.FileShareManager
 	Tunnel    *core.TunnelManager
+	LocalTLS  *core.LocalTLSManager
 	Masking   *masking.Manager
 	Upstreams *mcpclient.Manager
 	Registry  *tools.Registry
@@ -57,6 +59,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 		Proxy:      core.NewPortProxy(cfg),
 		Shares:     core.NewFileShareManager(cfg),
 		Tunnel:     core.NewTunnelManager(cfg),
+		LocalTLS:   core.NewLocalTLSManager(cfg),
 		Masking:    masking.NewManager(cfg.State().ArtifactDir),
 		sseClients: make(map[*sseClient]struct{}),
 	}
@@ -72,6 +75,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 		s.BroadcastToolsListChanged()
 	})
 	s.UIRouter.SetMasking(s.Masking)
+	s.UIRouter.SetLocalTLS(s.LocalTLS)
 	s.Upstreams.StartAll()
 	time.AfterFunc(2500*time.Millisecond, core.ReclaimOSMemory)
 	return s
@@ -139,18 +143,37 @@ func (s *Server) StartWithReady(ctx context.Context, onReady func(addr string)) 
 		s.Close()
 		return err
 	}
+	if st.LocalHTTPS {
+		if _, tlsErr := s.LocalTLS.EnsureCert(); tlsErr != nil {
+			fmt.Fprintf(os.Stderr, "[local-mcp-go] Local HTTPS cert warning: %v\n", tlsErr)
+		}
+	}
+	mux := newProtocolMux(ln, func() bool {
+		return s.Config.State().LocalHTTPS
+	})
+	tlsCfg := &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		NextProtos:     []string{"h2", "http/1.1"},
+		GetCertificate: s.LocalTLS.GetCertificate,
+	}
+	tlsLn := tls.NewListener(mux.TLSListener(), tlsCfg)
+
 	s.httpServer = &http.Server{
 		Addr:              addr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
-		if err := s.httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := s.httpServer.Serve(mux.HTTPListener()); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
-		close(errCh)
+	}()
+	go func() {
+		if err := s.httpServer.Serve(tlsLn); err != nil && err != http.ErrServerClosed {
+			errCh <- err
+		}
 	}()
 	if onReady != nil {
 		onReady(ln.Addr().String())
@@ -158,11 +181,13 @@ func (s *Server) StartWithReady(ctx context.Context, onReady func(addr string)) 
 
 	select {
 	case <-ctx.Done():
+		_ = mux.Close()
 		s.Close()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return s.httpServer.Shutdown(shutCtx)
 	case err := <-errCh:
+		_ = mux.Close()
 		s.Close()
 		return err
 	}
@@ -238,6 +263,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			"version":              st.Version,
 			"runtime":              "go",
 			"mcpPath":              st.McpPath,
+			"localHttps":           st.LocalHTTPS,
 			"quickTunnelProtected": st.QuickTunnel,
 			"oauth":                st.ConnectionMode != "local" && !st.QuickTunnel,
 		}, nil)

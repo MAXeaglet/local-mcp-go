@@ -51,6 +51,10 @@ Options:
   --read-only                 Disable write/shell/gui tools
   --full-control              Enable write, shell, screenshot, open, gui, and agent tools
   --local-only                Loopback only (alias for --tunnel local)
+  --local-https               Enable HTTPS on the local listening port (auto local CA or custom cert)
+  --tls-cert PATH             Custom TLS certificate PEM path for local HTTPS
+  --tls-key PATH              Custom TLS private key PEM path for local HTTPS
+  --tls-hosts LIST            Comma-separated extra hostnames/IPs for auto-generated local TLS cert
   --tunnel MODE               auto|local|p2p_direct|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom|tailscale_funnel
   --tray                      Run lightweight system tray icon (default: enabled on Windows and macOS)
   --no-tray                   Disable system tray icon
@@ -141,6 +145,10 @@ func main() {
 	readOnly := fs.Bool("read-only", false, "")
 	fullControl := fs.Bool("full-control", false, "")
 	localOnly := fs.Bool("local-only", false, "")
+	localHTTPS := fs.Bool("local-https", false, "")
+	tlsCert := fs.String("tls-cert", "", "")
+	tlsKey := fs.String("tls-key", "", "")
+	tlsHosts := fs.String("tls-hosts", "", "")
 	tunnelMode := fs.String("tunnel", "", "")
 	enableTray := fs.Bool("tray", false, "")
 	noTray := fs.Bool("no-tray", false, "")
@@ -251,7 +259,11 @@ func main() {
 		if st.PublicMcpURL != "" {
 			fmt.Println(appendSecretKey(st.PublicMcpURL, st.SecretKey))
 		} else {
-			fmt.Printf("http://%s:%d%s?secret-key=%s\n", st.Host, st.Port, st.McpPath, st.SecretKey)
+			scheme := "http"
+			if st.LocalHTTPS {
+				scheme = "https"
+			}
+			fmt.Printf("%s://%s:%d%s?secret-key=%s\n", scheme, st.Host, st.Port, st.McpPath, st.SecretKey)
 		}
 		return
 
@@ -374,6 +386,18 @@ func main() {
 	} else if *tunnelMode != "" {
 		overrides["CONNECTION_MODE"] = "tunnel"
 		overrides["TUNNEL_MODE"] = *tunnelMode
+	}
+	if *localHTTPS || (strings.TrimSpace(*tlsCert) != "" && strings.TrimSpace(*tlsKey) != "") {
+		overrides["LOCAL_HTTPS"] = "1"
+	}
+	if strings.TrimSpace(*tlsCert) != "" {
+		overrides["LOCAL_TLS_CERT"] = strings.TrimSpace(*tlsCert)
+	}
+	if strings.TrimSpace(*tlsKey) != "" {
+		overrides["LOCAL_TLS_KEY"] = strings.TrimSpace(*tlsKey)
+	}
+	if strings.TrimSpace(*tlsHosts) != "" {
+		overrides["LOCAL_TLS_HOSTS"] = strings.TrimSpace(*tlsHosts)
 	}
 	if *cfToken != "" {
 		overrides["CF_TUNNEL_TOKEN"] = strings.TrimSpace(*cfToken)
@@ -509,6 +533,7 @@ func main() {
 			Port:         cs.Port,
 			Host:         cs.Host,
 			McpPath:      cs.McpPath,
+			LocalHTTPS:   cs.LocalHTTPS,
 			DeviceID:     cs.DeviceID,
 			SecretKey:    cs.SecretKey,
 			PublicMcpURL: cs.PublicMcpURL,
@@ -520,12 +545,20 @@ func main() {
 	printBanner := func() {
 		cs := cfg.State()
 		base := fmt.Sprintf("http://%s:%d", cs.Host, cs.Port)
-		curMcpURL := fmt.Sprintf("%s%s?secret-key=%s", base, cs.McpPath, cs.SecretKey)
+		mcpScheme := "http"
+		if cs.LocalHTTPS {
+			mcpScheme = "https"
+		}
+		curMcpURL := fmt.Sprintf("%s://%s:%d%s?secret-key=%s", mcpScheme, cs.Host, cs.Port, cs.McpPath, cs.SecretKey)
 		if cs.PublicMcpURL != "" {
 			curMcpURL = appendSecretKey(cs.PublicMcpURL, cs.SecretKey)
 		}
 		curAdminURL := base + "/admin?secret-key=" + cs.SecretKey
-		fmt.Printf("LocalMCP Go v%s listening on %s\n", cs.Version, base)
+		if cs.LocalHTTPS {
+			fmt.Printf("LocalMCP Go v%s listening on %s (HTTP + HTTPS)\n", cs.Version, base)
+		} else {
+			fmt.Printf("LocalMCP Go v%s listening on %s\n", cs.Version, base)
+		}
 		fmt.Printf("  Device ID:        %s\n", cs.DeviceID)
 		fmt.Printf("  MCP Endpoint:     %s\n", curMcpURL)
 		fmt.Printf("  Admin Console:    %s\n", curAdminURL)
@@ -622,7 +655,11 @@ func main() {
 				if cs.PublicMcpURL != "" {
 					return appendSecretKey(cs.PublicMcpURL, cs.SecretKey)
 				}
-				return fmt.Sprintf("%s%s?secret-key=%s", localBase, cs.McpPath, cs.SecretKey)
+				scheme := "http"
+				if cs.LocalHTTPS {
+					scheme = "https"
+				}
+				return fmt.Sprintf("%s://%s:%d%s?secret-key=%s", scheme, cs.Host, cs.Port, cs.McpPath, cs.SecretKey)
 			},
 			IsWindowVisible: core.IsConsoleWindowVisible,
 			OnToggleWindow: func() {

@@ -45,6 +45,7 @@ type Router struct {
 	shares         *core.FileShareManager
 	upstreams      *mcpclient.Manager
 	masking        *masking.Manager
+	localTLS       *core.LocalTLSManager
 	onToolsChanged func()
 
 	slowMu         sync.RWMutex
@@ -98,6 +99,11 @@ func (u *Router) HasActiveAdminClients() bool {
 // SetMasking attaches a privacy masking manager to the UI router.
 func (u *Router) SetMasking(m *masking.Manager) {
 	u.masking = m
+}
+
+// SetLocalTLS attaches a local TLS manager to the UI router.
+func (u *Router) SetLocalTLS(m *core.LocalTLSManager) {
+	u.localTLS = m
 }
 
 func (u *Router) refreshAdminSlowCache() {
@@ -361,9 +367,17 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case r.Method == http.MethodGet && p == "/api/ui/admin/state":
-		mcpURL := fmt.Sprintf("http://127.0.0.1:%d%s?secret-key=%s", s.Port, s.McpPath, s.SecretKey)
+		localScheme := "http"
+		if s.LocalHTTPS {
+			localScheme = "https"
+		}
+		mcpURL := fmt.Sprintf("%s://127.0.0.1:%d%s?secret-key=%s", localScheme, s.Port, s.McpPath, s.SecretKey)
 		if s.PublicMcpURL != "" {
 			mcpURL = s.PublicMcpURL + "?secret-key=" + s.SecretKey
+		}
+		var localTLSStatus any
+		if u.localTLS != nil {
+			localTLSStatus = u.localTLS.Status()
 		}
 		slow := u.getAdminSlowSnapshot()
 		guideContent := ""
@@ -395,6 +409,11 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"mcpPath":        s.McpPath,
 			"connectionMode":  s.ConnectionMode,
 			"tunnelMode":      s.TunnelMode,
+			"localHttps":      s.LocalHTTPS,
+			"localTlsCert":    s.LocalTLSCert,
+			"localTlsKey":     s.LocalTLSKey,
+			"localTlsHosts":   strings.Join(s.LocalTLSHosts, ","),
+			"localTls":        localTLSStatus,
 			"autoOpenBrowser": s.AutoOpenBrowser,
 			"hideWindow":      s.HideWindow,
 			"hideTaskWindows": s.HideTaskWindows,
@@ -451,6 +470,10 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			HideWindow        *bool           `json:"hideWindow"`
 			HideTaskWindows   *bool           `json:"hideTaskWindows"`
 			UILanguage        *string         `json:"uiLanguage"`
+			LocalHTTPS        *bool           `json:"localHttps"`
+			LocalTLSCert      *string         `json:"localTlsCert"`
+			LocalTLSKey       *string         `json:"localTlsKey"`
+			LocalTLSHosts     *string         `json:"localTlsHosts"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
@@ -545,6 +568,25 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			if body.UILanguage != nil {
 				st.UILanguage = nextLang
 			}
+			if body.LocalHTTPS != nil {
+				st.LocalHTTPS = *body.LocalHTTPS
+			}
+			if body.LocalTLSCert != nil {
+				st.LocalTLSCert = core.ExpandHome(strings.TrimSpace(*body.LocalTLSCert))
+			}
+			if body.LocalTLSKey != nil {
+				st.LocalTLSKey = core.ExpandHome(strings.TrimSpace(*body.LocalTLSKey))
+			}
+			if body.LocalTLSHosts != nil {
+				parts := strings.Split(*body.LocalTLSHosts, ",")
+				hosts := make([]string, 0, len(parts))
+				for _, part := range parts {
+					if h := strings.TrimSpace(part); h != "" {
+						hosts = append(hosts, h)
+					}
+				}
+				st.LocalTLSHosts = hosts
+			}
 		})
 		if body.UILanguage != nil {
 			i18n.SetDefault(nextLang)
@@ -570,13 +612,62 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": t("api.err.save_env_failed", err.Error())}, nil)
 			return
 		}
+		var tlsStatus any
+		if u.localTLS != nil && (body.LocalHTTPS != nil || body.LocalTLSCert != nil || body.LocalTLSKey != nil || body.LocalTLSHosts != nil) {
+			if u.config.State().LocalHTTPS {
+				stTLS, tlsErr := u.localTLS.EnsureCert()
+				if tlsErr != nil {
+					core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": tlsErr.Error(), "localTls": stTLS}, nil)
+					return
+				}
+				tlsStatus = stTLS
+			} else {
+				tlsStatus = u.localTLS.Status()
+			}
+		}
 		if body.HideWindow != nil {
 			core.ApplyConsoleWindowHidden(*body.HideWindow)
 		}
 		if u.onToolsChanged != nil {
 			u.onToolsChanged()
 		}
-		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "persisted": true, "savedAt": time.Now().Format(time.RFC3339)}, nil)
+		resp := map[string]any{"ok": true, "persisted": true, "savedAt": time.Now().Format(time.RFC3339)}
+		if tlsStatus != nil {
+			resp["localTls"] = tlsStatus
+		}
+		core.SendJSON(w, http.StatusOK, resp, nil)
+
+	case r.Method == http.MethodGet && p == "/api/ui/admin/tls/ca.crt":
+		if u.localTLS == nil {
+			core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Local TLS unavailable"}, nil)
+			return
+		}
+		pemBytes, err := u.localTLS.CACertPEM()
+		if err != nil {
+			core.SendJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()}, nil)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+		w.Header().Set("Content-Disposition", `attachment; filename="localmcp-local-ca.crt"`)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(pemBytes)
+
+	case r.Method == http.MethodPost && p == "/api/ui/admin/tls/regenerate":
+		if u.localTLS == nil {
+			core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Local TLS unavailable"}, nil)
+			return
+		}
+		var req struct {
+			ResetCA bool `json:"resetCa"`
+		}
+		_ = readJSONBody(r, &req)
+		stTLS, err := u.localTLS.Regenerate(req.ResetCA)
+		if err != nil {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "localTls": stTLS}, nil)
+			return
+		}
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "localTls": stTLS}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/save":
 		if err := u.config.PersistToEnv(); err != nil {

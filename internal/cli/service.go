@@ -19,6 +19,7 @@ type RuntimeState struct {
 	Port         int    `json:"port"`
 	Host         string `json:"host"`
 	McpPath      string `json:"mcpPath"`
+	LocalHTTPS   bool   `json:"localHttps,omitempty"`
 	DeviceID     string `json:"deviceId"`
 	SecretKey    string `json:"secretKey"`
 	PublicMcpURL string `json:"publicMcpUrl"`

@@ -149,7 +149,8 @@ func (a *AuthService) IsDirectLoopback(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// IsLoopbackHostHeader checks that Host header points to localhost / 127.0.0.1 / ::1.
+// IsLoopbackHostHeader checks that Host header points to localhost / 127.0.0.1 / ::1
+// or an explicitly configured local TLS host when LOCAL_HTTPS is enabled.
 func (a *AuthService) IsLoopbackHostHeader(r *http.Request) bool {
 	h := strings.ToLower(strings.TrimSpace(r.Host))
 	if h == "" {
@@ -159,7 +160,23 @@ func (a *AuthService) IsLoopbackHostHeader(r *http.Request) bool {
 		h = host
 	}
 	h = strings.Trim(h, "[]")
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+		return true
+	}
+	s := a.config.State()
+	if s.LocalHTTPS {
+		for _, allowed := range s.LocalTLSHosts {
+			ah := strings.ToLower(strings.TrimSpace(allowed))
+			if hostOnly, _, err := net.SplitHostPort(ah); err == nil {
+				ah = hostOnly
+			}
+			ah = strings.Trim(ah, "[]")
+			if ah != "" && h == ah {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // HasCrossSiteWebOrigin checks if Sec-Fetch-Site or Origin indicates a cross-site browser request.

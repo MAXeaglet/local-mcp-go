@@ -89,6 +89,11 @@
   "tunnel.err.process_exited_unexpected": "El proceso del túnel finalizó inesperadamente",
   "tunnel.err.timeout": "Tiempo de espera agotado para la URL pública (25s); el túnel sigue intentando conectar en segundo plano",
   "tunnel.err.cf_edge_timeout": "El túnel de Cloudflare no pudo conectar con el edge (el puerto 7844 puede estar bloqueado por un proxy o firewall); omite el proxy para cloudflared o cambia de túnel: %s",
+  "tunnel.warn.cf_route_not_found": "Túnel de Cloudflare conectado al edge, pero %s/health devolvió HTTP 404: configura una ruta Public Hostname en Cloudflare Zero Trust apuntando a http://127.0.0.1:%d",
+  "tunnel.warn.cf_origin_unreachable": "Túnel de Cloudflare conectado al edge, pero %s/health devolvió HTTP %d: comprueba que la ruta de Zero Trust apunte a http://127.0.0.1:%d y no esté bloqueada por proxy o firewall",
+  "tunnel.warn.cf_unexpected_response": "Túnel de Cloudflare conectado, pero %s/health devolvió HTTP %d (respuesta inesperada para LocalMCP); comprueba que la ruta apunte a http://127.0.0.1:%d",
+  "tunnel.warn.cf_probe_failed": "Túnel de Cloudflare conectado, pero falló la comprobación pública %s/health: %s (revisa DNS, certificado TLS o ruta de Zero Trust)",
+  "tunnel.warn.cf_origin_error": "Error de reenvío al origen en el túnel de Cloudflare (revisa la ruta de Zero Trust y el puerto local): %s",
 
   "updater.err.check_failed": "Error al comprobar actualizaciones: %s",
   "updater.err.download_failed": "Error al descargar el paquete de actualización: %w",

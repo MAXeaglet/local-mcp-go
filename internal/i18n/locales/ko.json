@@ -89,6 +89,11 @@
   "tunnel.err.process_exited_unexpected": "터널 프로세스가 예기치 않게 종료되었습니다",
   "tunnel.err.timeout": "공용 주소 대기 시간 초과(25초), 백그라운드에서 계속 연결 시도 중",
   "tunnel.err.cf_edge_timeout": "Cloudflare 터널이 엣지 서버에 연결하지 못했습니다(포트 7844가 프록시/방화벽에 차단되었을 수 있습니다). cloudflared를 직결로 설정하거나 다른 터널로 전환하세요: %s",
+  "tunnel.warn.cf_route_not_found": "Cloudflare 터널이 엣지에 연결되었지만 %s/health가 HTTP 404를 반환했습니다. Cloudflare Zero Trust에서 Public Hostname 라우트를 http://127.0.0.1:%d로 설정하세요",
+  "tunnel.warn.cf_origin_unreachable": "Cloudflare 터널이 엣지에 연결되었지만 %s/health가 HTTP %d를 반환했습니다. Zero Trust 라우트가 http://127.0.0.1:%d를 가리키는지 및 로컬 프록시/방화벽 차단을 확인하세요",
+  "tunnel.warn.cf_unexpected_response": "Cloudflare 터널이 연결되었지만 %s/health가 HTTP %d(LocalMCP 응답 아님)를 반환했습니다. 라우트가 http://127.0.0.1:%d를 가리키는지 확인하세요",
+  "tunnel.warn.cf_probe_failed": "Cloudflare 터널이 연결되었지만 %s/health 공개 도달성 확인에 실패했습니다: %s (DNS, TLS 인증서 또는 Zero Trust 라우트를 확인하세요)",
+  "tunnel.warn.cf_origin_error": "Cloudflare 터널 오리진 전달 오류(Zero Trust 라우트와 로컬 포트를 확인하세요): %s",
 
   "updater.err.check_failed": "업데이트 확인 실패: %s",
   "updater.err.download_failed": "업데이트 패키지 다운로드 실패: %w",

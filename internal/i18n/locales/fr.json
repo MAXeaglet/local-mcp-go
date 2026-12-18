@@ -89,6 +89,11 @@
   "tunnel.err.process_exited_unexpected": "Le processus du tunnel s'est arrêté de manière inattendue",
   "tunnel.err.timeout": "Délai d'attente dépassé pour l'URL publique (25s) ; le tunnel continue de réessayer en arrière-plan",
   "tunnel.err.cf_edge_timeout": "Le tunnel Cloudflare n'a pas pu se connecter au réseau edge (le port 7844 est peut-être bloqué par un proxy ou pare-feu) ; contournez le proxy pour cloudflared ou changez de tunnel : %s",
+  "tunnel.warn.cf_route_not_found": "Tunnel Cloudflare connecté au réseau edge, mais %s/health a renvoyé HTTP 404 : configurez une route Public Hostname dans Cloudflare Zero Trust vers http://127.0.0.1:%d",
+  "tunnel.warn.cf_origin_unreachable": "Tunnel Cloudflare connecté au réseau edge, mais %s/health a renvoyé HTTP %d : vérifiez que la route Zero Trust pointe vers http://127.0.0.1:%d sans blocage proxy/pare-feu",
+  "tunnel.warn.cf_unexpected_response": "Tunnel Cloudflare connecté, mais %s/health a renvoyé HTTP %d (réponse inattendue pour LocalMCP) ; vérifiez que la route pointe vers http://127.0.0.1:%d",
+  "tunnel.warn.cf_probe_failed": "Tunnel Cloudflare connecté, mais la vérification publique %s/health a échoué : %s (vérifiez DNS, certificat TLS ou route Zero Trust)",
+  "tunnel.warn.cf_origin_error": "Erreur de transfert vers l'origine Cloudflare Tunnel (vérifiez la route Zero Trust et le port local) : %s",
 
   "updater.err.check_failed": "Échec de la vérification des mises à jour : %s",
   "updater.err.download_failed": "Échec du téléchargement de la mise à jour : %w",

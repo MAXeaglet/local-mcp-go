@@ -89,6 +89,11 @@
   "tunnel.err.process_exited_unexpected": "隧道进程已意外退出",
   "tunnel.err.timeout": "等待公网地址超时（25s），隧道仍在后台尝试连接",
   "tunnel.err.cf_edge_timeout": "Cloudflare 隧道无法连接边缘节点（7844 端口可能被代理或防火墙拦截），请将 cloudflared 设为直连或切换其他隧道：%s",
+  "tunnel.warn.cf_route_not_found": "Cloudflare 隧道已连上边缘节点，但公网探测 %s/health 返回 HTTP 404：请在 Cloudflare Zero Trust 后台为该隧道添加 Public Hostname（已发布的应用程序）路由并指向 http://127.0.0.1:%d",
+  "tunnel.warn.cf_origin_unreachable": "Cloudflare 隧道已连上边缘节点，但公网探测 %s/health 返回 HTTP %d：Cloudflare 无法连通本机服务，请确认 Zero Trust 后台路由指向 http://127.0.0.1:%d 且未被系统代理/防火墙拦截",
+  "tunnel.warn.cf_unexpected_response": "Cloudflare 隧道已连接，但 %s/health 返回 HTTP %d（非 LocalMCP 健康检查响应），请确认域名路由指向 http://127.0.0.1:%d 且未指向其他服务",
+  "tunnel.warn.cf_probe_failed": "Cloudflare 隧道已连接，但公网可达性探测 %s/health 失败：%s（请检查 DNS 解析、HTTPS 证书或 Zero Trust 路由配置）",
+  "tunnel.warn.cf_origin_error": "Cloudflare 隧道回源报错（请检查 Zero Trust 路由规则与本机端口）：%s",
 
   "updater.err.check_failed": "检查更新失败：%s",
   "updater.err.download_failed": "下载更新包失败: %w",

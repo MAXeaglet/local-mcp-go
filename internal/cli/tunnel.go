@@ -89,17 +89,20 @@ func StartTunnel(parent context.Context, cfg TunnelConfig) (*TunnelHandle, error
 		cmd = exec.CommandContext(ctx, bin, "tunnel", "--url", fmt.Sprintf("http://127.0.0.1:%d", cfg.LocalPort), "--no-autoupdate")
 
 	case "cloudflare_auth":
-		bin, err := exec.LookPath("cloudflared")
-		if err != nil {
+		bin := core.ResolveTunnelBinary(filepath.Join(cfg.WorkDir, ".mcp-artifacts"), "cloudflared")
+		if bin == "" {
 			cancel()
 			return nil, fmt.Errorf("cloudflared not found in PATH")
 		}
-		if cfg.CFToken == "" || cfg.CFHostname == "" {
+		token := core.NormalizeCloudflareToken(cfg.CFToken)
+		host := core.NormalizeCloudflareHostname(cfg.CFHostname)
+		if token == "" || host == "" {
 			cancel()
 			return nil, fmt.Errorf("cloudflare_auth requires --cf-token and --cf-hostname")
 		}
-		cmd = exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "run", "--token", cfg.CFToken)
-		fixedURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(cfg.CFHostname, "https://"), "http://")
+		cmd = exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "--protocol", "http2", "run")
+		cmd.Env = append(core.CleanTunnelEnv(), "TUNNEL_TOKEN="+token)
+		fixedURL = "https://" + host
 
 	case "frp_custom":
 		bin, err := exec.LookPath("frpc")

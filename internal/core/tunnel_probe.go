@@ -179,6 +179,91 @@ func probeHTTPSViaDirectIP(ctx context.Context, probeURL, sniHost, ip, port stri
 	return fmt.Errorf("direct SNI probe %s (%s) returned HTTP %d", probeURL, ip, resp.StatusCode)
 }
 
+// HealthProbeResult describes the outcome of probing publicURL/health.
+type HealthProbeResult struct {
+	StatusCode int
+	Healthy    bool
+}
+
+// ProbePublicHealth verifies that publicURL/health returns HTTP 200 with a JSON
+// body containing `"ok": true` (matching LocalMCP's /health endpoint).
+// If system DNS resolves the host to a FakeIP (198.18.0.0/15), it falls back
+// to resolving the real public IPv4 via DoH and dialing it directly with SNI.
+func ProbePublicHealth(ctx context.Context, publicURL string) (*HealthProbeResult, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(publicURL), "/"))
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("invalid public URL: %q", publicURL)
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "http" {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	probeURL := u.String() + "/health"
+
+	addrs, lookupErr := net.DefaultResolver.LookupHost(ctx, host)
+	hasFakeIP := false
+	if lookupErr == nil {
+		for _, a := range addrs {
+			if IsFakeIPAddress(a) {
+				hasFakeIP = true
+				break
+			}
+		}
+	}
+
+	var resp *http.Response
+	if hasFakeIP {
+		if ips, dohErr := ResolvePublicIPv4ViaDoH(ctx, host); dohErr == nil && len(ips) > 0 {
+			dialer := &net.Dialer{Timeout: 6 * time.Second}
+			tr := &http.Transport{
+				DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
+					return dialer.DialContext(dctx, network, net.JoinHostPort(ips[0], port))
+				},
+				TLSClientConfig: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+			}
+			defer tr.CloseIdleConnections()
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+			if reqErr != nil {
+				return nil, reqErr
+			}
+			req.Host = host
+			resp, err = (&http.Client{Timeout: 8 * time.Second, Transport: tr}).Do(req)
+		}
+	}
+	if resp == nil && err == nil {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		resp, err = tunnelHTTPClient(8 * time.Second).Do(req)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	res := &HealthProbeResult{StatusCode: resp.StatusCode}
+	if resp.StatusCode != http.StatusOK {
+		return res, nil
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if readErr != nil {
+		return res, readErr
+	}
+	var payload struct {
+		OK bool `json:"ok"`
+	}
+	if json.Unmarshal(body, &payload) == nil && payload.OK {
+		res.Healthy = true
+	}
+	return res, nil
+}
+
 // isTsfunnelCertReadyEvent detects `{"event":"cert_ready",...}` lines emitted by tsfunnel.
 func isTsfunnelCertReadyEvent(line string) bool {
 	if !strings.Contains(line, `"cert_ready"`) {

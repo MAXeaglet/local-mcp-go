@@ -750,6 +750,7 @@ tr:hover td{background:var(--surface-2)}
               <div id="tunnelDownloadText" class="row-desc mono" style="margin-top:6px;font-size:12.5px"></div>
             </div>
             <div id="tunnelErrorBox" style="display:none;margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);border:1px solid var(--err-border);background:var(--err-bg);color:var(--err);font-size:13px;white-space:pre-wrap;word-break:break-word;line-height:1.55"></div>
+            <div id="tunnelWarningBox" style="display:none;margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);border:1px solid rgba(217,119,6,.32);background:var(--warn-bg);color:var(--warn);font-size:13px;white-space:pre-wrap;word-break:break-word;line-height:1.55"></div>
           </div>
         </div>
 
@@ -764,11 +765,14 @@ tr:hover td{background:var(--surface-2)}
             <div id="tunnelParamsCF" class="form-grid" style="display:none">
               <div>
                 <label class="field-label" for="cfTokenInput">Cloudflare Tunnel Token <span class="tag ok" id="cfTokenSavedTag" style="display:none;margin-left:6px">已保存</span></label>
-                <input id="cfTokenInput" class="input mono tunnel-auto-input" type="password" placeholder="粘贴 eyJ... Token（自动保存，留空保持已保存值）" autocomplete="off" />
+                <input id="cfTokenInput" class="input mono tunnel-auto-input" type="password" placeholder="粘贴 eyJ... 或完整 cloudflared service install 命令（留空保持已保存值）" autocomplete="off" />
               </div>
               <div>
                 <label class="field-label" for="cfHostInput">自定义域名 (Hostname)</label>
                 <input id="cfHostInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 mcp.example.com" />
+              </div>
+              <div style="grid-column:1/-1;font-size:12.5px;color:var(--text-2);line-height:1.6;padding:8px 10px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--border)">
+                Token 模式由 Cloudflare Zero Trust 后台远程管理路由：请在对应隧道的 <strong>Public Hostname（已发布的应用程序）</strong> 中添加该自定义域名，并将服务地址设为 <code id="cfOriginHint" class="mono">http://127.0.0.1:8787</code>（支持直接粘贴完整安装命令，程序会自动提取 Token）。
               </div>
             </div>
 
@@ -2127,6 +2131,7 @@ function renderTunnel() {
   const connBox = document.getElementById('tunnelConnectedBox');
   const localHint = document.getElementById('tunnelLocalHint');
   const errBox = document.getElementById('tunnelErrorBox');
+  const warnBox = document.getElementById('tunnelWarningBox');
 
   if (t.status === 'connected' && t.publicUrl) {
     tag.textContent = window.t('公网已连接');
@@ -2160,6 +2165,19 @@ function renderTunnel() {
     errBox.textContent = t.lastError;
   } else {
     errBox.style.display = 'none';
+  }
+  if (warnBox) {
+    if (t.warning) {
+      warnBox.style.display = '';
+      warnBox.textContent = t.warning;
+    } else {
+      warnBox.style.display = 'none';
+    }
+  }
+  const cfOriginHint = document.getElementById('cfOriginHint');
+  if (cfOriginHint) {
+    const port = (state.data && state.data.port) ? state.data.port : 8787;
+    cfOriginHint.textContent = 'http://127.0.0.1:' + port;
   }
 
   const dlWrap = document.getElementById('tunnelDownloadWrap');

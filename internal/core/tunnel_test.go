@@ -1,7 +1,10 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -227,5 +230,144 @@ func TestWriteCloudflareQuickFiles(t *testing.T) {
 		if !strings.Contains(cfgText, want) {
 			t.Fatalf("config yml missing %q:\n%s", want, cfgText)
 		}
+	}
+}
+
+func TestNormalizeCloudflareTokenAndHostname(t *testing.T) {
+	tok := "eyJhIjoiMTIzNDU2Nzg5MCIsInQiOiJhYmNkZWYiLCJzIjoic2VjcmV0In0="
+	tokenCases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{tok, tok},
+		{`"` + tok + `"`, tok},
+		{"cloudflared.exe service install " + tok, tok},
+		{"sudo cloudflared service install " + tok, tok},
+		{"cloudflared tunnel run --token " + tok, tok},
+		{"cloudflared tunnel run --token=" + tok, tok},
+		{"cloudflared tunnel run --token '" + tok + "'", tok},
+	}
+	for _, tc := range tokenCases {
+		if got := NormalizeCloudflareToken(tc.in); got != tc.want {
+			t.Fatalf("NormalizeCloudflareToken(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	hostCases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"mcp.example.com", "mcp.example.com"},
+		{"  HTTPS://MCP.Example.com/mcp?a=1#frag  ", "mcp.example.com"},
+		{"http://Sub.Domain.io./", "sub.domain.io"},
+		{"mcp.example.com/", "mcp.example.com"},
+	}
+	for _, tc := range hostCases {
+		if got := NormalizeCloudflareHostname(tc.in); got != tc.want {
+			t.Fatalf("NormalizeCloudflareHostname(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCleanTunnelEnvStripsProxyAndDeduplicatesNoProxy(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:7897")
+	t.Setenv("https_proxy", "http://127.0.0.1:7897")
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:7897")
+	t.Setenv("NO_PROXY", "example.com")
+	t.Setenv("no_proxy", "corp.local")
+	t.Setenv("TUNNEL_TOKEN", "leaked-token")
+
+	env := CleanTunnelEnv()
+	noProxyCount := 0
+	lowerNoProxyCount := 0
+	for _, kv := range env {
+		idx := strings.IndexByte(kv, '=')
+		if idx <= 0 {
+			continue
+		}
+		k := kv[:idx]
+		v := kv[idx+1:]
+		switch strings.ToUpper(k) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "TUNNEL_TOKEN":
+			t.Fatalf("expected %s to be stripped from CleanTunnelEnv, found %q", k, kv)
+		case "NO_PROXY":
+			if v != "127.0.0.1,localhost,::1" {
+				t.Fatalf("unexpected %s=%q", k, v)
+			}
+			if k == "NO_PROXY" {
+				noProxyCount++
+			} else if k == "no_proxy" {
+				lowerNoProxyCount++
+			}
+		}
+	}
+	if noProxyCount != 1 || lowerNoProxyCount != 1 {
+		t.Fatalf("expected exactly one NO_PROXY and one no_proxy, got upper=%d lower=%d", noProxyCount, lowerNoProxyCount)
+	}
+}
+
+func TestProbePublicHealth(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantStatus int
+		wantOK     bool
+	}{
+		{"healthy", http.StatusOK, `{"ok":true,"status":"ok"}`, http.StatusOK, true},
+		{"missing_route_404", http.StatusNotFound, `404 page not found`, http.StatusNotFound, false},
+		{"origin_502", http.StatusBadGateway, `Bad Gateway`, http.StatusBadGateway, false},
+		{"wrong_service_200", http.StatusOK, `<html>hello</html>`, http.StatusOK, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/health" {
+					t.Errorf("unexpected path %q", r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			res, err := ProbePublicHealth(context.Background(), srv.URL)
+			if err != nil {
+				t.Fatalf("ProbePublicHealth returned err: %v", err)
+			}
+			if res.StatusCode != tc.wantStatus || res.Healthy != tc.wantOK {
+				t.Fatalf("got %+v, want status=%d healthy=%v", res, tc.wantStatus, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestCloudflaredOriginErrorDetectionAndWarningGen(t *testing.T) {
+	if !isCloudflaredOriginErrorLine(`2026-12-18T10:00:00Z ERR Unable to reach the origin service. The service may be down or it may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:8787: connectex: connection refused`) {
+		t.Fatalf("expected origin reachability error to match")
+	}
+	if !isCloudflaredOriginErrorLine(`2026-12-18T10:00:00Z ERR Request failed error="no ingress rules"`) {
+		t.Fatalf("expected no ingress rules error to match")
+	}
+	if isCloudflaredOriginErrorLine(`2026-12-18T10:00:00Z INF Registered tunnel connection connIndex=0`) {
+		t.Fatalf("info registration line should not match origin error")
+	}
+
+	cfg := NewRuntimeConfig(t.TempDir())
+	tm := NewTunnelManager(cfg)
+	tm.mu.Lock()
+	tm.gen = 3
+	tm.status = "connected"
+	tm.mu.Unlock()
+
+	tm.setWarningForGen(2, "stale warning")
+	if got := tm.Snapshot().Warning; got != "" {
+		t.Fatalf("stale generation warning should be ignored, got %q", got)
+	}
+	tm.setWarningForGen(3, "active route warning")
+	if got := tm.Snapshot().Warning; got != "active route warning" {
+		t.Fatalf("expected active warning, got %q", got)
 	}
 }

@@ -89,6 +89,11 @@
   "tunnel.err.process_exited_unexpected": "トンネルプロセスが予期せず終了しました",
   "tunnel.err.timeout": "公開 URL の取得がタイムアウトしました（25秒）。バックグラウンドで接続を再試行中です",
   "tunnel.err.cf_edge_timeout": "Cloudflare トンネルがエッジに接続できません（ポート 7844 がプロキシやファイアウォールで遮断されている可能性があります）。cloudflared を直接接続にするか別のトンネルに切り替えてください: %s",
+  "tunnel.warn.cf_route_not_found": "Cloudflare トンネルはエッジに接続しましたが、%s/health が HTTP 404 を返しました。Cloudflare Zero Trust で Public Hostname ルートを http://127.0.0.1:%d に設定してください",
+  "tunnel.warn.cf_origin_unreachable": "Cloudflare トンネルはエッジに接続しましたが、%s/health が HTTP %d を返しました。Zero Trust のルート先が http://127.0.0.1:%d であり、プロキシやファイアウォールに遮断されていないか確認してください",
+  "tunnel.warn.cf_unexpected_response": "Cloudflare トンネルは接続しましたが、%s/health が HTTP %d（LocalMCP 以外の応答）を返しました。ルート先が http://127.0.0.1:%d か確認してください",
+  "tunnel.warn.cf_probe_failed": "Cloudflare トンネルは接続しましたが、%s/health の疎通確認に失敗しました: %s（DNS・証明書・Zero Trust ルートを確認してください）",
+  "tunnel.warn.cf_origin_error": "Cloudflare トンネルのオリジン転送エラー（Zero Trust ルートとローカルポートを確認してください）: %s",
 
   "updater.err.check_failed": "更新の確認に失敗しました: %s",
   "updater.err.download_failed": "更新パッケージのダウンロードに失敗しました: %w",

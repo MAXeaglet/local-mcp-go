@@ -57,6 +57,7 @@ type TunnelSnapshot struct {
 	PublicURL        string               `json:"publicUrl,omitempty"`
 	PublicMcpURL     string               `json:"publicMcpUrl,omitempty"`
 	LastError        string               `json:"lastError,omitempty"`
+	Warning          string               `json:"warning,omitempty"`
 	StartedAt        string               `json:"startedAt,omitempty"`
 	CFHostname       string               `json:"cfHostname,omitempty"`
 	FRPServer        string               `json:"frpServer,omitempty"`
@@ -93,6 +94,7 @@ type TunnelManager struct {
 	resolvedProvider string
 	publicURL        string
 	lastError        string
+	warning          string
 	download         *DownloadProgress
 	startedAt        time.Time
 	opts             TunnelOptions
@@ -155,10 +157,10 @@ func (tm *TunnelManager) SaveOptions(opts TunnelOptions) {
 		tm.opts.Mode = opts.Mode
 		tm.mode = opts.Mode
 	}
-	if v := strings.TrimSpace(opts.CFToken); v != "" {
+	if v := NormalizeCloudflareToken(opts.CFToken); v != "" {
 		tm.opts.CFToken = v
 	}
-	if v := strings.TrimSpace(opts.CFHostname); v != "" || opts.Mode == "cloudflare_auth" {
+	if v := NormalizeCloudflareHostname(opts.CFHostname); v != "" || opts.Mode == "cloudflare_auth" {
 		tm.opts.CFHostname = v
 	}
 	if v := strings.TrimSpace(opts.FRPServer); v != "" || opts.Mode == "frp_custom" {
@@ -533,21 +535,28 @@ func ensureSSH(ctx context.Context, artifactDir string, onProgress func(Download
 	return dest, nil
 }
 
+// CleanTunnelEnv returns os.Environ() with proxy variables and TUNNEL_TOKEN stripped
+// and loopback NO_PROXY enforced.
+func CleanTunnelEnv() []string { return cleanTunnelEnv() }
+
 func cleanTunnelEnv() []string {
 	drop := map[string]bool{
-		"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true,
-		"http_proxy": true, "https_proxy": true, "all_proxy": true,
+		"HTTP_PROXY":   true,
+		"HTTPS_PROXY":  true,
+		"ALL_PROXY":    true,
+		"NO_PROXY":     true,
+		"TUNNEL_TOKEN": true,
 	}
-	out := make([]string, 0, len(os.Environ())+1)
+	out := make([]string, 0, len(os.Environ())+2)
 	for _, kv := range os.Environ() {
 		if idx := strings.IndexByte(kv, '='); idx > 0 {
-			if drop[kv[:idx]] {
+			if drop[strings.ToUpper(kv[:idx])] {
 				continue
 			}
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "NO_PROXY=127.0.0.1,localhost,::1")
+	out = append(out, "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1")
 	return out
 }
 
@@ -610,6 +619,7 @@ func (m *TunnelManager) Snapshot() TunnelSnapshot {
 		PublicURL:        m.publicURL,
 		PublicMcpURL:     st.PublicMcpURL,
 		LastError:        m.lastError,
+		Warning:          m.warning,
 		StartedAt:        started,
 		CFHostname:       m.opts.CFHostname,
 		FRPServer:        m.opts.FRPServer,
@@ -653,6 +663,7 @@ func (m *TunnelManager) Stop() {
 	m.resolvedProvider = ""
 	m.publicURL = ""
 	m.lastError = ""
+	m.warning = ""
 	m.download = nil
 	m.startedAt = time.Time{}
 	m.mu.Unlock()
@@ -823,11 +834,15 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 	m.mu.Lock()
 	merged := m.opts
 	merged.Mode = mode
-	if strings.TrimSpace(req.CFToken) != "" {
-		merged.CFToken = strings.TrimSpace(req.CFToken)
+	if v := NormalizeCloudflareToken(req.CFToken); v != "" {
+		merged.CFToken = v
+	} else {
+		merged.CFToken = NormalizeCloudflareToken(merged.CFToken)
 	}
-	if strings.TrimSpace(req.CFHostname) != "" {
-		merged.CFHostname = strings.TrimSpace(req.CFHostname)
+	if v := NormalizeCloudflareHostname(req.CFHostname); v != "" {
+		merged.CFHostname = v
+	} else {
+		merged.CFHostname = NormalizeCloudflareHostname(merged.CFHostname)
 	}
 	if strings.TrimSpace(req.FRPServer) != "" {
 		merged.FRPServer = strings.TrimSpace(req.FRPServer)
@@ -876,6 +891,7 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 	m.mode = mode
 	m.resolvedProvider = resolved
 	m.lastError = ""
+	m.warning = ""
 	m.publicURL = ""
 	m.download = nil
 	m.mu.Unlock()
@@ -970,7 +986,10 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 		if err != nil {
 			return failStart(err)
 		}
-		env, usingProxy := buildTunnelEnv(true)
+		// Keep cloudflared free of HTTP(S)_PROXY env vars so local origin forwarding
+		// (http://127.0.0.1:<port>) is never routed through a system proxy, and pass
+		// the token via TUNNEL_TOKEN env instead of argv.
+		env := append(cleanTunnelEnv(), "TUNNEL_TOKEN="+merged.CFToken)
 		args := []string{"tunnel", "--no-autoupdate"}
 		if IsAndroidRuntime() {
 			edges, err := resolveCloudflareEdgeAddrs(ctx)
@@ -981,16 +1000,16 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 			for _, edge := range edges {
 				args = append(args, "--edge", edge)
 			}
-		} else if usingProxy {
-			args = append(args, "--protocol", "http2")
+		} else if proto := cloudflareTunnelProtocol(); proto != "" && proto != "auto" {
+			args = append(args, "--protocol", proto)
 		}
-		args = append(args, "run", "--token", merged.CFToken)
+		args = append(args, "run")
 		cmd = exec.CommandContext(ctx, bin, args...)
 		if IsAndroidRuntime() {
 			cmd.Dir = st.ArtifactDir
 		}
 		cmd.Env = env
-		readyURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(merged.CFHostname, "https://"), "http://")
+		readyURL = "https://" + merged.CFHostname
 
 	case "frp_custom":
 		if merged.FRPServer == "" || merged.FRPDomain == "" {
@@ -1175,6 +1194,9 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 				}
 				m.applyConnectedURL(mode, resolved, u)
 			}
+			if cfTracker.IsRegistered() && isCloudflaredOriginErrorLine(line) {
+				m.setWarningForGen(myGen, i18n.T("tunnel.warn.cf_origin_error", RedactProxyURL(strings.TrimSpace(line))))
+			}
 			return
 		}
 		if match := tunnelHTTPSURLRe.FindString(line); match != "" {
@@ -1321,6 +1343,9 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 	select {
 	case u := <-urlCh:
 		m.applyConnectedURL(mode, resolved, u)
+		if resolved == "cloudflare_auth" {
+			go m.probeCloudflareAuthHealth(ctx, myGen, u, st.Port)
+		}
 		return m.Snapshot(), nil, false
 	case <-exitCh:
 		snap := m.Snapshot()
@@ -1350,6 +1375,9 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 				}
 				m.stopLocked()
 				m.status = "error"
+				if mode != "auto" {
+					m.scheduleRecoveryLocked()
+				}
 				timeoutErr = fmt.Errorf("%s", m.lastError)
 			} else {
 				m.lastError = i18n.T("tunnel.err.timeout")
@@ -1375,6 +1403,7 @@ func (m *TunnelManager) applyConnectedURL(mode, resolved, baseURL string) {
 	m.resolvedProvider = resolved
 	m.publicURL = baseURL
 	m.lastError = ""
+	m.warning = ""
 	m.autoRecoverable = false
 	m.retryAttempt = 0
 	if m.retryTimer != nil {
@@ -1401,6 +1430,7 @@ func (m *TunnelManager) setError(mode, resolved string, err error) {
 	m.resolvedProvider = resolved
 	m.publicURL = ""
 	m.download = nil
+	m.warning = ""
 	m.lastError = RedactProxyURL(err.Error())
 	m.mu.Unlock()
 }
@@ -1446,12 +1476,142 @@ func (t *cloudflaredLineTracker) LastError() string {
 	return t.lastErrLine
 }
 
+func (t *cloudflaredLineTracker) IsRegistered() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.registered
+}
+
 func isCloudflaredErrorLine(line string) bool {
 	return strings.Contains(line, " ERR ") ||
 		strings.Contains(line, "Unable to establish connection") ||
 		strings.Contains(line, "Serve tunnel error") ||
 		strings.Contains(line, "Failed to dial") ||
 		strings.Contains(line, "TLS handshake")
+}
+
+func isCloudflaredOriginErrorLine(line string) bool {
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "unable to reach the origin service") ||
+		strings.Contains(lower, "no ingress rules") ||
+		strings.Contains(lower, "origin_error") ||
+		(strings.Contains(line, " ERR ") && (strings.Contains(lower, "request failed") ||
+			strings.Contains(lower, "connection refused") ||
+			strings.Contains(lower, "bad gateway") ||
+			strings.Contains(lower, "proxyerror")))
+}
+
+func cloudflareTunnelProtocol() string {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("LOCAL_MCP_CF_PROTOCOL")))
+	switch v {
+	case "http2", "quic", "auto":
+		return v
+	default:
+		return "http2"
+	}
+}
+
+// NormalizeCloudflareToken extracts the raw Cloudflare Zero Trust tunnel token
+// even if the user pasted the full install or run command from the dashboard
+// (e.g. `cloudflared.exe service install eyJ...` or `cloudflared tunnel run --token eyJ...`).
+func NormalizeCloudflareToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	trimQuotes := func(v string) string {
+		return strings.Trim(v, "\"'`;,")
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 1 {
+		tok := trimQuotes(fields[0])
+		if strings.HasPrefix(tok, "--token=") {
+			return trimQuotes(strings.TrimPrefix(tok, "--token="))
+		}
+		return tok
+	}
+	for i, f := range fields {
+		clean := trimQuotes(f)
+		if strings.HasPrefix(clean, "--token=") {
+			if v := trimQuotes(strings.TrimPrefix(clean, "--token=")); v != "" {
+				return v
+			}
+		}
+		if (clean == "--token" || clean == "-t" || strings.EqualFold(clean, "install")) && i+1 < len(fields) {
+			if v := trimQuotes(fields[i+1]); v != "" && !strings.HasPrefix(v, "-") {
+				return v
+			}
+		}
+		if strings.HasPrefix(clean, "eyJ") && len(clean) >= 24 {
+			return clean
+		}
+	}
+	return trimQuotes(s)
+}
+
+// NormalizeCloudflareHostname strips any http(s) scheme, path, query, fragment,
+// or trailing dot/slash and returns the lowercase hostname.
+func NormalizeCloudflareHostname(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "https://") {
+		s = s[len("https://"):]
+	} else if strings.HasPrefix(lower, "http://") {
+		s = s[len("http://"):]
+	}
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimSpace(strings.TrimRight(s, "./"))
+	return strings.ToLower(s)
+}
+
+func (m *TunnelManager) setWarningForGen(gen uint64, msg string) {
+	m.mu.Lock()
+	if m.gen == gen && m.status == "connected" {
+		m.warning = msg
+	}
+	m.mu.Unlock()
+}
+
+func (m *TunnelManager) probeCloudflareAuthHealth(ctx context.Context, gen uint64, publicURL string, localPort int) {
+	select {
+	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
+		return
+	}
+	m.mu.Lock()
+	stale := m.gen != gen || m.status != "connected"
+	m.mu.Unlock()
+	if stale {
+		return
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := ProbePublicHealth(probeCtx, publicURL)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		m.setWarningForGen(gen, i18n.T("tunnel.warn.cf_probe_failed", publicURL, RedactProxyURL(err.Error())))
+		return
+	}
+	if res.Healthy {
+		m.setWarningForGen(gen, "")
+		return
+	}
+	switch {
+	case res.StatusCode == 404:
+		m.setWarningForGen(gen, i18n.T("tunnel.warn.cf_route_not_found", publicURL, localPort))
+	case res.StatusCode >= 500:
+		m.setWarningForGen(gen, i18n.T("tunnel.warn.cf_origin_unreachable", publicURL, res.StatusCode, localPort))
+	default:
+		m.setWarningForGen(gen, i18n.T("tunnel.warn.cf_unexpected_response", publicURL, res.StatusCode, localPort))
+	}
 }
 
 // BuildFRPCConfig normalizes the FRP custom domain and renders a frpc.toml

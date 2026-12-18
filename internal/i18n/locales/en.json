@@ -89,6 +89,11 @@
   "tunnel.err.process_exited_unexpected": "Tunnel process exited unexpectedly",
   "tunnel.err.timeout": "Timed out waiting for public URL (25s); tunnel is still retrying in the background",
   "tunnel.err.cf_edge_timeout": "Cloudflare tunnel could not connect to edge (port 7844 may be blocked by proxy/firewall); bypass proxy for cloudflared or switch tunnel provider: %s",
+  "tunnel.warn.cf_route_not_found": "Cloudflare tunnel connected to edge, but %s/health returned HTTP 404: configure a Public Hostname (Published Application) route in Cloudflare Zero Trust pointing to http://127.0.0.1:%d",
+  "tunnel.warn.cf_origin_unreachable": "Cloudflare tunnel connected to edge, but %s/health returned HTTP %d: verify the Zero Trust route targets http://127.0.0.1:%d and is not blocked by a local proxy or firewall",
+  "tunnel.warn.cf_unexpected_response": "Cloudflare tunnel connected, but %s/health returned HTTP %d (unexpected response for LocalMCP); verify the hostname route points to http://127.0.0.1:%d",
+  "tunnel.warn.cf_probe_failed": "Cloudflare tunnel connected, but public reachability probe %s/health failed: %s (check DNS, TLS certificate, or Zero Trust route)",
+  "tunnel.warn.cf_origin_error": "Cloudflare tunnel origin forwarding error (check Zero Trust route and local port): %s",
 
   "updater.err.check_failed": "Update check failed: %s",
   "updater.err.download_failed": "Failed to download update package: %w",

@@ -1231,6 +1231,13 @@ tr:hover td{background:var(--surface-2)}
               <button type="button" class="switch" id="hideTaskWindowsSwitch" role="switch" aria-checked="true" onclick="toggleHideTaskWindows()"></button>
             </div>
             <div class="row">
+              <div>
+                <div class="row-title">Debug 调试日志模式</div>
+                <div class="row-desc">实时输出隧道子进程（cloudflared/frpc/ssh）日志、公网探测与诊断信息（自动脱敏，立即生效并写入 .env）</div>
+              </div>
+              <button type="button" class="switch" id="debugModeSwitch" role="switch" aria-checked="false" onclick="toggleDebugMode()"></button>
+            </div>
+            <div class="row">
               <div style="min-width:0">
                 <div class="row-title">开机自动启动</div>
                 <div class="row-desc mono" id="autostartPath" style="overflow:hidden;text-overflow:ellipsis">随系统登录自动启动</div>
@@ -1535,10 +1542,27 @@ tr:hover td{background:var(--surface-2)}
           </div>
           <div class="btn-group">
             <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2);cursor:pointer">
+              <span>Debug 模式</span>
+              <button type="button" class="switch" id="logsDebugModeSwitch" role="switch" aria-checked="false" onclick="toggleDebugMode()"></button>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2);cursor:pointer">
               <span>自动刷新</span>
               <button type="button" class="switch" id="autoRefreshSwitch" role="switch" aria-checked="false" onclick="toggleAutoRefresh()"></button>
             </label>
             <button class="btn sm" onclick="loadAll(true)">立即刷新</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <h3>运行与隧道诊断日志</h3>
+            <div class="btn-group">
+              <button class="btn sm" type="button" onclick="copyRuntimeLogs(this)">复制脱敏日志</button>
+              <button class="btn sm" type="button" onclick="clearRuntimeLogs()">清空</button>
+            </div>
+          </div>
+          <div class="card-b">
+            <pre id="runtimeLogsPre" class="mono" style="margin:0;max-height:260px;overflow:auto;padding:10px 12px;border-radius:var(--radius-sm);background:var(--code-bg);border:1px solid var(--border);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:var(--text-2)">暂无运行日志</pre>
           </div>
         </div>
 
@@ -2604,6 +2628,11 @@ function renderSettings() {
   if (htwRow) htwRow.style.display = d.platform === 'win32' ? '' : 'none';
   const htwSw = document.getElementById('hideTaskWindowsSwitch');
   if (htwSw) htwSw.setAttribute('aria-checked', d.hideTaskWindows !== false ? 'true' : 'false');
+  const dbgVal = d.debugMode ? 'true' : 'false';
+  const dbgSw = document.getElementById('debugModeSwitch');
+  if (dbgSw) dbgSw.setAttribute('aria-checked', dbgVal);
+  const logsDbgSw = document.getElementById('logsDebugModeSwitch');
+  if (logsDbgSw) logsDbgSw.setAttribute('aria-checked', dbgVal);
   const topWinBtn = document.getElementById('topToggleWindowBtn');
   if (topWinBtn) topWinBtn.style.display = d.platform === 'win32' ? '' : 'none';
   const topWinTxt = document.getElementById('topToggleWindowText');
@@ -3260,7 +3289,18 @@ function waitForServerBackOnline() {
   }, 800);
 }
 
+function formatRuntimeLogLines(logs) {
+  if (!Array.isArray(logs) || !logs.length) return '';
+  return logs.map(l => (formatTime(l.time) || l.time || '') + ' [' + (l.level || 'INFO') + '] [' + (l.component || 'app') + '] ' + (l.message || '')).join('\n');
+}
+
 function renderLogs() {
+  const rtPre = document.getElementById('runtimeLogsPre');
+  if (rtPre) {
+    const rtText = formatRuntimeLogLines(state.data?.runtimeLogs || []);
+    rtPre.textContent = rtText || t('暂无运行日志（开启 Debug 模式可捕获完整隧道子进程日志）');
+    rtPre.scrollTop = rtPre.scrollHeight;
+  }
   const events = (state.data?.recentEvents || []).slice().reverse();
   const okCount = events.filter(e => e.ok).length;
   const errCount = events.length - okCount;
@@ -3716,6 +3756,41 @@ async function toggleHideTaskWindows() {
     toast(next ? '已开启隐藏任务过程中的窗口' : '已关闭隐藏任务过程中的窗口');
   } catch (err) {
     toast(err.message || '保存失败', true);
+  }
+}
+
+async function toggleDebugMode() {
+  if (!state.data) return;
+  const next = !state.data.debugMode;
+  try {
+    await api('/api/ui/admin/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ debugMode: next })
+    });
+    await loadAll(false);
+    toast(next ? '已开启 Debug 调试日志模式' : '已关闭 Debug 调试日志模式');
+  } catch (err) {
+    toast(err.message || '保存失败', true);
+  }
+}
+
+function copyRuntimeLogs(btn) {
+  const text = formatRuntimeLogLines(state.data?.runtimeLogs || []);
+  if (!text) {
+    toast('暂无可复制的运行日志', true);
+    return;
+  }
+  copyText(text, '已复制脱敏运行日志', btn);
+}
+
+async function clearRuntimeLogs() {
+  try {
+    await api('/api/ui/admin/logs/clear', { method: 'POST' });
+    await loadAll(false);
+    toast('已清空运行日志');
+  } catch (err) {
+    toast(err.message || '清空失败', true);
   }
 }
 

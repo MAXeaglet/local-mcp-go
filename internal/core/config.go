@@ -88,6 +88,7 @@ type ConfigState struct {
 	AutoOpenBrowser         bool
 	HideWindow              bool
 	HideTaskWindows         bool
+	DebugMode               bool
 	CFTunnelToken           string
 	CFTunnelHostname        string
 	FRPServerAddr           string
@@ -643,6 +644,13 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 	if v, ok := merged["HIDE_TASK_WINDOWS"]; ok && strings.TrimSpace(v) != "" {
 		hideTaskWindows = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
 	}
+	debugMode := false
+	if v, ok := merged["LOCAL_MCP_DEBUG"]; ok && strings.TrimSpace(v) != "" {
+		debugMode = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
+	} else if v, ok := merged["DEBUG_MODE"]; ok && strings.TrimSpace(v) != "" {
+		debugMode = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	SetDebugMode(debugMode)
 
 	rc := &RuntimeConfig{
 		baseEnv:   baseEnv,
@@ -681,6 +689,7 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 			AutoOpenBrowser:         autoOpenBrowser,
 			HideWindow:              hideWindow,
 			HideTaskWindows:         hideTaskWindows,
+			DebugMode:               debugMode,
 			CFTunnelToken:           strings.TrimSpace(merged["CF_TUNNEL_TOKEN"]),
 			CFTunnelHostname:        strings.TrimSpace(merged["CF_TUNNEL_HOSTNAME"]),
 			FRPServerAddr:           strings.TrimSpace(merged["FRP_SERVER_ADDR"]),
@@ -746,6 +755,7 @@ func (rc *RuntimeConfig) UpdateState(fn func(s *ConfigState)) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	fn(&rc.state)
+	SetDebugMode(rc.state.DebugMode)
 	rc.state.ConfigGeneration++
 }
 
@@ -887,6 +897,10 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 	}
 	if v, ok := pick("HIDE_TASK_WINDOWS"); ok && strings.TrimSpace(v) != "" {
 		rc.state.HideTaskWindows = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
+	}
+	if v, ok := pick("LOCAL_MCP_DEBUG"); ok && strings.TrimSpace(v) != "" {
+		rc.state.DebugMode = strings.TrimSpace(v) == "1" || strings.EqualFold(strings.TrimSpace(v), "true")
+		SetDebugMode(rc.state.DebugMode)
 	}
 	if v, ok := pick("CF_TUNNEL_TOKEN"); ok {
 		rc.state.CFTunnelToken = strings.TrimSpace(v)
@@ -1185,6 +1199,11 @@ func (rc *RuntimeConfig) PersistToEnv() error {
 	existing["AUTO_OPEN_BROWSER"] = boolEnvStr(s.AutoOpenBrowser)
 	existing["HIDE_WINDOW"] = boolEnvStr(s.HideWindow)
 	existing["HIDE_TASK_WINDOWS"] = boolEnvStr(s.HideTaskWindows)
+	if s.DebugMode {
+		existing["LOCAL_MCP_DEBUG"] = "1"
+	} else {
+		delete(existing, "LOCAL_MCP_DEBUG")
+	}
 	existing["MCP_SERVER_NAME"] = s.ServerName
 	if s.UILanguage != "" {
 		existing["UI_LANGUAGE"] = s.UILanguage

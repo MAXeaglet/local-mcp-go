@@ -417,6 +417,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"autoOpenBrowser": s.AutoOpenBrowser,
 			"hideWindow":      s.HideWindow,
 			"hideTaskWindows": s.HideTaskWindows,
+			"debugMode":       s.DebugMode,
 			"publicMcpUrl":    s.PublicMcpURL,
 			"startedAt":      s.StartedAt.Format(time.RFC3339),
 			"uptimeSeconds":  int(time.Since(s.StartedAt).Seconds()),
@@ -454,6 +455,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 				"allowAgents":      s.AllowAgents,
 			},
 			"recentEvents": u.audit.Recent(120),
+			"runtimeLogs":  core.RecentRuntimeLogs(200),
 		}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/config":
@@ -469,6 +471,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			AutoOpenBrowser   *bool           `json:"autoOpenBrowser"`
 			HideWindow        *bool           `json:"hideWindow"`
 			HideTaskWindows   *bool           `json:"hideTaskWindows"`
+			DebugMode         *bool           `json:"debugMode"`
 			UILanguage        *string         `json:"uiLanguage"`
 			LocalHTTPS        *bool           `json:"localHttps"`
 			LocalTLSCert      *string         `json:"localTlsCert"`
@@ -564,6 +567,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			if body.HideTaskWindows != nil {
 				st.HideTaskWindows = *body.HideTaskWindows
+			}
+			if body.DebugMode != nil {
+				st.DebugMode = *body.DebugMode
 			}
 			if body.UILanguage != nil {
 				st.UILanguage = nextLang
@@ -727,12 +733,17 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": u.tunnel.Snapshot(), "savedAt": time.Now().Format(time.RFC3339)}, nil)
 
+	case r.Method == http.MethodPost && p == "/api/ui/admin/logs/clear":
+		core.ClearRuntimeLogs()
+		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true}, nil)
+
 	case r.Method == http.MethodPost && p == "/api/ui/admin/tunnel/start":
 		var req core.TunnelOptions
 		if err := readJSONBody(r, &req); err != nil {
 			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()}, nil)
 			return
 		}
+		core.LogInfo("webui", "tunnel switch requested: mode=%s", req.Mode)
 		u.tunnel.SaveOptions(req)
 		snap, err := u.tunnel.Start(context.Background(), req)
 		if err != nil {
@@ -747,6 +758,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": snap, "savedAt": time.Now().Format(time.RFC3339)}, nil)
 
 	case r.Method == http.MethodPost && p == "/api/ui/admin/tunnel/stop":
+		core.LogInfo("webui", "tunnel stop requested")
 		u.tunnel.Stop()
 		_ = u.config.PersistToEnv()
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": u.tunnel.Snapshot()}, nil)

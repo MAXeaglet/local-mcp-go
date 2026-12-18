@@ -103,6 +103,7 @@ type TunnelManager struct {
 	retryAttempt     int
 	retryTimer       *time.Timer
 	certReadyCh      chan struct{}
+	onStateChange    func(TunnelSnapshot)
 }
 
 var tunnelHTTPSURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+(?:\.[a-zA-Z]{2,})+(?:/[^\s"'<>]*)?`)
@@ -593,6 +594,22 @@ func DetectTunnelProviders(artifactDir ...string) []TunnelProviderInfo {
 	}
 }
 
+// SetOnStateChange registers a callback invoked whenever the tunnel connects, stops, or enters an error state.
+func (m *TunnelManager) SetOnStateChange(fn func(TunnelSnapshot)) {
+	m.mu.Lock()
+	m.onStateChange = fn
+	m.mu.Unlock()
+}
+
+func (m *TunnelManager) notifyStateChange() {
+	m.mu.Lock()
+	fn := m.onStateChange
+	m.mu.Unlock()
+	if fn != nil {
+		fn(m.Snapshot())
+	}
+}
+
 // Snapshot returns the current live tunnel status and provider availability.
 func (m *TunnelManager) Snapshot() TunnelSnapshot {
 	m.mu.Lock()
@@ -655,6 +672,9 @@ func (m *TunnelManager) setDownloadProgress(p *DownloadProgress) {
 // Stop terminates any running tunnel process and switches back to local mode.
 func (m *TunnelManager) Stop() {
 	m.mu.Lock()
+	prevStatus := m.status
+	prevMode := m.mode
+	prevProvider := m.resolvedProvider
 	m.autoRecoverable = false
 	m.retryAttempt = 0
 	m.stopLocked()
@@ -674,6 +694,10 @@ func (m *TunnelManager) Stop() {
 		cs.QuickTunnel = false
 		cs.PublicMcpURL = ""
 	})
+	if prevStatus != "local" || (prevMode != "" && prevMode != "local") {
+		LogInfo("tunnel", "stopped (previous mode=%s provider=%s), switched to local mode", prevMode, prevProvider)
+		m.notifyStateChange()
+	}
 }
 
 func (m *TunnelManager) stopLocked() {
@@ -738,6 +762,7 @@ func (m *TunnelManager) scheduleRecoveryLocked() {
 	m.autoRecoverable = true
 	delay := tunnelRetryDelay(m.retryAttempt)
 	m.retryAttempt++
+	LogWarn("tunnel", "scheduling auto-reconnect for mode=%s in %s (attempt %d)", m.mode, delay, m.retryAttempt)
 	if m.retryTimer != nil {
 		m.retryTimer.Stop()
 	}
@@ -904,6 +929,7 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 	}
 
 	st := m.config.State()
+	LogInfo("tunnel", "starting mode=%s provider=%s", mode, resolved)
 
 	onDownloadProgress := func(p DownloadProgress) {
 		if !isStale() {
@@ -1175,6 +1201,7 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 			return
 		}
 		record(line)
+		LogDebug("tunnel:"+resolved, "%s", line)
 		if isTsfunnelCertReadyEvent(line) {
 			m.mu.Lock()
 			if m.certReadyCh != nil {
@@ -1230,6 +1257,7 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 		if detail != "" {
 			m.lastError += "（" + detail + "）"
 		}
+		LogError("tunnel", "provider=%s exited: %s", resolved, m.lastError)
 		m.publicURL = ""
 		m.config.UpdateState(func(cs *ConfigState) {
 			cs.PublicMcpURL = ""
@@ -1274,6 +1302,7 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 		HideWindow(cmd)
 		stdout, _ := cmd.StdoutPipe()
 		stderr, _ := cmd.StderrPipe()
+		LogDebug("tunnel", "exec bin=%s args=%v", cmd.Path, cmd.Args[1:])
 		if err := cmd.Start(); err != nil {
 			return failStart(err)
 		}
@@ -1398,6 +1427,7 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 
 func (m *TunnelManager) applyConnectedURL(mode, resolved, baseURL string) {
 	m.mu.Lock()
+	alreadySame := m.status == "connected" && m.resolvedProvider == resolved && m.publicURL == baseURL
 	m.status = "connected"
 	m.mode = mode
 	m.resolvedProvider = resolved
@@ -1415,15 +1445,30 @@ func (m *TunnelManager) applyConnectedURL(mode, resolved, baseURL string) {
 	}
 	m.mu.Unlock()
 
+	var pubMcpURL, secretKey string
 	m.config.UpdateState(func(cs *ConfigState) {
 		cs.ConnectionMode = "tunnel"
 		cs.TunnelMode = resolved
 		cs.QuickTunnel = IsQuickTunnelMode(resolved)
 		cs.PublicMcpURL = baseURL + cs.McpPath
+		pubMcpURL = cs.PublicMcpURL
+		secretKey = cs.SecretKey
 	})
+	if !alreadySame {
+		LogInfo("tunnel", "connected mode=%s provider=%s publicUrl=%s", mode, resolved, baseURL)
+		if pubMcpURL != "" {
+			if secretKey != "" {
+				fmt.Printf("  Public MCP URL:   %s?secret-key=%s\n", pubMcpURL, secretKey)
+			} else {
+				fmt.Printf("  Public MCP URL:   %s\n", pubMcpURL)
+			}
+		}
+		m.notifyStateChange()
+	}
 }
 
 func (m *TunnelManager) setError(mode, resolved string, err error) {
+	redacted := RedactProxyURL(err.Error())
 	m.mu.Lock()
 	m.status = "error"
 	m.mode = mode
@@ -1431,8 +1476,10 @@ func (m *TunnelManager) setError(mode, resolved string, err error) {
 	m.publicURL = ""
 	m.download = nil
 	m.warning = ""
-	m.lastError = RedactProxyURL(err.Error())
+	m.lastError = redacted
 	m.mu.Unlock()
+	LogError("tunnel", "mode=%s provider=%s failed: %s", mode, resolved, redacted)
+	m.notifyStateChange()
 }
 
 // cloudflaredLineTracker gates Cloudflare Tunnel readiness on an actual edge
@@ -1571,10 +1618,15 @@ func NormalizeCloudflareHostname(raw string) string {
 
 func (m *TunnelManager) setWarningForGen(gen uint64, msg string) {
 	m.mu.Lock()
-	if m.gen == gen && m.status == "connected" {
+	applied := false
+	if m.gen == gen && m.status == "connected" && m.warning != msg {
 		m.warning = msg
+		applied = true
 	}
 	m.mu.Unlock()
+	if applied && msg != "" {
+		LogWarn("tunnel", "%s", msg)
+	}
 }
 
 func (m *TunnelManager) probeCloudflareAuthHealth(ctx context.Context, gen uint64, publicURL string, localPort int) {
@@ -1590,9 +1642,15 @@ func (m *TunnelManager) probeCloudflareAuthHealth(ctx context.Context, gen uint6
 		return
 	}
 
+	LogDebug("tunnel", "probing %s/health ...", publicURL)
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	res, err := ProbePublicHealth(probeCtx, publicURL)
+	if res != nil {
+		LogDebug("tunnel", "probe %s/health result: status=%d healthy=%v err=%v", publicURL, res.StatusCode, res.Healthy, err)
+	} else {
+		LogDebug("tunnel", "probe %s/health error: %v", publicURL, err)
+	}
 	if ctx.Err() != nil {
 		return
 	}

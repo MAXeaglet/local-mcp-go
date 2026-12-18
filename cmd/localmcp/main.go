@@ -60,6 +60,7 @@ Options:
   --no-tray                   Disable system tray icon
   --hide-window               Hide the Windows console window while running
   --hide-task-windows         Hide windows spawned during tasks on Windows (default: enabled)
+  --debug                     Enable verbose debug logs (tunnel output, probes, diagnostics)
   --show-task-windows         Show windows spawned during tasks on Windows (run on interactive desktop)
   --open-admin                Open browser management console (/admin) on startup (default: enabled)
   --no-open                   Do not automatically open browser on startup
@@ -155,6 +156,7 @@ func main() {
 	hideWindowFlag := fs.Bool("hide-window", false, "")
 	hideTaskWindowsFlag := fs.Bool("hide-task-windows", false, "")
 	showTaskWindowsFlag := fs.Bool("show-task-windows", false, "")
+	debugFlag := fs.Bool("debug", false, "")
 	openAdmin := fs.Bool("open-admin", false, "")
 	noOpen := fs.Bool("no-open", false, "")
 	cfToken := fs.String("cf-token", "", "")
@@ -538,7 +540,7 @@ func main() {
 			SecretKey:    cs.SecretKey,
 			PublicMcpURL: cs.PublicMcpURL,
 			AdminURL:     adminURL,
-			TunnelMode:   tMode,
+			TunnelMode:   func() string { if cs.ConnectionMode == "local" { return "local" }; return cs.TunnelMode }(),
 			StartedAt:    time.Now().UTC().Format(time.RFC3339),
 		})
 	}
@@ -575,6 +577,9 @@ func main() {
 	}
 
 	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen && !core.IsAndroidRuntime())
+	srv.Tunnel.SetOnStateChange(func(_ core.TunnelSnapshot) {
+		writeRuntime()
+	})
 	onServerReady := func(_ string) {
 		writeRuntime()
 		printBanner()
@@ -625,7 +630,7 @@ func main() {
 					return
 				}
 				fmt.Printf("  Tunnel (%s): starting in background...\n", tMode)
-				snap, err := srv.Tunnel.Start(ctx, tunnelOpts)
+				_, err := srv.Tunnel.Start(ctx, tunnelOpts)
 				if err != nil {
 					if ctx.Err() == nil {
 						fmt.Fprintf(os.Stderr, "[local-mcp-go] Tunnel (%s) warning: %v (continuing locally)\n", tMode, err)
@@ -633,9 +638,6 @@ func main() {
 					return
 				}
 				writeRuntime()
-				if snap.PublicMcpURL != "" {
-					fmt.Printf("  Public MCP URL:   %s\n", appendSecretKey(snap.PublicMcpURL, cfg.State().SecretKey))
-				}
 			}()
 		}
 	}
@@ -708,7 +710,10 @@ func main() {
 			if *foregroundFlag {
 				childArgs = append(childArgs, "--foreground")
 			}
-			if *hideWindowFlag {
+			if *debugFlag {
+		overrides["LOCAL_MCP_DEBUG"] = "1"
+	}
+	if *hideWindowFlag {
 				childArgs = append(childArgs, "--hide-window")
 			}
 			if prof != "" {

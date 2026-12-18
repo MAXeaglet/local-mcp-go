@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -56,8 +55,6 @@ func (h *TunnelHandle) Stop() {
 		_ = h.cmd.Process.Kill()
 	}
 }
-
-var httpsURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+(?:\.[a-zA-Z]{2,})+(?:/[^\s"'<>]*)?`)
 
 // StartTunnel starts the requested tunnel provider and waits up to 20s for a public URL.
 func StartTunnel(parent context.Context, cfg TunnelConfig) (*TunnelHandle, error) {
@@ -176,12 +173,10 @@ func StartTunnel(parent context.Context, cfg TunnelConfig) (*TunnelHandle, error
 		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			line := sc.Text()
-			if m := httpsURLRe.FindString(line); m != "" {
-				if strings.Contains(m, "trycloudflare.com") || strings.Contains(m, "lhr.life") || strings.Contains(m, "tunnl.gg") || strings.Contains(m, ".ts.net") {
-					select {
-					case urlCh <- strings.TrimRight(m, "/"):
-					default:
-					}
+			if u := core.ExtractTunnelPublicURL(line, mode); u != "" {
+				select {
+				case urlCh <- u:
+				default:
 				}
 			}
 		}

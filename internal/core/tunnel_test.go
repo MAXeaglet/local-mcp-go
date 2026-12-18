@@ -371,3 +371,69 @@ func TestCloudflaredOriginErrorDetectionAndWarningGen(t *testing.T) {
 		t.Fatalf("expected active warning, got %q", got)
 	}
 }
+
+func TestExtractTunnelPublicURLStripsANSIAndRejectsDashboardLinks(t *testing.T) {
+	cases := []struct {
+		name     string
+		line     string
+		provider string
+		want     string
+	}{
+		{
+			name:     "tunnl_gg_dashboard_banner_with_ansi",
+			line:     "\x1b[36mSign up at https://tunnl.gg/dashboard?utm_source=ssh&utm_campaign=signup\x1b[0m",
+			provider: "tunnl_gg",
+			want:     "",
+		},
+		{
+			name:     "tunnl_gg_real_subdomain_with_ansi",
+			line:     "\x1b[32mTunnel ready: https://ab12cd.tunnl.gg\x1b[0m",
+			provider: "tunnl_gg",
+			want:     "https://ab12cd.tunnl.gg",
+		},
+		{
+			name:     "tunnl_gg_banner_and_real_url_on_same_line",
+			line:     "Dashboard: https://tunnl.gg/dashboard?utm_source=ssh | Public: \x1b[1mhttps://my-tunnel.tunnl.gg/\x1b[0m",
+			provider: "tunnl_gg",
+			want:     "https://my-tunnel.tunnl.gg",
+		},
+		{
+			name:     "tunnl_gg_rejects_proxy_host",
+			line:     "Connecting to https://proxy.tunnl.gg",
+			provider: "tunnl_gg",
+			want:     "",
+		},
+		{
+			name:     "localhost_run_ansi_url",
+			line:     "\x1b[32mabc123def.lhr.life tunneled with tls termination, https://abc123def.lhr.life\x1b[0m",
+			provider: "localhost_run",
+			want:     "https://abc123def.lhr.life",
+		},
+		{
+			name:     "localhost_run_rejects_docs_link",
+			line:     "See https://localhost.run/docs/forever-free/ for details",
+			provider: "localhost_run",
+			want:     "",
+		},
+		{
+			name:     "cloudflare_quick_banner",
+			line:     "2026-12-18T00:00:00Z INF |  https://demo-quick.trycloudflare.com  |",
+			provider: "cloudflare_quick",
+			want:     "https://demo-quick.trycloudflare.com",
+		},
+		{
+			name:     "tailscale_funnel",
+			line:     "Available on the internet: https://workstation.tail1234.ts.net/",
+			provider: "tailscale_funnel",
+			want:     "https://workstation.tail1234.ts.net",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExtractTunnelPublicURL(tc.line, tc.provider); got != tc.want {
+				t.Fatalf("ExtractTunnelPublicURL(%q, %q) = %q, want %q", tc.line, tc.provider, got, tc.want)
+			}
+		})
+	}
+}

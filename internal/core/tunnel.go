@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,7 +107,95 @@ type TunnelManager struct {
 	onStateChange    func(TunnelSnapshot)
 }
 
-var tunnelHTTPSURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+(?:\.[a-zA-Z]{2,})+(?:/[^\s"'<>]*)?`)
+var (
+	tunnelANSIRe     = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+	tunnelHTTPSURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+(?:\.[a-zA-Z]{2,})+(?::\d+)?(?:/[^\s"'<>]*)?`)
+)
+
+func stripTunnelANSIAndControls(s string) string {
+	clean := tunnelANSIRe.ReplaceAllString(s, "")
+	var b strings.Builder
+	b.Grow(len(clean))
+	for _, r := range clean {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// ExtractTunnelPublicURL extracts a clean, canonical public HTTPS tunnel origin
+// (e.g. https://abc.tunnl.gg, https://xyz.lhr.life, https://foo.trycloudflare.com,
+// https://node.tail123.ts.net) from a raw tunnel stdout/stderr line.
+// It strips ANSI escape sequences and control characters and rejects marketing,
+// dashboard, or apex-domain links (such as https://tunnl.gg/dashboard?utm_source=ssh).
+func ExtractTunnelPublicURL(line, provider string) string {
+	clean := stripTunnelANSIAndControls(line)
+	matches := tunnelHTTPSURLRe.FindAllString(clean, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	isReservedSub := func(sub string) bool {
+		switch sub {
+		case "", "www", "proxy", "api", "docs", "dashboard", "admin", "status", "login", "app":
+			return true
+		default:
+			return false
+		}
+	}
+	matchesProviderHost := func(host string) bool {
+		checkSuffix := func(suffix string, rejectReserved bool) bool {
+			if !strings.HasSuffix(host, suffix) || len(host) <= len(suffix) {
+				return false
+			}
+			sub := strings.TrimSuffix(host, suffix)
+			if sub == "" || strings.HasPrefix(sub, ".") || strings.HasSuffix(sub, ".") {
+				return false
+			}
+			if rejectReserved && isReservedSub(sub) {
+				return false
+			}
+			return true
+		}
+		switch provider {
+		case "tunnl_gg":
+			return checkSuffix(".tunnl.gg", true)
+		case "localhost_run":
+			return checkSuffix(".lhr.life", true) || checkSuffix(".localhost.run", true)
+		case "tailscale_funnel":
+			return checkSuffix(".ts.net", false)
+		case "cloudflare_quick":
+			return checkSuffix(".trycloudflare.com", true)
+		default:
+			return checkSuffix(".tunnl.gg", true) ||
+				checkSuffix(".lhr.life", true) ||
+				checkSuffix(".ts.net", false) ||
+				checkSuffix(".trycloudflare.com", true)
+		}
+	}
+
+	for _, raw := range matches {
+		cand := strings.TrimRight(raw, ".,;:!?)]}\"'")
+		u, err := url.Parse(cand)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+			continue
+		}
+		if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			continue
+		}
+		host := strings.ToLower(strings.TrimRight(u.Hostname(), "."))
+		if !matchesProviderHost(host) {
+			continue
+		}
+		if port := u.Port(); port != "" && port != "443" {
+			return "https://" + host + ":" + port
+		}
+		return "https://" + host
+	}
+	return ""
+}
 
 // NewTunnelManager constructs a TunnelManager bound to cfg.
 func NewTunnelManager(cfg *RuntimeConfig) *TunnelManager {
@@ -1226,15 +1315,12 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 			}
 			return
 		}
-		if match := tunnelHTTPSURLRe.FindString(line); match != "" {
-			if strings.Contains(match, "lhr.life") || strings.Contains(match, "tunnl.gg") || strings.Contains(match, ".ts.net") {
-				u := strings.TrimRight(match, "/")
-				select {
-				case urlCh <- u:
-				default:
-				}
-				m.applyConnectedURL(mode, resolved, u)
+		if u := ExtractTunnelPublicURL(line, resolved); u != "" {
+			select {
+			case urlCh <- u:
+			default:
 			}
+			m.applyConnectedURL(mode, resolved, u)
 		}
 	}
 
@@ -1502,8 +1588,8 @@ func (t *cloudflaredLineTracker) Feed(line string) (string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if match := tunnelHTTPSURLRe.FindString(line); match != "" && strings.Contains(match, "trycloudflare.com") {
-		t.pendingURL = strings.TrimRight(match, "/")
+	if u := ExtractTunnelPublicURL(line, "cloudflare_quick"); u != "" {
+		t.pendingURL = u
 	}
 	if strings.Contains(line, "Registered tunnel connection") {
 		t.registered = true

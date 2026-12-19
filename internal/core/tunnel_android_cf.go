@@ -134,7 +134,7 @@ func writeCloudflareQuickFiles(artifactDir string, creds quickTunnelCredentials,
 	}
 
 	cfgYAML := fmt.Sprintf(
-		"tunnel: %s\ncredentials-file: %s\nprotocol: http2\ningress:\n  - hostname: %s\n    service: http://127.0.0.1:%d\n  - service: http_status:404\n",
+		"tunnel: %s\ncredentials-file: %s\nprotocol: http2\noriginRequest:\n  connectTimeout: 10s\n  tcpKeepAlive: 30s\n  keepAliveTimeout: 90s\n  keepAliveConnections: 100\ningress:\n  - hostname: %s\n    service: http://127.0.0.1:%d\n  - service: http_status:404\n",
 		creds.ID,
 		credsPath,
 		creds.Hostname,

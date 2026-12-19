@@ -100,9 +100,17 @@ func ParseAntigravityHubCatalogPayload(raw []byte) []ModelInfo {
 		if id == "" {
 			continue
 		}
-		if label == "" {
-			label = id
+		placeholderID := ""
+		if strings.HasPrefix(id, "MODEL_PLACEHOLDER_") {
+			placeholderID = id
 		}
+		if label == "" {
+			label = inferAntigravityPlaceholderLabel(id)
+		}
+		tag, _ := m["tagTitle"].(string)
+		tag = strings.TrimSpace(tag)
+		desc, _ := m["description"].(string)
+		desc = strings.TrimSpace(desc)
 		key := strings.ToLower(id)
 		if seen[key] {
 			continue
@@ -113,7 +121,13 @@ func ParseAntigravityHubCatalogPayload(raw []byte) []ModelInfo {
 			r = sr
 		}
 		items = append(items, rankedModel{
-			info: ModelInfo{ID: id, Label: label},
+			info: ModelInfo{
+				ID:            id,
+				Label:         label,
+				Tag:           tag,
+				Description:   desc,
+				PlaceholderID: placeholderID,
+			},
 			rank: r,
 			seq:  idx,
 		})
@@ -133,6 +147,21 @@ func ParseAntigravityHubCatalogPayload(raw []byte) []ModelInfo {
 	}
 	out[0].Default = true
 	return out
+}
+
+func inferAntigravityPlaceholderLabel(id string) string {
+	switch id {
+	case "MODEL_PLACEHOLDER_M556":
+		return "Gemini Helium (Low)"
+	case "MODEL_PLACEHOLDER_M557":
+		return "Gemini Helium (Medium)"
+	case "MODEL_PLACEHOLDER_M558":
+		return "Gemini Helium (High)"
+	case "MODEL_PLACEHOLDER_M559":
+		return "Gemini Helium (Max)"
+	default:
+		return id
+	}
 }
 
 func fetchAntigravityHubModels(ctx context.Context, homeDir string) []ModelInfo {

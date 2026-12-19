@@ -1,9 +1,21 @@
 # Upstream Sync Log
 
 - **Upstream Repository**: `ssesweb/local-mcp`
-- **Synced Upstream Version**: `0.3.0-beta.27` (cherry-picked core/CUA/agent/CI improvements)
-- **Synced Upstream Commit**: `ea1dedb` (`2026-12-17T06:20:26Z`)
-- **Synced At**: `2026-12-17`
+- **Synced Upstream Version**: `0.3.0-beta.29+` (cherry-picked core/tools/CUA/MCP/tunnel/agent improvements)
+- **Synced Upstream Commit**: `e3aed5d` (`2026-12-19T06:29:19Z`)
+- **Synced At**: `2026-12-19`
+
+## Synced Commits (`2026-12-17` `ea1dedb` .. `2026-12-19` `e3aed5d`)
+
+| Upstream Ref | Summary |
+| --- | --- |
+| `48ec637` | `take_screenshot` single-window background capture (`window_id`/`app` via Windows `PrintWindow` + minimized TopMost-shield restore, macOS `screencapture -l`, Linux X11 `import`/`maim`) & `open_target(background: true)` focus-shielded `HWND_BOTTOM` launch |
+| `0b51a6f` | `search_files` multi-word AND / `\|` OR / `keywords` pushdown to Everything & Spotlight, multi-root search, explicit `content` search with default text-extension guard & 10s budget, safe hidden fallback, and `authoritativeZero` preservation |
+| `4cf743b` | Chromium/Electron transient popup menu (`Menu`/`MenuItem`) CUA detection & `_localmcpCompat.popupMenuActive` foreground fallback hint + `localmcp-mesh` CUA practical guardrails |
+| `722bd93`, `2af2433` | MCP `2026-07-28` protocol compatibility (`tools/list` `ttlMs: 0` & `cacheScope: "private"`, modern `resultType: "complete"`) and repeatable/delimited `--root` multi-root CLI support |
+| `c25f69e`, `d0f1398` | Default `SENSITIVE_PATH_GUARD` (always enforced in read-only mode, opt-out via `SENSITIVE_PATH_GUARD=0` in full-control mode) and Windows `\\?\` / `\\?\UNC\` verbatim path prefix stripping |
+| `a2c1538` | Cloudflare TUN/FakeIP `context canceled` storm detection & auto-rebuild (45s window, 7-event threshold, 120s cooldown, 3/hr cap), isolated cancel log noise suppression, and `originRequest` keepalive config |
+| `9054e1f`, `d26af93`, `29f31e8`, `5f6eff5`, `6240eac`, `df9d042` | Doubao CLI engine & ACP v1 (`DOUBAO_CLI_NO_UPDATE_CHECK=1`), dynamic multi-engine model catalog enrichment + Antigravity `tagTitle`/`description`/`MODEL_PLACEHOLDER_M556..M559` metadata, Antigravity dual-dir (`conversations` + `antigravity-cli/brain`) counting, DSH nested `{event:{type,data}}` envelope & string content unwrapping, and `mesh` `ANTIGRAVITY_CONVERSATION_ID` + cross-device `@<deviceId>/` `reply_to` prefixing |
 
 ## Synced Commits (since `2026-12-16` `37e4262`)
 

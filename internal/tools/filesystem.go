@@ -196,6 +196,9 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 							continue
 						}
 						full := filepath.Join(dir, name)
+						if cfg.IsSensitivePathGuarded(full) {
+							continue
+						}
 						rel, _ := filepath.Rel(root, full)
 						typ := "file"
 						if e.IsDir() {
@@ -701,8 +704,10 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				"type": "object",
 				"properties": map[string]any{
 					"path":           map[string]any{"type": "string"},
-					"query":          map[string]any{"type": "string"},
-					"pattern":        map[string]any{"type": "string"},
+					"query":          map[string]any{"type": "string", "description": "Filename/path search keywords (space=AND, |=OR)."},
+					"content":        map[string]any{"type": "string", "description": "Explicit file body text search (defaults to common text/code extensions with 10s budget; pass extensions:['*'] to scan all)."},
+					"pattern":        map[string]any{"type": "string", "description": "Filename/path pattern (supports space-separated AND words, | OR branches, or regex when isRegex:true)."},
+					"keywords":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional list of required filename/path keywords (AND)."},
 					"isRegex":        map[string]any{"type": "boolean"},
 					"caseSensitive":  map[string]any{"type": "boolean"},
 					"fileType":       map[string]any{"type": "string", "enum": []string{"file", "dir", "any"}},
@@ -720,40 +725,105 @@ func buildFilesystemTools(cfg *core.RuntimeConfig, auth *core.AuthService) []Too
 				},
 			},
 			Handler: func(args map[string]any, _ core.AuthContext) core.ToolResult {
-				root, err := cfg.ResolveAllowedPath(strArg(args, "path"), true, "read")
-				if err != nil {
-					return core.ErrorResult(err)
+				rawPath := strings.TrimSpace(strArg(args, "path"))
+				rawContent := strings.TrimSpace(strArg(args, "content"))
+				rawQuery := strings.TrimSpace(strArg(args, "query"))
+				if rawContent != "" && rawQuery != "" && rawContent != rawQuery {
+					return core.ErrorResult(fmt.Errorf("content and query cannot specify different values; use pattern/keywords for filename search and content for file body search"))
 				}
+
+				s := cfg.State()
+				var root string
+				var extraRoots []string
+				if rawPath != "" {
+					var err error
+					root, err = cfg.ResolveAllowedPath(rawPath, true, "read")
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+				} else {
+					defRoot := s.Cwd
+					if len(s.AllowedRoots) > 0 {
+						defRoot = s.AllowedRoots[0]
+					}
+					if cfg.IsSensitivePathGuarded(defRoot) {
+						if home, err := os.UserHomeDir(); err == nil && home != "" && !cfg.IsSensitivePathGuarded(home) {
+							extraRoots = append(extraRoots, home)
+						}
+						for _, r := range s.AllowedRoots {
+							if !cfg.IsSensitivePathGuarded(r) {
+								extraRoots = append(extraRoots, r)
+							}
+						}
+						if len(extraRoots) > 0 {
+							root = extraRoots[0]
+							extraRoots = extraRoots[1:]
+						} else {
+							return core.ErrorResult(fmt.Errorf("default search root is protected by SENSITIVE_PATH_GUARD; pass an explicit path"))
+						}
+					} else {
+						var err error
+						root, err = cfg.ResolveAllowedPath("", true, "read")
+						if err != nil {
+							return core.ErrorResult(err)
+						}
+						if len(s.AllowedRoots) > 1 {
+							for _, r := range s.AllowedRoots[1:] {
+								if !cfg.IsSensitivePathGuarded(r) {
+									extraRoots = append(extraRoots, r)
+								}
+							}
+						}
+					}
+				}
+
+				_, explicitHidden := args["includeHidden"]
 				opts := core.SearchOptions{
-					RootDir:       root,
-					Query:         strArg(args, "query"),
-					Pattern:       strArg(args, "pattern"),
-					IsRegex:       boolArg(args, "isRegex", false),
-					CaseSensitive: boolArg(args, "caseSensitive", false),
-					FileType:      strArg(args, "fileType"),
-					Extensions:    strSliceArg(args, "extensions"),
-					IncludeHidden: boolArg(args, "includeHidden", false),
-					FilterDirs:    boolArg(args, "filterDirs", true),
-					ExcludeDirs:   strSliceArg(args, "excludeDirs"),
-					MaxDepth:      intArg(args, "maxDepth", 0),
-					MaxResults:    intArg(args, "maxResults", 100),
-					Offset:        intArg(args, "offset", 0),
-					SortBy:        strArg(args, "sortBy"),
-					SortOrder:     strArg(args, "sortOrder"),
+					RootDir:               root,
+					ExtraRoots:            extraRoots,
+					Query:                 rawQuery,
+					Content:               rawContent,
+					Pattern:               strArg(args, "pattern"),
+					Keywords:              strSliceArg(args, "keywords"),
+					IsRegex:               boolArg(args, "isRegex", false),
+					CaseSensitive:         boolArg(args, "caseSensitive", false),
+					FileType:              strArg(args, "fileType"),
+					Extensions:            strSliceArg(args, "extensions"),
+					IncludeHidden:         boolArg(args, "includeHidden", false),
+					ExplicitIncludeHidden: explicitHidden,
+					SensitiveGuard:        s.EffectiveSensitivePathGuard(),
+					FilterDirs:            boolArg(args, "filterDirs", true),
+					ExcludeDirs:           strSliceArg(args, "excludeDirs"),
+					MaxDepth:              intArg(args, "maxDepth", 0),
+					MaxResults:            intArg(args, "maxResults", 100),
+					Offset:                intArg(args, "offset", 0),
+					SortBy:                strArg(args, "sortBy"),
+					SortOrder:             strArg(args, "sortOrder"),
 				}
-				if s := strArg(args, "modifiedAfter"); s != "" {
-					if t, err := time.Parse(time.RFC3339, s); err == nil {
+				if v := strArg(args, "modifiedAfter"); v != "" {
+					if t, err := time.Parse(time.RFC3339, v); err == nil {
 						opts.ModifiedAfter = t
 					}
 				}
-				if s := strArg(args, "modifiedBefore"); s != "" {
-					if t, err := time.Parse(time.RFC3339, s); err == nil {
+				if v := strArg(args, "modifiedBefore"); v != "" {
+					if t, err := time.Parse(time.RFC3339, v); err == nil {
 						opts.ModifiedBefore = t
 					}
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				return core.JSONResult(core.SearchFiles(ctx, opts))
+				res := core.SearchFiles(ctx, opts)
+				if rawPath != "" && rawContent != "" && len(res.Entries) < opts.MaxResults {
+					sideOpts := opts
+					sideOpts.Content = ""
+					sideOpts.Pattern = rawContent
+					sideOpts.MaxResults = 10
+					sideOpts.Offset = 0
+					if side := core.SearchFiles(ctx, sideOpts); len(side.Entries) > 0 {
+						res.FileMatches = side.Entries
+					}
+				}
+				return core.JSONResult(res)
 			},
 		},
 	}

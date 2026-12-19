@@ -172,7 +172,10 @@ func countAllEngineSessions(h string) map[string]int {
 	add("qoder", countDirSessionFiles(filepath.Join(h, ".qoder", "sessions"), true))
 	add("gemini", countDirSessionFiles(filepath.Join(h, ".gemini", "tmp"), true))
 	add("pi", countDirSessionFiles(filepath.Join(h, ".pi", "sessions"), true))
-	add("antigravity", countDirSessionFiles(filepath.Join(h, ".gemini", "antigravity", "conversations"), true))
+	agyCount := countDirSessionFiles(filepath.Join(h, ".gemini", "antigravity", "conversations"), true) +
+		countDirSessionFiles(filepath.Join(h, ".gemini", "antigravity-cli", "brain"), true)
+	add("antigravity", agyCount)
+	add("doubao", countDirSessionFiles(filepath.Join(h, ".doubao"), true))
 	add("accio", countDirSessionFiles(filepath.Join(h, ".accio", "sessions"), true))
 	add("factory", countDirSessionFiles(filepath.Join(h, ".factory", "sessions"), true))
 	add("hermes", countDirSessionFiles(filepath.Join(h, ".hermes", "sessions"), true))

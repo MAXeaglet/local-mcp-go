@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/x500x/local-mcp-go/internal/core"
@@ -28,9 +29,40 @@ var (
 	qtTreeMarkerRe      = regexp.MustCompile(`(?i)qt_scrollarea|qt_splithandle|qwidget|qmainwindow|qscrollarea|qt[56]qwindow|mmuirendersubwindow`)
 	chromiumMarkerRe    = regexp.MustCompile(`(?i)chrome_widgetwin|chrome_renderwidgethost`)
 	webContentControlRe = regexp.MustCompile(`(?i)document|edit|textarea|textbox`)
+	popupMenuControlRe  = regexp.MustCompile(`(?i)^(controltype\.)?(menu|menuitem|popupmenu)$`)
 )
 
-const geminiDesktopCuaHint = "Google Gemini desktop app exposes no CLI/CDP prompt API; use desktop_inspect (mode:'find' with query or mode:'tree') to locate the prompt Edit box, call desktop_act set_value (LocalMCP auto-restores prior foreground focus unless LOCAL_MCP_CUA_RESTORE_FOCUS=0), then re-inspect and click the Send button."
+const (
+	geminiDesktopCuaHint  = "Google Gemini desktop app exposes no CLI/CDP prompt API; use desktop_inspect (mode:'find' with query or mode:'tree') to locate the prompt Edit box, call desktop_act set_value (LocalMCP auto-restores prior foreground focus unless LOCAL_MCP_CUA_RESTORE_FOCUS=0), then re-inspect and click the Send button."
+	chromiumPopupMenuHint = "Chromium/Electron popup menu (Menu/MenuItem) detected; background synthetic clicks are often ignored by transient menus. Retry with focusFirst:true and foreground delivery (or coordinate click)."
+)
+
+var popupMenuState sync.Map // key: lowercase appName -> bool
+
+func rememberWindowPopupState(appName string, open bool) {
+	k := strings.ToLower(strings.TrimSpace(appName))
+	if k == "" {
+		return
+	}
+	if open {
+		popupMenuState.Store(k, true)
+	} else {
+		popupMenuState.Delete(k)
+	}
+}
+
+func isWindowPopupMenuRemembered(appName string) bool {
+	k := strings.ToLower(strings.TrimSpace(appName))
+	if k == "" {
+		return false
+	}
+	v, ok := popupMenuState.Load(k)
+	if !ok {
+		return false
+	}
+	b, _ := v.(bool)
+	return b
+}
 
 // WindowCompatProfile summarizes detected UI framework & sizing characteristics
 // for Qt/custom-rendered or large windows so callers can adjust interaction strategy.
@@ -40,6 +72,8 @@ type WindowCompatProfile struct {
 	QtOrCustomScroll   bool   `json:"qtOrCustomScroll"`
 	LargeWindow        bool   `json:"largeWindow"`
 	ChromiumAxAwakened bool   `json:"chromiumAxAwakened,omitempty"`
+	PopupMenuActive    bool   `json:"popupMenuActive,omitempty"`
+	PopupMenuHint      string `json:"popupMenuHint,omitempty"`
 	GeminiDesktop      bool   `json:"geminiDesktop,omitempty"`
 	GeminiCuaHint      string `json:"geminiCuaHint,omitempty"`
 	Suggestion         string `json:"suggestion,omitempty"`
@@ -114,6 +148,7 @@ func detectWindowProfile(appName, className string, nodes []any) *WindowCompatPr
 	if limit > 60 {
 		limit = 60
 	}
+	hasPopupMenu := false
 	for i := 0; i < limit; i++ {
 		if m, ok := nodes[i].(map[string]any); ok {
 			if cn, _ := m["className"].(string); cn != "" {
@@ -123,6 +158,9 @@ func detectWindowProfile(appName, className string, nodes []any) *WindowCompatPr
 			if aid, _ := m["automationId"].(string); aid != "" {
 				b.WriteByte(' ')
 				b.WriteString(aid)
+			}
+			if ct, _ := m["controlType"].(string); popupMenuControlRe.MatchString(strings.TrimSpace(ct)) {
+				hasPopupMenu = true
 			}
 		}
 	}
@@ -139,11 +177,16 @@ func detectWindowProfile(appName, className string, nodes []any) *WindowCompatPr
 	} else if isChromium || largeWindowAppRe.MatchString(strings.TrimSpace(appName)) {
 		framework = "chromium_or_electron"
 	}
-	if framework == "native" && !large && !isGemini {
+	if framework == "chromium_or_electron" && len(nodes) > 0 {
+		rememberWindowPopupState(appName, hasPopupMenu)
+	}
+	if framework == "native" && !large && !isGemini && !hasPopupMenu {
 		return nil
 	}
 	suggestion := ""
-	if isQtTree || isQtApp {
+	if hasPopupMenu && framework == "chromium_or_electron" {
+		suggestion = chromiumPopupMenuHint
+	} else if isQtTree || isQtApp {
 		suggestion = "Qt/custom-rendered window detected; prefer focusFirst=true or coordinate click/keys if background UIA patterns do not respond."
 	} else if large {
 		suggestion = "Large window UI tree detected; prefer mode=find with query/controlType or smaller maxDepth."
@@ -153,7 +196,11 @@ func detectWindowProfile(appName, className string, nodes []any) *WindowCompatPr
 		Framework:        framework,
 		QtOrCustomScroll: isQtTree || isQtApp,
 		LargeWindow:      large,
+		PopupMenuActive:  hasPopupMenu && framework == "chromium_or_electron",
 		Suggestion:       suggestion,
+	}
+	if prof.PopupMenuActive {
+		prof.PopupMenuHint = chromiumPopupMenuHint
 	}
 	if isGemini {
 		prof.GeminiDesktop = true

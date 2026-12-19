@@ -104,6 +104,7 @@ type TunnelManager struct {
 	retryAttempt     int
 	retryTimer       *time.Timer
 	certReadyCh      chan struct{}
+	cfStorm          *cfCancelStormTracker
 	onStateChange    func(TunnelSnapshot)
 }
 
@@ -218,6 +219,7 @@ func NewTunnelManager(cfg *RuntimeConfig) *TunnelManager {
 		config:    cfg,
 		status:    status,
 		mode:      mode,
+		cfStorm:   newCFCancelStormTracker(),
 		publicURL: pubBase,
 		opts: TunnelOptions{
 			Mode:       mode,
@@ -1310,6 +1312,11 @@ func (m *TunnelManager) startProvider(parent context.Context, req TunnelOptions,
 				}
 				m.applyConnectedURL(mode, resolved, u)
 			}
+			if cfTracker.IsRegistered() && m.cfStorm != nil && m.cfStorm.ObserveLine(line, time.Now()) {
+				LogWarn("tunnel", "detected cloudflared context-canceled storm (TUN/FakeIP half-open); rebuilding tunnel")
+				go m.triggerCancelStormRebuild(myGen)
+				return
+			}
 			if cfTracker.IsRegistered() && isCloudflaredOriginErrorLine(line) {
 				m.setWarningForGen(myGen, i18n.T("tunnel.warn.cf_origin_error", RedactProxyURL(strings.TrimSpace(line))))
 			}
@@ -1615,7 +1622,15 @@ func (t *cloudflaredLineTracker) IsRegistered() bool {
 	return t.registered
 }
 
+func isCloudflaredContextCanceledNoise(line string) bool {
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "failed to proxy http") && strings.Contains(lower, "context canceled")
+}
+
 func isCloudflaredErrorLine(line string) bool {
+	if isCloudflaredContextCanceledNoise(line) {
+		return false
+	}
 	return strings.Contains(line, " ERR ") ||
 		strings.Contains(line, "Unable to establish connection") ||
 		strings.Contains(line, "Serve tunnel error") ||
@@ -1624,6 +1639,9 @@ func isCloudflaredErrorLine(line string) bool {
 }
 
 func isCloudflaredOriginErrorLine(line string) bool {
+	if isCloudflaredContextCanceledNoise(line) {
+		return false
+	}
 	lower := strings.ToLower(line)
 	return strings.Contains(lower, "unable to reach the origin service") ||
 		strings.Contains(lower, "no ingress rules") ||
@@ -1632,6 +1650,97 @@ func isCloudflaredOriginErrorLine(line string) bool {
 			strings.Contains(lower, "connection refused") ||
 			strings.Contains(lower, "bad gateway") ||
 			strings.Contains(lower, "proxyerror")))
+}
+
+const (
+	cfStormWindow     = 45 * time.Second
+	cfStormThreshold  = 7
+	cfStormCooldown   = 120 * time.Second
+	cfStormMaxPerHour = 3
+)
+
+// cfCancelStormTracker detects TUN/FakeIP half-open HTTP/2 tunnel stalls where
+// cloudflared emits a burst of "failed to proxy HTTP: context canceled" errors,
+// while suppressing isolated client-cancel noise and enforcing cooldown/hourly caps.
+type cfCancelStormTracker struct {
+	mu           sync.Mutex
+	fakeIPSeen   bool
+	cancelTimes  []time.Time
+	rebuildTimes []time.Time
+	lastRebuild  time.Time
+}
+
+func newCFCancelStormTracker() *cfCancelStormTracker {
+	return &cfCancelStormTracker{}
+}
+
+// ObserveLine inspects a cloudflared log line and returns true if a storm-driven
+// tunnel rebuild should be triggered now.
+func (s *cfCancelStormTracker) ObserveLine(line string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if strings.Contains(line, "198.18.") || strings.Contains(line, "198.19.") {
+		s.fakeIPSeen = true
+	}
+	if !isCloudflaredContextCanceledNoise(line) {
+		return false
+	}
+
+	cutoff := now.Add(-cfStormWindow)
+	kept := s.cancelTimes[:0]
+	for _, t := range s.cancelTimes {
+		if !t.Before(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	kept = append(kept, now)
+	s.cancelTimes = kept
+
+	if len(s.cancelTimes) < cfStormThreshold {
+		return false
+	}
+	if !s.lastRebuild.IsZero() && now.Sub(s.lastRebuild) < cfStormCooldown {
+		return false
+	}
+	hourCutoff := now.Add(-time.Hour)
+	rebuilds := s.rebuildTimes[:0]
+	for _, t := range s.rebuildTimes {
+		if !t.Before(hourCutoff) {
+			rebuilds = append(rebuilds, t)
+		}
+	}
+	s.rebuildTimes = rebuilds
+	if len(s.rebuildTimes) >= cfStormMaxPerHour {
+		return false
+	}
+
+	s.cancelTimes = nil
+	s.lastRebuild = now
+	s.rebuildTimes = append(s.rebuildTimes, now)
+	return true
+}
+
+// ResetStorm clears accumulated cancel timestamps upon healthy public 200 recovery.
+func (s *cfCancelStormTracker) ResetStorm() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelTimes = nil
+}
+
+func (m *TunnelManager) triggerCancelStormRebuild(expectedGen uint64) {
+	m.mu.Lock()
+	if m.gen != expectedGen || m.status == "local" {
+		m.mu.Unlock()
+		return
+	}
+	parentCtx := m.parentCtx
+	opts := m.opts
+	m.mu.Unlock()
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	_, _ = m.Start(parentCtx, opts)
 }
 
 func cloudflareTunnelProtocol() string {
@@ -1745,6 +1854,9 @@ func (m *TunnelManager) probeCloudflareAuthHealth(ctx context.Context, gen uint6
 		return
 	}
 	if res.Healthy {
+		if m.cfStorm != nil {
+			m.cfStorm.ResetStorm()
+		}
 		m.setWarningForGen(gen, "")
 		return
 	}

@@ -182,11 +182,17 @@ func queryEverythingNativeIPC(ctx context.Context, rootDir, query string, maxRes
 
 	searchStr := strings.TrimSpace(query)
 	if rootDir != "" {
-		quoted := `"` + strings.TrimRight(rootDir, `\`) + `\"`
-		if searchStr != "" {
-			searchStr = quoted + " " + searchStr
+		// If rootDir already starts with "<" it is a pre-built multi-root Everything expression.
+		var rootExpr string
+		if strings.HasPrefix(rootDir, "<") && strings.HasSuffix(rootDir, ">") {
+			rootExpr = rootDir
 		} else {
-			searchStr = quoted
+			rootExpr = `"` + strings.TrimRight(rootDir, `\`) + `\"`
+		}
+		if searchStr != "" {
+			searchStr = rootExpr + " " + searchStr
+		} else {
+			searchStr = rootExpr
 		}
 	}
 	if maxResults <= 0 || maxResults > 2000 {
@@ -252,6 +258,30 @@ func queryEverythingNativeIPC(ctx context.Context, rootDir, query string, maxRes
 	}
 	res := append([]string(nil), evReplyResults...)
 	return res, true
+}
+
+// QueryEverythingMultiRoot runs a single Everything query across multiple root directories
+// using Everything's `<"root1\"|"root2\">` OR-group syntax.
+func QueryEverythingMultiRoot(ctx context.Context, roots []string, query string, maxResults int) ([]string, bool) {
+	cleaned := make([]string, 0, len(roots))
+	for _, r := range roots {
+		r = strings.TrimSpace(StripWindowsVerbatimPrefix(r))
+		if r == "" {
+			continue
+		}
+		cleaned = append(cleaned, `"`+strings.TrimRight(r, `\`)+`\"`)
+	}
+	if len(cleaned) == 0 {
+		return QueryEverything(ctx, "", query, maxResults)
+	}
+	if len(cleaned) == 1 {
+		return QueryEverything(ctx, strings.TrimSpace(StripWindowsVerbatimPrefix(roots[0])), query, maxResults)
+	}
+	rootExpr := "<" + strings.Join(cleaned, "|") + ">"
+	if res, ok := queryEverythingNativeIPC(ctx, rootExpr, query, maxResults); ok {
+		return res, true
+	}
+	return nil, false
 }
 
 // QueryEverything searches via native Windows Everything WM_COPYDATA IPC first,

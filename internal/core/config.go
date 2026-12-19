@@ -117,6 +117,7 @@ type ConfigState struct {
 	AllowAppleScript        bool
 	AllowGui                bool
 	AllowAgents             bool
+	SensitivePathGuard      bool
 	ControlPin              string
 	RequireOAuthApprovalPin bool
 	OAuthTokenTTLSeconds    int
@@ -213,8 +214,92 @@ func NodePlatform(goos string) string {
 	return goos
 }
 
-// ExpandHome expands leading ~ or ~/ / ~\ to the user's home directory.
+// StripWindowsVerbatimPrefix strips Windows verbatim path prefixes (`\\?\`, `\\?\UNC\`,
+// `//?/`, `//?/UNC/`) so legitimate paths are not misclassified as outside LOCAL_CONTROL_ROOTS.
+func StripWindowsVerbatimPrefix(inputPath string) string {
+	s := inputPath
+	if s == "" {
+		return s
+	}
+	lower := strings.ToLower(s)
+	switch {
+	case strings.HasPrefix(lower, `\\?\unc\`):
+		return `\\` + s[8:]
+	case strings.HasPrefix(lower, `//?/unc/`):
+		return `//` + s[8:]
+	case strings.HasPrefix(s, `\\?\`):
+		return s[4:]
+	case strings.HasPrefix(s, `//?/`):
+		return s[4:]
+	default:
+		return s
+	}
+}
+
+var sensitivePathDirNames = map[string]struct{}{
+	".ssh": {}, ".gnupg": {}, ".aws": {}, ".kube": {}, ".azure": {},
+	".password-store": {}, ".1password": {},
+}
+
+var sensitivePathFileNames = map[string]struct{}{
+	".npmrc": {}, ".pypirc": {}, ".netrc": {}, "_netrc": {},
+	".git-credentials": {}, "id_rsa": {}, "id_ed25519": {}, "id_ecdsa": {}, "id_dsa": {},
+	"credentials.json": {}, "master.key": {},
+}
+
+var sensitiveSubpathFragments = []string{
+	"/.docker/config.json",
+	"/appdata/roaming/microsoft/credentials",
+	"/appdata/local/microsoft/credentials",
+	"/appdata/roaming/microsoft/vault",
+	"/appdata/roaming/microsoft/protect",
+	"/appdata/local/google/chrome/user data",
+	"/appdata/local/microsoft/edge/user data",
+	"/appdata/local/bravesoftware/brave-browser/user data",
+	"/library/keychains",
+	"/library/application support/google/chrome",
+	"/library/application support/microsoft edge",
+	"/etc/shadow",
+	"/etc/gshadow",
+	"/etc/sudoers",
+}
+
+// IsSensitivePath reports whether p points to a well-known credential, key, or
+// browser secret directory/file guarded by SENSITIVE_PATH_GUARD.
+func IsSensitivePath(p string) bool {
+	cleaned := StripWindowsVerbatimPrefix(strings.TrimSpace(p))
+	if cleaned == "" {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(filepath.Clean(cleaned), `\`, "/"))
+	for _, frag := range sensitiveSubpathFragments {
+		if strings.Contains(norm, frag) && (strings.HasSuffix(norm, frag) || strings.Contains(norm, frag+"/")) {
+			return true
+		}
+	}
+	parts := strings.Split(norm, "/")
+	for i, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		if _, ok := sensitivePathDirNames[seg]; ok {
+			return true
+		}
+		if i == len(parts)-1 {
+			if _, ok := sensitivePathFileNames[seg]; ok {
+				return true
+			}
+			if strings.HasPrefix(seg, ".env") && (seg == ".env" || strings.HasPrefix(seg, ".env.")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ExpandHome expands leading ~ or ~/ / ~\ to the user's home directory and strips Windows verbatim prefixes.
 func ExpandHome(inputPath string) string {
+	inputPath = StripWindowsVerbatimPrefix(inputPath)
 	if inputPath == "" {
 		return inputPath
 	}
@@ -234,6 +319,7 @@ func ExpandHome(inputPath string) string {
 var silentCLIEnvDefaults = [][2]string{
 	{"AGY_CLI_DISABLE_AUTO_UPDATE", "true"},
 	{"NO_UPDATE_NOTIFIER", "1"},
+	{"DOUBAO_CLI_NO_UPDATE_CHECK", "1"},
 }
 
 // ChildEnvironment returns a sanitized environment slice for child processes.
@@ -610,6 +696,10 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 	if allowAgents == "" {
 		allowAgents = "1"
 	}
+	sensitiveGuard := true
+	if v, ok := merged["SENSITIVE_PATH_GUARD"]; ok && strings.TrimSpace(v) != "" {
+		sensitiveGuard = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
+	}
 	tunnelMode := strings.ToLower(strings.TrimSpace(merged["TUNNEL_MODE"]))
 	frpProxyType := strings.ToLower(strings.TrimSpace(merged["FRP_PROXY_TYPE"]))
 	if frpProxyType == "" {
@@ -718,6 +808,7 @@ func NewRuntimeConfigWithOverrides(cwd string, overrides map[string]string) *Run
 			AllowAppleScript:        allowApple == "1",
 			AllowGui:                merged["ALLOW_GUI"] == "1",
 			AllowAgents:             allowAgents == "1",
+			SensitivePathGuard:      sensitiveGuard,
 			ControlPin:              merged["LOCAL_CONTROL_PIN"],
 			RequireOAuthApprovalPin: merged["OAUTH_REQUIRE_APPROVAL_PIN"] == "1",
 			OAuthTokenTTLSeconds:    parseIntEnv(merged["OAUTH_TOKEN_TTL_SECONDS"], 2592000),
@@ -856,6 +947,11 @@ func (rc *RuntimeConfig) Reload(force bool) bool {
 		rc.state.AllowAgents = v == "1"
 	} else {
 		rc.state.AllowAgents = true
+	}
+	if v, ok := pick("SENSITIVE_PATH_GUARD"); ok && strings.TrimSpace(v) != "" {
+		rc.state.SensitivePathGuard = strings.TrimSpace(v) != "0" && !strings.EqualFold(strings.TrimSpace(v), "false")
+	} else {
+		rc.state.SensitivePathGuard = true
 	}
 	rc.state.ControlPin = pickVal("LOCAL_CONTROL_PIN")
 	rc.state.RequireOAuthApprovalPin = pickVal("OAUTH_REQUIRE_APPROVAL_PIN") == "1"
@@ -1004,10 +1100,33 @@ func (rc *RuntimeConfig) Capabilities() Capabilities {
 	}
 }
 
+// IsReadOnlyMode reports whether the server is currently running in read-only mode.
+func (s ConfigState) IsReadOnlyMode() bool {
+	return !s.AllowWrites && !s.AllowShell
+}
+
+// EffectiveSensitivePathGuard reports whether sensitive path blocking is active.
+// Always enforced in read-only mode; enabled by default in full-control mode unless SENSITIVE_PATH_GUARD=0.
+func (s ConfigState) EffectiveSensitivePathGuard() bool {
+	return s.IsReadOnlyMode() || s.SensitivePathGuard
+}
+
+// IsSensitivePathGuarded reports whether p should be blocked/skipped under the current SensitivePathGuard policy.
+func (rc *RuntimeConfig) IsSensitivePathGuarded(p string) bool {
+	if rc == nil {
+		return IsSensitivePath(p)
+	}
+	s := rc.State()
+	if !s.EffectiveSensitivePathGuard() {
+		return false
+	}
+	return IsSensitivePath(p)
+}
+
 // IsPathInside reports whether target is equal to or inside root.
 func IsPathInside(root, target string) bool {
-	rClean := filepath.Clean(root)
-	tClean := filepath.Clean(target)
+	rClean := filepath.Clean(StripWindowsVerbatimPrefix(root))
+	tClean := filepath.Clean(StripWindowsVerbatimPrefix(target))
 	if runtime.GOOS == "windows" {
 		rClean = strings.ToLower(rClean)
 		tClean = strings.ToLower(tClean)
@@ -1133,6 +1252,9 @@ func (rc *RuntimeConfig) ResolveAllowedPath(inputPath string, mustExist bool, ac
 
 	if err := rc.assertPublicPath(finalPath); err != nil {
 		return "", err
+	}
+	if rc.IsSensitivePathGuarded(candidate) || rc.IsSensitivePathGuarded(finalPath) {
+		return "", errors.New("access denied: sensitive path protected by SENSITIVE_PATH_GUARD")
 	}
 
 	// Allow reading/editing the configured guide file directly.

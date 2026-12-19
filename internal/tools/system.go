@@ -500,6 +500,8 @@ func buildSystemTools(
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"window_id":     map[string]any{"type": "integer", "minimum": 1, "description": "Optional native window ID (HWND on Windows, CGWindowID on macOS, X11 Window ID on Linux) for single-window background capture."},
+					"app":           map[string]any{"type": "string", "minLength": 1, "description": "Optional app process name or window title for single-window background capture (ignored if window_id is also provided)."},
 					"includeUiTree": map[string]any{"type": "boolean", "description": "On Android, include visible interactive UI elements with bounding boxes and center tap coordinates (default true)."},
 					"includeImage":  map[string]any{"type": "boolean", "description": "Include native MCP image block in response (default true)."},
 					"includeBase64": map[string]any{"type": "boolean", "description": "Also include raw PNG dataBase64 in the JSON text payload for text-only MCP channels (default false)."},
@@ -517,6 +519,66 @@ func buildSystemTools(
 				includeUiTree := boolArg(args, "includeUiTree", true)
 				maxWidth := intArg(args, "maxWidth", 0)
 				rawSave := strings.TrimSpace(strArg(args, "savePath"))
+				windowID := int64(intArg(args, "window_id", 0))
+				appQuery := strings.TrimSpace(strArg(args, "app"))
+
+				if windowID > 0 || appQuery != "" {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					data, meta, err := captureSingleWindow(ctx, windowID, appQuery)
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					savedPath := ""
+					if rawSave != "" {
+						if !cfg.State().AllowWrites {
+							return core.ErrorResult(fmt.Errorf("writes are disabled (ALLOW_WRITES=0)"))
+						}
+						if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {
+							return core.ErrorResult(err)
+						}
+						target, perr := cfg.ResolveAllowedPath(rawSave, false, "write")
+						if perr != nil {
+							return core.ErrorResult(perr)
+						}
+						if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+							return core.ErrorResult(err)
+						}
+						if err := os.WriteFile(target, data, 0o644); err != nil {
+							return core.ErrorResult(err)
+						}
+						savedPath = target
+					}
+					b64 := base64.StdEncoding.EncodeToString(data)
+					summary := map[string]any{
+						"ok":            true,
+						"platform":      cfg.State().Platform,
+						"mode":          "window",
+						"window_id":     meta.WindowID,
+						"title":         meta.Title,
+						"app_name":      meta.AppName,
+						"width":         meta.Width,
+						"height":        meta.Height,
+						"captureMethod": meta.Method,
+						"mimeType":      "image/png",
+						"imageBytes":    len(data),
+					}
+					if includeBase64 {
+						summary["dataBase64"] = b64
+					}
+					if savedPath != "" {
+						summary["savedPath"] = savedPath
+					}
+					summaryBytes, _ := json.Marshal(summary)
+					if !includeImage {
+						res := core.TextResult(string(summaryBytes))
+						res.StructuredContent = summary
+						return res
+					}
+					res := core.ImageResult("image/png", b64, string(summaryBytes))
+					res.StructuredContent = summary
+					return res
+				}
 
 				if androidBridgeURL() != "" {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -778,6 +840,7 @@ func buildSystemTools(
 				"required": []string{"target"},
 				"properties": map[string]any{
 					"target":      map[string]any{"type": "string", "minLength": 1},
+					"background":  map[string]any{"type": "boolean", "description": "Launch in background without stealing foreground focus (Windows HWND_BOTTOM shield / macOS open -g)."},
 					"control_pin": map[string]any{"type": "string"},
 				},
 			},
@@ -819,6 +882,13 @@ func buildSystemTools(
 						return core.ErrorResult(perr)
 					}
 					target = resolved
+				}
+				bg := boolArg(args, "background", false)
+				if bg {
+					if err := openTargetBackground(target); err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(map[string]any{"ok": true, "opened": target, "background": true})
 				}
 				if err := OpenInOS(target); err != nil {
 					return core.ErrorResult(err)

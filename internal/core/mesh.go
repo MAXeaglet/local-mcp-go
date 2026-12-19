@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const meshSkillContent = `---
@@ -12,11 +13,60 @@ description: Multi-agent cross-session orchestration skill pack for LocalMCP.
 ---
 # LocalMCP Mesh
 
-Use LocalMCP agent tools (` + "`agent_list`, `agent_project`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify`" + `) to coordinate tasks across Codex, Claude Code, OpenCode, Gemini, ZCode, WorkBuddy, DSH, and ACP engines on this machine.
+Use LocalMCP agent tools (` + "`agent_list`, `agent_project`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify`" + `) to coordinate tasks across Codex, Claude Code, OpenCode, Gemini, Doubao, ZCode, WorkBuddy, DSH, and ACP engines on this machine.
 
+## Desktop CUA Practical Guardrails
+- Always inspect the UI tree (` + "`desktop_inspect`" + `) before clicking or typing, and re-inspect after key actions to verify state transitions.
+- Never loop blindly when a background action returns ` + "`effect:\"unverifiable\"`" + ` or appears ignored.
+- Chromium/Electron popup menus (` + "`Menu`/`MenuItem`" + `) and Qt/custom-rendered windows frequently ignore background synthetic clicks; switch to ` + "`focusFirst:true`" + ` or coordinate clicks when ` + "`_localmcpCompat.popupMenuActive`" + ` or ` + "`qtOrCustomScroll`" + ` is reported.
 - Desktop apps without a CLI/CDP prompt interface (such as Google Gemini Desktop) can be driven via ` + "`desktop_inspect`" + ` and ` + "`desktop_act`" + ` (` + "`set_value`" + ` auto-restores prior foreground focus unless ` + "`LOCAL_MCP_CUA_RESTORE_FOCUS=0`" + `).
 - When replying to an orchestrator via ` + "`agent_notify`" + `, prefer a Stable LocalMCP connector (name containing ` + "`Stable`" + ` / ` + "`stable`" + ` / ` + "`稳定`" + `) when available to avoid re-authorization prompts across preview updates.
 `
+
+// DetectCallerSessionID detects the invoking agent's session/conversation ID from
+// standard environment variables (including Antigravity's ANTIGRAVITY_CONVERSATION_ID,
+// ANTIGRAVITY_SESSION_ID, and ANTIGRAVITY_ROOT_CONVERSATION_ID).
+func DetectCallerSessionID(getenv func(string) string) (engine string, sessionID string) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	for _, key := range []string{
+		"ANTIGRAVITY_CONVERSATION_ID",
+		"ANTIGRAVITY_SESSION_ID",
+		"ANTIGRAVITY_ROOT_CONVERSATION_ID",
+	} {
+		if v := strings.TrimSpace(getenv(key)); v != "" {
+			return "antigravity", v
+		}
+	}
+	for _, kv := range [][2]string{
+		{"CODEX_SESSION_ID", "codex"},
+		{"CLAUDE_SESSION_ID", "claude"},
+		{"GEMINI_SESSION_ID", "gemini"},
+		{"DOUBAO_SESSION_ID", "doubao"},
+		{"OPENCODE_SESSION_ID", "opencode"},
+		{"DSH_SESSION_ID", "dsh"},
+	} {
+		if v := strings.TrimSpace(getenv(kv[0])); v != "" {
+			return kv[1], v
+		}
+	}
+	return "", ""
+}
+
+// PrefixReplyToDevice ensures cross-device reply_to addresses carry an immutable
+// `@<selfDeviceId>/` prefix when forwarded to a remote peer.
+func PrefixReplyToDevice(replyTo, selfDeviceID string) string {
+	rt := strings.TrimSpace(replyTo)
+	dev := strings.TrimSpace(selfDeviceID)
+	if rt == "" || dev == "" {
+		return rt
+	}
+	if strings.HasPrefix(rt, "@") {
+		return rt
+	}
+	return "@" + dev + "/" + rt
+}
 
 const calendarSkillContent = `---
 name: localmcp-calendar

@@ -36,9 +36,15 @@ type ContentItem struct {
 
 // ToolResult is the standard MCP tools/call result payload.
 type ToolResult struct {
+	ResultType        string         `json:"resultType,omitempty"`
 	Content           []ContentItem  `json:"content"`
 	StructuredContent map[string]any `json:"structuredContent,omitempty"`
 	IsError           bool           `json:"isError,omitempty"`
+}
+
+func isModernMCPProtocol(proto string) bool {
+	p := strings.TrimSpace(proto)
+	return p >= "2026-07-28"
 }
 
 // TextResult returns a normal text MCP tool result.
@@ -234,13 +240,14 @@ func HandleMCPRPC(w http.ResponseWriter, r *http.Request, handler MCPHandler, au
 		reqs = []RPCRequest{single}
 	}
 
+	reqProto := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version"))
 	responses := make([]RPCResponse, 0, len(reqs))
 	hasInitialize := false
 	for _, req := range reqs {
 		if req.Method == "initialize" {
 			hasInitialize = true
 		}
-		resp, isNotification, sessionID := dispatchSingleRPC(req, handler, auth, authCtx)
+		resp, isNotification, sessionID := dispatchSingleRPC(req, handler, auth, authCtx, reqProto)
 		if sessionID != "" {
 			headers["Mcp-Session-Id"] = sessionID
 		}
@@ -295,6 +302,7 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, handler MCPHandle
 		}()
 	}
 
+	stdioProto := ""
 	br := bufio.NewReaderSize(r, 4096)
 	for {
 		if ctx.Err() != nil {
@@ -340,7 +348,15 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, handler MCPHandle
 
 		responses := make([]RPCResponse, 0, len(reqs))
 		for _, req := range reqs {
-			resp, isNotification, _ := dispatchSingleRPC(req, handler, auth, authCtx)
+			if req.Method == "initialize" {
+				var p struct {
+					ProtocolVersion string `json:"protocolVersion"`
+				}
+				if json.Unmarshal(req.Params, &p) == nil && strings.TrimSpace(p.ProtocolVersion) != "" {
+					stdioProto = strings.TrimSpace(p.ProtocolVersion)
+				}
+			}
+			resp, isNotification, _ := dispatchSingleRPC(req, handler, auth, authCtx, stdioProto)
 			if !isNotification {
 				responses = append(responses, resp)
 			}
@@ -387,8 +403,9 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	return buf, err
 }
 
-func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, authCtx AuthContext) (RPCResponse, bool, string) {
+func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, authCtx AuthContext, protocolVersion string) (RPCResponse, bool, string) {
 	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
+	modern := isModernMCPProtocol(protocolVersion)
 	switch req.Method {
 	case "initialize":
 		var params struct {
@@ -414,21 +431,34 @@ func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, au
 		if instr := handler.GetInstructions(); instr != "" {
 			res["instructions"] = instr
 		}
+		if isModernMCPProtocol(proto) {
+			res["resultType"] = "complete"
+		}
 		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, false, sess.ID
 
 	case "notifications/initialized", "notifications/cancelled":
 		return RPCResponse{}, true, ""
 
 	case "ping":
-		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, isNotification, ""
+		res := map[string]any{}
+		if modern {
+			res["resultType"] = "complete"
+		}
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isNotification, ""
 
 	case "tools/list":
+		res := map[string]any{
+			"tools":      handler.DescriptorsFor(authCtx),
+			"ttlMs":      0,
+			"cacheScope": "private",
+		}
+		if modern {
+			res["resultType"] = "complete"
+		}
 		return RPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result: map[string]any{
-				"tools": handler.DescriptorsFor(authCtx),
-			},
+			Result:  res,
 		}, isNotification, ""
 
 	case "tools/call":
@@ -447,6 +477,9 @@ func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, au
 			params.Arguments = map[string]any{}
 		}
 		result := handler.CallTool(params.Name, params.Arguments, authCtx)
+		if modern && result.ResultType == "" {
+			result.ResultType = "complete"
+		}
 		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, isNotification, ""
 
 	case "resources/list":

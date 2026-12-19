@@ -2,9 +2,11 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,9 +44,12 @@ type EngineStatus struct {
 
 // ModelInfo describes an available model for an engine.
 type ModelInfo struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Default bool   `json:"default,omitempty"`
+	ID            string `json:"id"`
+	Label         string `json:"label"`
+	Tag           string `json:"tag,omitempty"`
+	Description   string `json:"description,omitempty"`
+	PlaceholderID string `json:"placeholderId,omitempty"`
+	Default       bool   `json:"default,omitempty"`
 }
 
 func lookBinary(names ...string) string {
@@ -92,6 +97,7 @@ func probeEnginesFresh() []EngineStatus {
 		{"windsurf", "Windsurf", []string{"windsurf"}, nil, "", "windsurf", []string{".codeium", "windsurf"}, "inbox", false, false},
 		{"kimi", "Kimi", []string{"kimi"}, []string{"kimi"}, "acp", "kimi", []string{".kimi-code"}, "acp", false, false},
 		{"qwen-code", "Qwen Code", []string{"qwen"}, []string{"qwen"}, "acp", "qwen-code", []string{".qwen"}, "acp", false, false},
+		{"doubao", "Doubao CLI", []string{"doubao"}, []string{"doubao"}, "acp serve", "doubao", []string{".doubao"}, "doubao_cli", false, true},
 	}
 
 	out := make([]EngineStatus, len(specs))
@@ -238,11 +244,117 @@ func GetModelCatalog() map[string][]ModelInfo {
 		"kimi": {
 			{ID: "kimi-k2", Label: "Kimi K2", Default: true},
 		},
+		"doubao": {
+			{ID: "default", Label: "Doubao Default", Default: true},
+		},
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		cat["codex"] = enrichCodexModelsFromCache(home, cat["codex"])
+		cat["claude"] = enrichClaudeModelsFromStats(home, cat["claude"])
+		cat["gemini"] = enrichGeminiModelsFromCache(home, cat["gemini"])
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if agy := DiscoverAntigravityModels(ctx, "", false); len(agy) > 0 {
+	if agy := DiscoverAntigravityModels(ctx, home, false); len(agy) > 0 {
 		cat["antigravity"] = agy
 	}
 	return cat
+}
+
+func appendUniqueModel(list []ModelInfo, m ModelInfo) []ModelInfo {
+	id := strings.TrimSpace(m.ID)
+	if id == "" {
+		return list
+	}
+	if strings.TrimSpace(m.Label) == "" {
+		m.Label = id
+	}
+	low := strings.ToLower(id)
+	for i := range list {
+		if strings.ToLower(list[i].ID) == low {
+			if list[i].Description == "" && m.Description != "" {
+				list[i].Description = m.Description
+			}
+			if list[i].Tag == "" && m.Tag != "" {
+				list[i].Tag = m.Tag
+			}
+			return list
+		}
+	}
+	return append(list, m)
+}
+
+func enrichCodexModelsFromCache(home string, base []ModelInfo) []ModelInfo {
+	raw, err := os.ReadFile(filepath.Join(home, ".codex", "models_cache.json"))
+	if err != nil {
+		return base
+	}
+	var payload struct {
+		Models []struct {
+			Slug        string `json:"slug"`
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			IsNew       bool   `json:"is_new"`
+			Tag         string `json:"tag"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || len(payload.Models) == 0 {
+		return base
+	}
+	out := append([]ModelInfo(nil), base...)
+	for _, m := range payload.Models {
+		id := strings.TrimSpace(m.Slug)
+		if id == "" {
+			id = strings.TrimSpace(m.ID)
+		}
+		label := strings.TrimSpace(m.DisplayName)
+		if label == "" {
+			label = strings.TrimSpace(m.Name)
+		}
+		tag := strings.TrimSpace(m.Tag)
+		if tag == "" && m.IsNew {
+			tag = "New"
+		}
+		out = appendUniqueModel(out, ModelInfo{
+			ID:          id,
+			Label:       label,
+			Tag:         tag,
+			Description: strings.TrimSpace(m.Description),
+		})
+	}
+	return out
+}
+
+func enrichClaudeModelsFromStats(home string, base []ModelInfo) []ModelInfo {
+	raw, err := os.ReadFile(filepath.Join(home, ".claude", "stats-cache.json"))
+	if err != nil {
+		return base
+	}
+	var payload struct {
+		ModelUsage map[string]any `json:"modelUsage"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || len(payload.ModelUsage) == 0 {
+		return base
+	}
+	out := append([]ModelInfo(nil), base...)
+	for id := range payload.ModelUsage {
+		out = appendUniqueModel(out, ModelInfo{ID: id, Label: id})
+	}
+	return out
+}
+
+func enrichGeminiModelsFromCache(home string, base []ModelInfo) []ModelInfo {
+	out := append([]ModelInfo(nil), base...)
+	if raw, err := os.ReadFile(filepath.Join(home, ".gemini", "settings.json")); err == nil {
+		var s struct {
+			Model string `json:"model"`
+		}
+		if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s.Model) != "" {
+			out = appendUniqueModel(out, ModelInfo{ID: s.Model, Label: s.Model})
+		}
+	}
+	return out
 }

@@ -83,6 +83,21 @@ Options:
 `, core.Version)
 }
 
+type multiRootFlag []string
+
+func (m *multiRootFlag) String() string {
+	return strings.Join(*m, string(os.PathListSeparator))
+}
+
+func (m *multiRootFlag) Set(val string) error {
+	for _, part := range strings.Split(val, string(os.PathListSeparator)) {
+		if p := strings.TrimSpace(part); p != "" {
+			*m = append(*m, p)
+		}
+	}
+	return nil
+}
+
 func main() {
 	core.ConfigureMemoryProfile()
 	core.ConfigureAndroidDNS()
@@ -135,7 +150,8 @@ func main() {
 	fs := flag.NewFlagSet("localmcp", flag.ContinueOnError)
 	fs.Usage = printHelp
 	port := fs.Int("port", 0, "")
-	root := fs.String("root", "", "")
+	var rootFlags multiRootFlag
+	fs.Var(&rootFlags, "root", "")
 	secretKeyFlag := fs.String("secret-key", "", "")
 	profile := fs.String("profile", "", "")
 	instance := fs.String("instance", "", "")
@@ -199,8 +215,8 @@ func main() {
 	}
 	workDir := cwd
 	var cliRoots []string
-	if *root != "" {
-		cliRoots = core.NormalizeRoots(cwd, strings.Split(*root, string(os.PathListSeparator)))
+	if len(rootFlags) > 0 {
+		cliRoots = core.NormalizeRoots(cwd, rootFlags)
 		if len(cliRoots) == 1 {
 			cand := cliRoots[0]
 			_, hasEnv := os.Stat(filepath.Join(cand, ".env"))

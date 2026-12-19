@@ -416,7 +416,15 @@ func extractStreamText(line string) string {
 	if json.Unmarshal([]byte(trimmed), &obj) != nil {
 		return line + "\n"
 	}
-	// Claude / Gemini / Codex / OpenCode / ACP JSONL event normalization
+	// Unwrap nested DSH / ACP event envelopes: { "event": { "type": ..., "data": { ... } } }
+	if ev, ok := obj["event"].(map[string]any); ok {
+		if data, ok := ev["data"].(map[string]any); ok {
+			obj = data
+		} else {
+			obj = ev
+		}
+	}
+	// Claude / Gemini / Codex / OpenCode / Doubao / DSH / ACP JSONL event normalization
 	if delta, ok := obj["delta"].(map[string]any); ok {
 		if t, ok := delta["text"].(string); ok && t != "" {
 			return t
@@ -429,6 +437,9 @@ func extractStreamText(line string) string {
 		return t + "\n"
 	}
 	if msg, ok := obj["message"].(map[string]any); ok {
+		if s, ok := msg["content"].(string); ok && s != "" {
+			return s + "\n"
+		}
 		if arr, ok := msg["content"].([]any); ok {
 			var sb strings.Builder
 			for _, item := range arr {
@@ -508,6 +519,20 @@ func runEngineCommand(ctx context.Context, engine, cwd, prompt, sessionID, model
 	case "dsh":
 		bin = lookBinary("dsh")
 		args = []string{"-p", prompt}
+	case "doubao":
+		bin = lookBinary("doubao")
+		safePrompt := prompt
+		if strings.TrimSpace(safePrompt) == "-" {
+			safePrompt = " -"
+		}
+		args = []string{"-p", safePrompt, "--output-format", "stream-json"}
+		jsonStream = true
+		if !newSession && sessionID != "" && !strings.HasPrefix(sessionID, "task_") {
+			args = append(args, "--resume", sessionID)
+		}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
 	case "qoder":
 		bin = lookBinary("qodercli", "qoder")
 		args = []string{"-p", prompt}

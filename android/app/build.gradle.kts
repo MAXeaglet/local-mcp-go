@@ -10,8 +10,8 @@ android {
         applicationId = "com.x500x.localmcp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 240
-        versionName = "0.2.40-go"
+        versionCode = 241
+        versionName = "0.2.41-go"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

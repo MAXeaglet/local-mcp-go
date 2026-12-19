@@ -1,141 +1,144 @@
+<div align="center">
+
 # LocalMCP Go
 
-[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![Zero CGo](https://img.shields.io/badge/CGo-0%20%7C%20Pure%20Go-2ea44f)](#核心特点)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue)](#快速安装)
-[![License](https://img.shields.io/badge/License-Apache%202.0-orange)](./LICENSE)
-[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white)](https://linux.do/)
+<p><strong>单二进制、零 CGo、超低内存的跨平台本地 MCP 能力网关与多智能体编排中枢</strong></p>
 
-**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把一台本地电脑或 Android 设备变成可安全授权、随时随地接入的 **MCP 能力网关与多智能体编排中枢**——以约 **9.6–10.9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **27.8 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
+<p>
+  <a href="https://github.com/x500x/local-mcp-go/releases/latest"><img src="https://img.shields.io/github/v/release/x500x/local-mcp-go?label=Release&color=2ea44f" alt="Release" /></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go 1.26+" /></a>
+  <a href="#核心特点"><img src="https://img.shields.io/badge/CGo-0%20%7C%20Pure%20Go-2ea44f" alt="Zero CGo" /></a>
+  <a href="#下载与安装"><img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue" alt="Platforms" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-orange" alt="License" /></a>
+  <a href="https://github.com/x500x/local-mcp-go/stargazers"><img src="https://img.shields.io/github/stars/x500x/local-mcp-go?style=flat" alt="GitHub Stars" /></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white" alt="LINUX DO" /></a>
+</p>
 
----
+</div>
 
-## 核心特点
+**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把你的 Windows、macOS、Linux 电脑或 Android 手机变成可安全授权、随时随地接入的 **标准 MCP 网关与多智能体编排中枢**——以约 **9.6–10.9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **27.8 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
 
-### 1. 极致轻量：单二进制、零 CGo、超低内存常驻
-- **极简依赖**：全项目零 CGo，整个 `go.mod` 仅依赖 Go 官方扩展库 `golang.org/x/sys` 与 `golang.org/x/crypto`，甚至移除了 `modernc.org/sqlite`，改用自研的零依赖纯 Go 只读 SQLite 读取器读取本地会话与工具索引。
-- **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）与 Android（`arm64`）7 平台单文件二进制约 **9.6–10.9 MB**（`.deb` 约 **3.2–3.6 MB**，`.tar.gz`/`.zip` 约 **3.9–4.5 MB**，`.AppImage`/`.dmg` 约 **4.4–5.1 MB**，原生 Android APK 约 **27.8 MB**），无需 Node.js、Python 或 Electron 运行时。
-- **激进的内存优化**：内置低内存配置（`GOGC=20`、`GOMEMLIMIT=4 MiB`、有界缓存通道与主动内存回收，并在 Windows 上释放 Go FIPS DRBG 预留页），作为后台常驻服务几乎无资源感知。
-
-### 2. 双协议接入 + 上游 MCP 聚合网关
-- **远程 Streamable HTTP + 本地 `stdio` 双模式**：
-  - `/mcp` 完整支持 MCP Streamable HTTP（POST JSON-RPC 2.0 单请求/批处理、GET SSE `notifications/tools/list_changed` 动态推送、DELETE 会话清理），配合 OAuth 2.1（PKCE S256）、`secret-key` 与 30 天 HttpOnly HMAC 滑动会话 Cookie。
-  - `localmcp stdio` 支持标准输入输出模式，可直接由 Claude Desktop、Cursor、Codex 等本地客户端拉起使用。
-- **上游 MCP 自动发现、聚合与断线重连**：自动扫描本机 AI 客户端及配置管理工具（如 Claude、Cursor、VS Code、CC-Switch / CC-Switch Plus、Magpie 等）的 MCP 服务配置，支持 `stdio` / `http` / `sse` 三种传输协议、启动前连通性预检、借助 Everything / Spotlight 索引自动定位非 `PATH` 可执行文件，并在 `/admin` 中一键批量启停与前缀隔离；对未启动的 HTTP/SSE 上游服务自动标记为「待启动（offline）」并在后台定时探活，宿主应用启动后自动重连。
-
-### 3. 不打扰桌面的后台执行与跨平台无障碍 UI 操控
-- **智能隐藏桌面执行（Windows）**：新开的 Shell 命令与交互式 Agent 引擎默认运行于专用隐藏 Windows 桌面（`LocalMCPHidden`），避免窗口弹出闪烁或抢占焦点；若检测到目标程序已在默认桌面（`Default`）可见运行，则自动保留在默认桌面执行，不强行隐藏已有前台应用；支持在 `/admin` 设置、系统托盘菜单或通过 `--hide-task-windows` / `--show-task-windows`（`HIDE_TASK_WINDOWS`）自由切换是否隐藏任务过程中的窗口并立即生效。
-- **后台无障碍 UI 操控**：`desktop_inspect` 与 `desktop_act` 直接通过系统无障碍树检查与操作桌面或 Android 应用，在不打断当前前台工作的前提下完成 UI 自动化；同时提供 Windows 原生键鼠控制、跨平台截屏、PowerShell 与 AppleScript 支持。
-
-### 4. 原生 Android 支持（免 Root APK + Termux）
-- **原生 Android APK**：将零 CGo 的 `android/arm64` Go 核心内嵌为 `liblocalmcp.so`（符合 Android 10+ W^X 规范），配合前台常驻服务（`LocalMcpService`）与内置本地 HTTP Bridge，免 Root 即可在手机上完整运行 MCP 网关与 `/admin` 控制台。
-- **Android 无障碍桥接与音频采集**：开启 `LocalMcpAccessibilityService` 后，`desktop_inspect`、`desktop_act`（支持单步与 `steps[]` 批量操作）、`take_screenshot` 与 `open_target` 会自动路由至 Android 无障碍桥接，支持界面控件树检查、点击/输入/滑动、截屏与应用拉起；同时提供 `capture_audio` 支持 Android 麦克风与系统播放音频（Android 10+）直采为 WAV。
-- **移动网络 DNS 竞速探测与缓存**：启动时自动探测并缓存可用的系统/网关/公共 DNS 解析器，并自动复用 Linux `arm64` 隧道客户端（`cloudflared` / `frpc`），确保 Android 与 Termux 环境下的公网穿透稳定可用。
-- **Termux 命令行支持**：同时提供独立 `localmcp-android-arm64` 二进制与 `install-termux.sh` 一键脚本，方便在 Termux 中以 CLI 方式运行。
-
-### 5. 开箱即用的极速搜索、文件传输与代码诊断
-- **极速本地检索**：`search_files` 优先调用 Windows Everything IPC / macOS Spotlight，并辅以并发目录过滤遍历（默认自动跳过构建产物、缓存与 worktree）。
-- **原生 MCP 文件传输与校验**：`transfer_file` 支持通过 MCP 原生 blob 直接读取图片/音频/文件、分块读写及 SHA-256 校验和验证，同时可在 `/admin` 生成临时文件分享链接。
-- **内置代码诊断**：`code_diagnostics` 一键汇总 `tsc`、ESLint、`ruff` 与 `go vet` 诊断结果。
-
-### 6. 多引擎会话编排与 28 款 Agent 技能网格
-- **跨引擎会话与项目索引**：自动发现并索引 Claude Code、Codex（JSONL + SQLite）、OpenCode、Gemini、DSH、ZCode、WorkBuddy、Antigravity、Pi、Accio、Factory、Hermes、OpenClaw 等本地会话与项目，通过 `agent_*` 工具实现多智能体注册、任务派发、结果回收与通知协作。
-- **技能发现与一键 Mesh**：通过 `local_skills` 按需发现与启用跨生态本地 `SKILL.md`；执行 `localmcp mesh install` 可将协同技能一键分发至 28 款主流 AI 编程工具。
-
-### 7. 轻量原生托盘、`/admin` 控制台与 9 种内网穿透（含 P2P 直连打洞）
-- **原生系统托盘与窗口控制**：Windows 默认启用带专属图标的系统托盘（可通过 `--no-tray` 关闭），支持在托盘菜单或 `/admin` 顶栏一键「隐藏/显示控制台窗口」（持久化 `--hide-window` / `HIDE_WINDOW` 配置），可执行文件内置应用图标与版本资源。
-- **极简 Web 控制台 (`/admin`)**：单页集中管理 MCP 接入地址与密钥、公网隧道切换、授权根目录与安全权限开关（只读 / 全控 / 控制 PIN）、文件上传下载与临时分享、上游 MCP 聚合（含「待启动」筛选）、技能开关及审计日志。
-- **9 种隧道模式与 P2P 直连打洞**：内置 `auto`、`local`、`p2p_direct`、`tunnl_gg`、`localhost_run`、`cloudflare_quick`、`cloudflare_auth`、`frp_custom`、`tailscale_funnel`；其中 `p2p_direct` 基于纯 Go 加密 UDP（X25519 + PSK + ChaCha20-Poly1305）实现局域网/DDNS/UPnP 零信令直连与内置信令 + STUN 公网 NAT 打洞；支持通过 `expose_port` 将本机服务以 `/p/` 或 `/r/` 临时暴露。
-- **系统集成与在线更新**：提供 `service install/uninstall` 开机自启与 `update` 从 GitHub Releases 在线自更新。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-light.webp" />
+    <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="880" alt="把本机能力封装为标准对外 MCP" />
+  </picture>
+</p>
+<p align="center"><sub><code>↖ 云端 AI（Gemini / ChatGPT）</code> · <code>↙ 本地客户端（stdio）</code> · <code>↗ 多智能体协同</code> · <code>↘ 跨设备 P2P / 隧道互联</code> — <strong>把本机能力封装为标准 MCP</strong>，受目录白名单、权限开关与密钥一键作废保护。</sub></p>
 
 ---
 
-## 架构演进对比
+## 下载与安装
 
-| 维度 | 传统桌面端方案 | LocalMCP Go |
+### 各平台直接下载（始终指向最新 Release）
+
+| 平台 | 架构 / 形态 | 直接下载 |
 | :--- | :--- | :--- |
-| 运行时与依赖 | Electron + Node.js + 原生插件 | 纯 Go 单二进制，零 CGo，仅 `golang.org/x/{sys,crypto}` |
-| SQLite 读取 | 依赖 CGo 或重型纯 Go 驱动 | 内置零依赖纯 Go 只读 SQLite 读取器 |
-| 二进制体积 | 数十至上百 MB | 约 9.6–10.9 MB（压缩包 ~3.2–5.1 MB，Android APK ~27.8 MB） |
-| 平台覆盖 | 桌面端为主 | Windows / macOS / Linux / Android（APK + Termux） |
-| 桌面界面 | Electron 独立窗口 | 轻量原生系统托盘 + 内置浏览器 `/admin` 控制台 |
-| 内存控制 | 常规进程常驻 | `GOGC=20` / `GOMEMLIMIT=4 MiB` + 主动内存回收 |
-| 执行体验 | 容易弹窗或抢占焦点 | Windows 智能隐藏桌面执行 + 桌面/Android 无障碍树后台操控 |
+| **Windows** | `x64` 单文件绿色版（双击即启托盘 + `/admin`） | [localmcp-windows-amd64.exe](https://github.com/x500x/local-mcp-go/releases/latest/download/localmcp-windows-amd64.exe) |
+| **Windows** | `ARM64` 单文件绿色版 | [localmcp-windows-arm64.exe](https://github.com/x500x/local-mcp-go/releases/latest/download/localmcp-windows-arm64.exe) |
+| **macOS** | Apple Silicon (`arm64`) `.dmg`（拖入应用程序即用） | [localmcp-darwin-arm64.dmg](https://github.com/x500x/local-mcp-go/releases/latest/download/localmcp-darwin-arm64.dmg) |
+| **macOS** | Intel (`amd64`) `.dmg` | [localmcp-darwin-amd64.dmg](https://github.com/x500x/local-mcp-go/releases/latest/download/localmcp-darwin-amd64.dmg) |
+| **Linux** | `x86_64` 跨发行版单文件 `.AppImage` | [localmcp-linux-amd64.AppImage](https://github.com/x500x/local-mcp-go/releases/latest/download/localmcp-linux-amd64.AppImage) |
+| **Linux** | `ARM64` 跨发行版单文件 `.AppImage` | [localmcp-linux-arm64.AppImage](https://github.com/x500x/local-mcp-go/releases/latest/download/localmcp-linux-arm64.AppImage) |
+| **Android** | `arm64-v8a` 免 Root 原生 APK（Android 8.0+） | [localmcp-android-arm64.apk](https://github.com/x500x/local-mcp-go/releases/latest/download/localmcp-android-arm64.apk) |
 
----
+> 更多产物（Debian/Ubuntu `.deb`、`.tar.gz`、macOS `.zip`、Termux 独立二进制与 `checksums.txt`）见 [GitHub Releases](https://github.com/x500x/local-mcp-go/releases/latest)。
 
-## 内置 MCP 工具一览
+### 一键安装脚本
 
-内置 **32 个** MCP 工具，会依据当前操作系统（Windows / macOS / Linux / Android）与权限开关自动裁剪，并可无缝叠加已启用的上游聚合 MCP 工具：
-
-| 分类 | 工具列表 |
-| :--- | :--- |
-| **文件与检索** | `list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`、`local_skills` |
-| **系统与命令** | `computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell` *(Win)*、`run_applescript` *(macOS)*、`take_screenshot` *(桌面/Android)*、`capture_audio` *(Android)*、`open_target` *(桌面/Android)*、`expose_port` |
-| **桌面 / 移动自动化** | `desktop_inspect` *(桌面/Android)*、`desktop_act` *(桌面/Android)*、`get_cursor_position` *(Win)*、`move_mouse` *(Win)*、`mouse_click` *(Win)*、`press_keys` *(Win)*、`type_text` *(Win)* |
-| **多智能体编排** | `agent_list`、`agent_project`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify` |
-
----
-
-## 快速安装
-
-### macOS & Linux 一键安装（推荐）
-
-自动识别系统与架构（`arm64` / `amd64`）、下载对应安装包、赋予可执行权限、解除 macOS Gatekeeper 隔离属性，并注册应用入口与 `localmcp` 命令：
+- **macOS & Linux**（自动识别架构、解除 macOS Gatekeeper 隔离属性并注册 `localmcp` 命令）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/install.sh | bash
 ```
 
-### Android Termux 一键安装
+- **Android Termux**：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/install-termux.sh | bash
 ```
 
-### 各平台直接安装包
+---
 
-从 [GitHub Releases](https://github.com/x500x/local-mcp-go/releases) 下载对应平台产物：
+## 三步快速接入云端 AI
 
-- **Windows**：下载 `localmcp-windows-amd64.exe`（或 `arm64`），双击直接运行，默认启动系统托盘并打开 `/admin` 控制台。
-- **macOS**：下载 `localmcp-darwin-arm64.dmg`（Apple Silicon）或 `localmcp-darwin-amd64.dmg`（Intel），将 `LocalMCP.app` 拖入「应用程序」即可双击静默启动并打开 `/admin` 控制台（另提供 `.zip`）。
-- **Linux**：下载跨发行版单文件 `localmcp-linux-amd64.AppImage`（或 `arm64`）赋予可执行权限即可运行；Debian / Ubuntu 也可直接安装 `localmcp_*.deb`（`sudo dpkg -i localmcp_*.deb`）。
-- **Android**：下载 `localmcp-android-arm64.apk`（Android 8.0+ / `arm64-v8a`，免 Root），安装后打开应用启动前台服务，按需授予文件访问权限与「LocalMCP 无障碍服务」即可在手机上启用 MCP 网关、`/admin` 控制台与 UI 自动化。
+### 第 1 步：启动 LocalMCP Go 并在 `/admin` 复制接入地址
+
+1. **启动服务**：
+   - **Windows / macOS**：直接双击下载的程序（或在终端运行 `localmcp start --full-control --root <你的目录>`），程序会常驻系统托盘并自动打开浏览器管理控制台 `http://127.0.0.1:8787/admin`。
+   - **Linux / 服务器**：运行 `localmcp start --no-tray --full-control --root <你的目录>`，终端会直接打印本地与公网 `/mcp` 接入地址。
+   - **Android**：安装并打开 APK，点击启动前台服务，按需授予「文件访问」与「LocalMCP 无障碍服务」权限，进入内置 `/admin` 控制台。
+2. **开启公网隧道并复制链接**：
+   - 在 `/admin` 左侧进入 **「公网隧道」**，选择 `自动择优 (auto)` 或指定隧道（如 Cloudflare 临时隧道、固定域名、Tailscale Funnel、FRP 等）。
+   - 回到 **「概览与接入」**，点击复制带 `secret-key` 的公网 `/mcp` 接入地址（同时可直接复制主流客户端配置片段）。
+
+### 第 2 步 & 第 3 步：在 Gemini / ChatGPT 中添加并在对话中实时操控
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>02 · 接入 Gemini 网页端</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-zh.webp" width="100%" alt="02 · 接入 Gemini 网页端" /><br>
+      <sub>在 Gemini 网页端打开 <code>设置 → 关联应用 / 自定义</code>，粘贴从 <code>/admin</code> 复制的 <code>/mcp</code> 地址并确认保存即可关联。</sub>
+    </td>
+    <td width="50%" valign="top">
+      <strong>03 · 对话中 <code>@LocalMCP</code> 实时操控</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-zh.webp" width="100%" alt="03 · 对话中实时操控" /><br>
+      <sub>在对话框输入 <code>@LocalMCP</code> 选中你的设备，即可读取硬件状态、毫秒搜文件、读写代码、跑命令或后台操控桌面/手机应用。</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>ChatGPT 网页端接入演示（点击展开）</strong></summary>
+
+在 ChatGPT 网页端打开 **「应用 / 插件 → 添加自定义 MCP」**，填入名称与从 `/admin` 复制的 `/mcp?secret-key=...` 地址即可完成关联：
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-zh.webp" width="760" alt="ChatGPT Custom MCP 接入演示" />
+</p>
+</details>
+
+> **安全提示**：带 `secret-key` 的 `/mcp` 地址等同于已授权目录与工具的访问钥匙，仅限本人可信 AI 客户端使用。如需作废旧链接，在 `/admin` 的 **「安全」** 中一键轮换密钥即可立即生效。
 
 ---
 
-## 使用方式
+## 详细使用方法
 
-### 1. 启动 HTTP 服务或系统托盘
+### 1. `/admin` 浏览器控制台导览
 
-```powershell
-# Windows 默认启动系统托盘并自动打开浏览器管理控制台 (/admin)
-localmcp start --full-control --root E:\work
+无需记忆繁杂参数，启动后打开 `http://127.0.0.1:8787/admin`（支持中/英/日/韩/法/德/西 7 种语言）即可图形化完成全部配置：
 
-# 启动时隐藏 Windows 控制台窗口（可在托盘菜单或 /admin 顶栏随时切换显示）
-localmcp start --hide-window --full-control --root E:\work
+| 分组 | 面板 | 常用操作 |
+| :--- | :--- | :--- |
+| **核心** | **概览与接入** | 查看本机与公网 `/mcp` 地址、一键复制接入链接与客户端配置片段、快速切换 Windows 控制台窗口显隐 |
+| **核心** | **公网隧道** | 在 9 种隧道模式间一键切换，查看实时状态、延迟与重启隧道 |
+| **核心** | **文件传输** | 浏览器直接上传/下载本机文件，生成带过期时间（TTL）的 `/f/<token>` 临时分享链接并支持随时撤销 |
+| **安全与边界** | **目录** | 增删已授权根目录白名单（支持多根目录，所有文件与命令操作严格限制在白名单内） |
+| **安全与边界** | **权限** | 细粒度开关文件写入、Shell 执行、桌面/手机自动化、截屏与多智能体编排等能力，或一键切换只读模式 |
+| **安全与边界** | **脱敏** | 开关文本/图片敏感信息自动脱敏规则，避免凭据、密钥或隐私内容意外发送给云端模型 |
+| **安全与边界** | **安全** | 轮换 `SECRET_KEY`、设置 `CONTROL_PIN`、开关隐藏任务窗口与敏感路径保护（`SENSITIVE_PATH_GUARD`） |
+| **扩展与监控** | **外部 MCP** | 自动扫描本机 Claude / Cursor / VS Code / CC-Switch 等配置中的上游 MCP 服务，批量启停并聚合到统一 `/mcp` 入口 |
+| **扩展与监控** | **技能** | 查看并按需启用跨生态本地 `SKILL.md` 技能 |
+| **扩展与监控** | **日志** | 实时查看 MCP 工具调用记录与运行审计日志 |
 
-# 纯命令行模式（不启用系统托盘），仅监听本地 127.0.0.1:8787
-localmcp start --no-tray --local-only --full-control --root E:\work
+### 2. 锁定固定公网地址（避免重启后 URL 变化）
 
-# 只读安全模式启动（禁用写入、Shell 与桌面操控工具）
-localmcp start --read-only --root E:\work
+默认临时隧道（如 `cloudflare_quick`、`tunnl_gg`）在重启后会分配新的随机域名。如果希望长期在 Gemini / ChatGPT 中固定使用同一个 `/mcp` 地址，可在 `/admin → 公网隧道` 或通过命令行参数选择以下方案：
 
-# 指定公网隧道模式（支持 auto / p2p_direct / tunnl_gg / localhost_run / cloudflare_quick / cloudflare_auth / frp_custom / tailscale_funnel）
-localmcp start --tunnel cloudflare_quick --full-control --root E:\work
-```
+| 适用条件 | 推荐模式 | 命令行示例 |
+| :--- | :--- | :--- |
+| **已有自有域名**（托管在 Cloudflare） | `cloudflare_auth` | `localmcp start --tunnel cloudflare_auth --cf-token <TOKEN> --cf-hostname mcp.example.com` |
+| **无域名、想免费固定 HTTPS** | `tailscale_funnel` | `localmcp start --tunnel tailscale_funnel --ts-authkey <KEY> --ts-hostname my-pc` |
+| **自有公网 VPS** | `frp_custom` | `localmcp start --tunnel frp_custom --frp-server <IP> --frp-port 7000 --frp-token <TOKEN> --frp-domain mcp.example.com` |
+| **局域网 / 零第三方中转** | `p2p_direct` | `localmcp start --tunnel p2p_direct --p2p-port 18787 --p2p-upnp` |
 
-在 **Android Termux** 中启动：
+> 上述参数启动一次后会自动持久化到实例配置（`.env`），后续直接运行 `localmcp start --resume` 或双击程序即可自动沿用。
 
-```bash
-localmcp start --full-control --root "${HOME}"
-# 如需访问共享存储，先执行 termux-setup-storage
-localmcp start --full-control --root /sdcard
-```
+### 3. 本地 `stdio` 模式接入桌面 AI 客户端（无需公网隧道）
 
-### 2. 以本地 `stdio` 模式接入 AI 客户端
-
-无需启动 HTTP 服务，直接在 Claude Desktop、Cursor、Codex 等客户端的 MCP 配置中拉起：
+在 Claude Desktop、Cursor、Codex、Windsurf、Antigravity 等本地 MCP 客户端中，直接通过 `stdio` 拉起 `localmcp`，零端口占用、零网络延迟：
 
 ```json
 {
@@ -148,9 +151,38 @@ localmcp start --full-control --root /sdcard
 }
 ```
 
-### 3. P2P 直连打洞（UDP Hole Punching）
+> 支持配置多个授权目录：通过多次传入 `--root` 或使用系统路径分隔符（Windows 用 `;`，macOS/Linux 用 `:`）指定。
 
-无需第三方中转，通过端到端加密 UDP（X25519 + `SECRET_KEY` + ChaCha20-Poly1305）直接连接远程 Host：
+### 4. 常用命令行启动方式
+
+```powershell
+# Windows 默认启动系统托盘并自动打开浏览器管理控制台 (/admin)
+localmcp start --full-control --root E:\work
+
+# 同时授权多个根目录，并在启动时隐藏 Windows 控制台窗口（可在托盘菜单或 /admin 顶栏随时恢复显示）
+localmcp start --hide-window --full-control --root E:\work --root D:\docs
+
+# 纯命令行模式（不启用系统托盘），仅监听本地 127.0.0.1:8787
+localmcp start --no-tray --local-only --full-control --root E:\work
+
+# 只读安全模式启动（禁用写入、Shell 与桌面操控工具，且强制开启敏感路径保护）
+localmcp start --read-only --root E:\work
+
+# 指定公网隧道模式（auto / local / p2p_direct / tunnl_gg / localhost_run / cloudflare_quick / cloudflare_auth / frp_custom / tailscale_funnel）
+localmcp start --tunnel cloudflare_quick --full-control --root E:\work
+```
+
+在 **Android Termux** 中启动：
+
+```bash
+localmcp start --full-control --root "${HOME}"
+# 如需访问共享存储，先执行 termux-setup-storage
+localmcp start --full-control --root /sdcard
+```
+
+### 5. 纯 Go P2P 直连打洞（UDP Hole Punching）
+
+无需第三方云端中转，通过端到端加密 UDP（X25519 + `SECRET_KEY` + ChaCha20-Poly1305）直接连接远程 Host：
 
 ```powershell
 # 1) Host 端：局域网 / 公网直连 / UPnP 模式（零信令）
@@ -173,7 +205,7 @@ localmcp p2p connect --target "localmcp-p2p://..." --secret-key <KEY> --stdio
 localmcp p2p probe --upnp
 ```
 
-### 4. 常用管理命令
+### 6. 常用管理命令
 
 ```bash
 localmcp status               # 查看运行状态
@@ -185,6 +217,70 @@ localmcp mesh uninstall       # 卸载已安装的 mesh 技能
 localmcp service install      # 注册系统登录开机自启服务
 localmcp service uninstall    # 移除开机自启服务
 ```
+
+---
+
+## 核心特点
+
+### 1. 极致轻量：单二进制、零 CGo、超低内存常驻
+- **极简依赖**：全项目零 CGo，整个 `go.mod` 仅依赖 Go 官方扩展库 `golang.org/x/sys` 与 `golang.org/x/crypto`，自研零依赖纯 Go 只读 SQLite 读取器读取本地会话与工具索引。
+- **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）与 Android（`arm64`）7 平台单文件二进制约 **9.6–10.9 MB**（`.deb` 约 **3.2–3.6 MB**，`.tar.gz`/`.zip` 约 **3.9–4.5 MB**，`.AppImage`/`.dmg` 约 **4.4–5.1 MB**，原生 Android APK 约 **27.8 MB**），无需 Node.js、Python 或 Electron 运行时。
+- **激进的内存优化**：内置低内存配置（`GOGC=20`、`GOMEMLIMIT=4 MiB`、有界缓存通道与主动内存回收，并在 Windows 上释放 Go FIPS DRBG 预留页），作为后台常驻服务几乎无资源感知。
+
+### 2. 双协议接入 + 上游 MCP 聚合网关
+- **远程 Streamable HTTP + 本地 `stdio` 双模式**：`/mcp` 完整支持 MCP Streamable HTTP（兼容最新 `2026-07-28` 协议规范、POST JSON-RPC 2.0、GET SSE `notifications/tools/list_changed` 动态推送、DELETE 会话清理），配合 OAuth 2.1（PKCE S256）、`secret-key` 与 30 天 HttpOnly HMAC 滑动会话 Cookie；`localmcp stdio` 可直接由本地客户端拉起。
+- **上游 MCP 自动发现、聚合与断线重连**：自动扫描本机 AI 客户端及配置管理工具（Claude、Cursor、VS Code、CC-Switch / CC-Switch Plus、Magpie 等）的 MCP 服务配置，支持 `stdio` / `http` / `sse` 三种传输协议、启动前连通性预检、借助 Everything / Spotlight 索引自动定位非 `PATH` 可执行文件，并在 `/admin` 中一键批量启停与前缀隔离；对未启动的 HTTP/SSE 上游服务自动标记为「待启动（offline）」并在后台定时探活，宿主应用启动后自动重连。
+
+### 3. 不打扰桌面的后台执行与跨平台无障碍 UI 操控
+- **智能隐藏桌面执行（Windows）**：新开的 Shell 命令与交互式 Agent 引擎默认运行于专用隐藏 Windows 桌面（`LocalMCPHidden`），避免窗口弹出闪烁或抢占焦点；若检测到目标程序已在默认桌面可见运行，则自动保留在默认桌面执行；支持在 `/admin`、系统托盘或通过 `--hide-task-windows` / `--show-task-windows` 实时切换。
+- **后台无障碍 UI 操控与单窗口后台截屏**：`desktop_inspect` 与 `desktop_act` 直接通过系统无障碍树检查与操作桌面或 Android 应用；`take_screenshot` 支持指定 `window_id`/`app` 后台单窗口截屏（Windows `PrintWindow` / macOS `screencapture -l` / Linux X11），`open_target(background: true)` 支持不抢焦点的后台启动；同时提供 Windows 原生键鼠控制、PowerShell 与 AppleScript 支持。
+
+### 4. 原生 Android 支持（免 Root APK + Termux）
+- **原生 Android APK**：将零 CGo 的 `android/arm64` Go 核心内嵌为 `liblocalmcp.so`（符合 Android 10+ W^X 规范），配合前台常驻服务（`LocalMcpService`）与内置本地 HTTP Bridge，免 Root 即可在手机上完整运行 MCP 网关与 `/admin` 控制台。
+- **Android 无障碍桥接与音频采集**：开启 `LocalMcpAccessibilityService` 后，`desktop_inspect`、`desktop_act`（支持单步与 `steps[]` 批量操作）、`take_screenshot` 与 `open_target` 自动路由至 Android 无障碍桥接；同时提供 `capture_audio` 支持 Android 麦克风与系统播放音频（Android 10+）直采为 WAV。
+- **移动网络 DNS 竞速探测与缓存**：启动时自动探测并缓存可用的系统/网关/公共 DNS 解析器，并自动复用 Linux `arm64` 隧道客户端（`cloudflared` / `frpc`），确保 Android 与 Termux 环境下的公网穿透稳定可用。
+
+### 5. 开箱即用的极速搜索、文件传输、安全脱敏与代码诊断
+- **极速本地检索**：`search_files` 优先调用 Windows Everything IPC / macOS Spotlight（支持多词 AND / `|` OR / 多根目录下推），并支持受控的 `content` 全文检索与并发目录过滤遍历（默认自动跳过构建产物、缓存与 worktree）。
+- **原生 MCP 文件传输与校验**：`transfer_file` 支持通过 MCP 原生 blob 直接读取图片/音频/文件、分块读写及 SHA-256 校验和验证，同时可在 `/admin` 生成临时文件分享链接。
+- **纵深安全防护**：内置目录白名单、默认开启的敏感路径保护（`SENSITIVE_PATH_GUARD`）、`CONTROL_PIN` 二次校验以及文本/图片内容脱敏。
+- **内置代码诊断**：`code_diagnostics` 一键汇总 `tsc`、ESLint、`ruff` 与 `go vet` 诊断结果。
+
+### 6. 多引擎会话编排与 28 款 Agent 技能网格
+- **跨引擎会话与项目索引**：自动发现并索引 Claude Code、Codex（JSONL + SQLite）、OpenCode、Gemini、Doubao CLI、Cursor / Grok Build、DSH、ZCode、WorkBuddy、Antigravity、Pi、Accio、Factory、Hermes、OpenClaw 等本地会话与项目，通过 `agent_*` 工具实现多智能体注册、任务派发、结果回收与通知协作。
+- **技能发现与一键 Mesh**：通过 `local_skills` 按需发现与启用跨生态本地 `SKILL.md`；执行 `localmcp mesh install` 可将协同技能一键分发至 28 款主流 AI 编程工具。
+
+---
+
+## 架构演进对比
+
+| 维度 | 传统桌面端方案 | LocalMCP Go |
+| :--- | :--- | :--- |
+| 运行时与依赖 | Electron + Node.js + 原生插件 | 纯 Go 单二进制，零 CGo，仅 `golang.org/x/{sys,crypto}` |
+| SQLite 读取 | 依赖 CGo 或重型纯 Go 驱动 | 内置零依赖纯 Go 只读 SQLite 读取器 |
+| 二进制体积 | 数十至上百 MB | 约 9.6–10.9 MB（压缩包 ~3.2–5.1 MB，Android APK ~27.8 MB） |
+| 平台覆盖 | 桌面端为主 | Windows / macOS / Linux / Android（APK + Termux） |
+| 桌面界面 | Electron 独立窗口 | 轻量原生系统托盘 + 内置浏览器 `/admin` 控制台 |
+| 内存控制 | 常规进程常驻 | `GOGC=20` / `GOMEMLIMIT=4 MiB` + 主动内存回收 |
+| 执行体验 | 容易弹窗或抢占焦点 | Windows 智能隐藏桌面执行 + 桌面/Android 无障碍树后台操控 |
+
+---
+
+## 内置 MCP 工具一览
+
+内置 **32 个** MCP 工具，会依据当前操作系统（Windows / macOS / Linux / Android）与权限开关自动裁剪，并可无缝叠加已启用的上游聚合 MCP 工具：
+
+<details open>
+<summary><strong>查看全部 32 项内置 MCP 工具</strong></summary>
+
+| 分类 | 工具列表 |
+| :--- | :--- |
+| **文件与检索** | `list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`、`local_skills` |
+| **系统与命令** | `computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell` *(Win)*、`run_applescript` *(macOS)*、`take_screenshot` *(桌面/Android)*、`capture_audio` *(Android)*、`open_target` *(桌面/Android)*、`expose_port` |
+| **桌面 / 移动自动化** | `desktop_inspect` *(桌面/Android)*、`desktop_act` *(桌面/Android)*、`get_cursor_position` *(Win)*、`move_mouse` *(Win)*、`mouse_click` *(Win)*、`press_keys` *(Win)*、`type_text` *(Win)* |
+| **多智能体编排** | `agent_list`、`agent_project`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify` |
+
+</details>
 
 ---
 
@@ -235,13 +331,13 @@ go test -v ./...
 
 ## License
 
-本项目基于 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（Copyright 2026 Tong Li / QuietPhoenix `@ssesweb`）以 Go 语言重写与二次开发，继续遵循 **Apache License, Version 2.0** 开源发布，完整保留上游 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE) 文件。
+本项目基于 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp)（Copyright 2026 Tong Li / QuietPhoenix `@ssesweb`）以 Go 语言重写与二次开发，继续遵循 **Apache License, Version 2.0** 开源发布，完整保留上游 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE) 文件（README 中部分云端客户端接入动图与 MCP 概念图沿用自上游仓库 `assets` 分支）。
 
 依据 Apache License 2.0 第 4(b) 条，本派生版本的主要变更包括：
 - 使用纯 Go（零 CGo、仅 `golang.org/x/sys` 与 `golang.org/x/crypto` 两个官方扩展依赖）重写后端服务、CLI、MCP 工具集与多引擎会话索引，并以自研零依赖只读 SQLite 读取器替代外部 SQLite 驱动；
 - 以轻量原生系统托盘（支持 Windows 默认托盘与控制台窗口显隐切换）和极简 Web 管理控制台（`/admin`，支持 7 种语言）替代原 Electron 桌面端，移除原内置远程工作台与 WebRTC 栈，改为纯 Go 零 CGo 加密 UDP P2P 直连打洞（`p2p_direct`）及内置轻量信令/STUN 服务（`localmcp signal`）；
-- 新增本地 `stdio` 模式、上游本地/远程 MCP 自动发现与聚合网关（含离线 HTTP/SSE 自动探活重连）、按需技能启用与临时文件分享链接；
-- 新增 Windows 智能隐藏桌面执行（默认桌面已有可见窗口时保留在默认桌面，新开进程放隐藏桌面）、无焦点干扰的桌面/Android 无障碍操控与 Android 音频采集（`capture_audio`）、原生 Android APK（前台服务 + 无障碍桥接 + 智能 DNS 探测）与 Termux 支持、深度低内存运行配置，以及 7 平台单二进制 / `.dmg` / `.AppImage` / `.deb` / `.apk` 打包支持。
+- 新增本地 `stdio` 模式、上游本地/远程 MCP 自动发现与聚合网关（含离线 HTTP/SSE 自动探活重连）、按需技能启用、文本/图片脱敏与临时文件分享链接；
+- 新增 Windows 智能隐藏桌面执行（默认桌面已有可见窗口时保留在默认桌面，新开进程放隐藏桌面）、无焦点干扰的桌面/Android 无障碍操控与单窗口后台截屏、Android 音频采集（`capture_audio`）、原生 Android APK（前台服务 + 无障碍桥接 + 智能 DNS 探测）与 Termux 支持、深度低内存运行配置，以及 7 平台单二进制 / `.dmg` / `.AppImage` / `.deb` / `.apk` 打包支持。
 
 ---
 

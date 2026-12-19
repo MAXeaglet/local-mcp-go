@@ -14,6 +14,8 @@
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white" alt="LINUX DO" /></a>
 </p>
 
+<p><strong>简体中文</strong> · <a href="./README_EN.md">English</a></p>
+
 </div>
 
 **LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把你的 Windows、macOS、Linux 电脑或 Android 手机变成可安全授权、随时随地接入的 **标准 MCP 网关与多智能体编排中枢**——以约 **9.6–10.9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **27.8 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。

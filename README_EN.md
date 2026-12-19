@@ -11,14 +11,15 @@
   <a href="#download--installation"><img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue" alt="Platforms" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-orange" alt="License" /></a>
   <a href="https://github.com/x500x/local-mcp-go/stargazers"><img src="https://img.shields.io/github/stars/x500x/local-mcp-go?style=flat" alt="GitHub Stars" /></a>
+  <a href="./README.md"><img src="https://img.shields.io/badge/README-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2f81f7?logo=googletranslate&logoColor=white" alt="简体中文 README" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white" alt="LINUX DO" /></a>
 </p>
 
-<p><a href="./README.md">简体中文</a> · <strong>English</strong></p>
+<p>🌐 <a href="./README.md"><strong>简体中文</strong></a> · <strong>English</strong></p>
 
 </div>
 
-**LocalMCP Go** is a pure-Go, single-binary rewrite and evolution of the open-source project [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp). It turns any Windows, macOS, Linux machine, or Android phone into a securely authorized **standard MCP gateway and multi-agent orchestrator**—packaged as a **~9.6–10.9 MB, zero-CGo** native binary with minimal dependencies (and a **~27.8 MB** rootless Android APK), replacing the heavy Electron desktop app with a lightweight native system tray and an embedded browser console (`/admin`).
+**LocalMCP Go** is a pure-Go, single-binary rewrite and evolution of the open-source project [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp). It turns any Windows, macOS, Linux machine, or Android phone into a securely authorized **standard MCP gateway and multi-agent orchestrator**—packaged as a **~11.3–12.9 MB, zero-CGo** native binary with minimal dependencies (and a **~27.4 MB** rootless Android APK), replacing the heavy Electron desktop app with a lightweight native system tray and an embedded browser console (`/admin`).
 
 <p align="center">
   <picture>
@@ -226,7 +227,7 @@ localmcp service uninstall    # Remove OS login autostart service
 
 ### 1. Ultra-Lightweight: Single Binary, Zero CGo, Minimal Footprint
 - **Minimal dependencies**: 100% pure Go with zero CGo; `go.mod` depends only on `golang.org/x/sys` and `golang.org/x/crypto`, using a custom zero-dependency pure-Go read-only SQLite reader for local session and tool indexes.
-- **Compact size**: Single binaries for 7 targets (`windows/darwin/linux` `amd64` & `arm64`, plus `android/arm64`) are **~9.6–10.9 MB** (`.deb` ~3.2–3.6 MB, `.tar.gz`/`.zip` ~3.9–4.5 MB, `.AppImage`/`.dmg` ~4.4–5.1 MB, rootless Android APK ~27.8 MB) with no Node.js, Python, or Electron runtime required.
+- **Compact size**: Single binaries for 7 targets (`windows/darwin/linux` `amd64` & `arm64`, plus `android/arm64`) are **~11.3–12.9 MB** (`.deb` ~3.7–4.2 MB, `.tar.gz`/`.zip` ~4.6–5.2 MB, `.AppImage`/`.dmg` ~5.0–5.9 MB, rootless Android APK ~27.4 MB) with no Node.js, Python, or Electron runtime required.
 - **Aggressive memory tuning**: Built-in low-memory profile (`GOGC=20`, `GOMEMLIMIT=4 MiB`, bounded buffers, active GC reclamation, and Windows FIPS DRBG page release) for near-zero idle overhead.
 
 ### 2. Dual Protocol + Upstream MCP Aggregation Gateway
@@ -260,7 +261,7 @@ localmcp service uninstall    # Remove OS login autostart service
 | :--- | :--- | :--- |
 | Runtime & Dependencies | Electron + Node.js + native addons | Pure Go single binary, zero CGo, only `golang.org/x/{sys,crypto}` |
 | SQLite Reading | CGo or heavy third-party drivers | Built-in zero-dependency pure-Go read-only SQLite reader |
-| Package Size | Tens to hundreds of MB | ~9.6–10.9 MB (~3.2–5.1 MB archives, ~27.8 MB Android APK) |
+| Package Size | Tens to hundreds of MB | ~11.3–12.9 MB (~3.7–5.9 MB archives, ~27.4 MB Android APK) |
 | Platform Coverage | Primarily desktop | Windows / macOS / Linux / Android (APK + Termux) |
 | User Interface | Standalone Electron window | Lightweight native system tray + embedded `/admin` web console |
 | Memory Footprint | Standard resident Electron process | `GOGC=20` / `GOMEMLIMIT=4 MiB` + proactive GC release |

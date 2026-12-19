@@ -11,14 +11,15 @@
   <a href="#下载与安装"><img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue" alt="Platforms" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-orange" alt="License" /></a>
   <a href="https://github.com/x500x/local-mcp-go/stargazers"><img src="https://img.shields.io/github/stars/x500x/local-mcp-go?style=flat" alt="GitHub Stars" /></a>
+  <a href="./README_EN.md"><img src="https://img.shields.io/badge/README-English-2f81f7?logo=googletranslate&logoColor=white" alt="English README" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-1f2328?logo=discourse&logoColor=white" alt="LINUX DO" /></a>
 </p>
 
-<p><strong>简体中文</strong> · <a href="./README_EN.md">English</a></p>
+<p>🌐 <strong>简体中文</strong> · <a href="./README_EN.md"><strong>English</strong></a></p>
 
 </div>
 
-**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把你的 Windows、macOS、Linux 电脑或 Android 手机变成可安全授权、随时随地接入的 **标准 MCP 网关与多智能体编排中枢**——以约 **9.6–10.9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **27.8 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
+**LocalMCP Go** 是开源项目 [ssesweb/local-mcp](https://github.com/ssesweb/local-mcp) 的纯 Go 单二进制重写与深度演进版本。它把你的 Windows、macOS、Linux 电脑或 Android 手机变成可安全授权、随时随地接入的 **标准 MCP 网关与多智能体编排中枢**——以约 **11.3–12.9 MB、零 CGo、极简外部依赖** 的原生可执行文件（以及约 **27.4 MB** 的免 Root Android APK），替代重型 Electron 桌面端，提供轻量系统托盘与内置浏览器管理控制台（`/admin`）。
 
 <p align="center">
   <picture>
@@ -226,7 +227,7 @@ localmcp service uninstall    # 移除开机自启服务
 
 ### 1. 极致轻量：单二进制、零 CGo、超低内存常驻
 - **极简依赖**：全项目零 CGo，整个 `go.mod` 仅依赖 Go 官方扩展库 `golang.org/x/sys` 与 `golang.org/x/crypto`，自研零依赖纯 Go 只读 SQLite 读取器读取本地会话与工具索引。
-- **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）与 Android（`arm64`）7 平台单文件二进制约 **9.6–10.9 MB**（`.deb` 约 **3.2–3.6 MB**，`.tar.gz`/`.zip` 约 **3.9–4.5 MB**，`.AppImage`/`.dmg` 约 **4.4–5.1 MB**，原生 Android APK 约 **27.8 MB**），无需 Node.js、Python 或 Electron 运行时。
+- **小巧体积**：Windows / macOS / Linux（`amd64` & `arm64`）与 Android（`arm64`）7 平台单文件二进制约 **11.3–12.9 MB**（`.deb` 约 **3.7–4.2 MB**，`.tar.gz`/`.zip` 约 **4.6–5.2 MB**，`.AppImage`/`.dmg` 约 **5.0–5.9 MB**，原生 Android APK 约 **27.4 MB**），无需 Node.js、Python 或 Electron 运行时。
 - **激进的内存优化**：内置低内存配置（`GOGC=20`、`GOMEMLIMIT=4 MiB`、有界缓存通道与主动内存回收，并在 Windows 上释放 Go FIPS DRBG 预留页），作为后台常驻服务几乎无资源感知。
 
 ### 2. 双协议接入 + 上游 MCP 聚合网关
@@ -260,7 +261,7 @@ localmcp service uninstall    # 移除开机自启服务
 | :--- | :--- | :--- |
 | 运行时与依赖 | Electron + Node.js + 原生插件 | 纯 Go 单二进制，零 CGo，仅 `golang.org/x/{sys,crypto}` |
 | SQLite 读取 | 依赖 CGo 或重型纯 Go 驱动 | 内置零依赖纯 Go 只读 SQLite 读取器 |
-| 二进制体积 | 数十至上百 MB | 约 9.6–10.9 MB（压缩包 ~3.2–5.1 MB，Android APK ~27.8 MB） |
+| 二进制体积 | 数十至上百 MB | 约 11.3–12.9 MB（压缩包 ~3.7–5.9 MB，Android APK ~27.4 MB） |
 | 平台覆盖 | 桌面端为主 | Windows / macOS / Linux / Android（APK + Termux） |
 | 桌面界面 | Electron 独立窗口 | 轻量原生系统托盘 + 内置浏览器 `/admin` 控制台 |
 | 内存控制 | 常规进程常驻 | `GOGC=20` / `GOMEMLIMIT=4 MiB` + 主动内存回收 |

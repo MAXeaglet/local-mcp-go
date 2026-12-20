@@ -78,7 +78,7 @@ func buildSystemTools(
 	return []ToolDef{
 		{
 			Name:        "computer_status",
-			Description: "Return host status, allowed roots, capabilities, GUIDE rules, and skills.",
+			Description: "Call first on new sessions: return host status, allowed roots, capabilities, GUIDE rules, skills, and cloud-client self-bootstrap hints.",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
 				"type": "object",
@@ -119,9 +119,10 @@ func buildSystemTools(
 					"capabilities":    cfg.Capabilities(),
 					"defaultShell":    core.ResolveShell("auto", s.DefaultShell),
 					"guideFilePath":   guidePath,
-					"guideRules":      guideText,
-					"primarySkillDir": primaryDir,
-					"skills":          skillOut,
+					"guideRules":         guideText,
+					"primarySkillDir":    primaryDir,
+					"skills":             skillOut,
+					"cloudBootstrapHint": core.BuildCloudBootstrapHint(s),
 				}
 				if androidBridgeURL() != "" {
 					hctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -23,12 +23,16 @@ import (
 )
 
 const (
-	uiCookieName         = "lmcp_ui_sess"
-	uiSessionTTL         = 30 * 24 * time.Hour
-	uiRefreshThreshold   = 7 * 24 * time.Hour
-	wsTicketTTL          = 2 * time.Minute
-	maxLoginFailures     = 10
-	loginLockoutDuration = 10 * time.Minute
+	uiCookieName                   = "lmcp_ui_sess"
+	uiSessionTTL                   = 30 * 24 * time.Hour
+	uiRefreshThreshold             = 7 * 24 * time.Hour
+	wsTicketTTL                    = 2 * time.Minute
+	maxLoginFailures               = 10
+	loginLockoutDuration           = 10 * time.Minute
+	oauthRegisterWindow            = 60 * time.Second
+	maxOAuthRegistrationsPerWindow = 20
+	pendingOAuthClientTTL          = 30 * time.Minute
+	maxOAuthClients                = 256
 )
 
 // AuthContext represents an authenticated caller identity.
@@ -47,10 +51,11 @@ type MCPSession struct {
 }
 
 type oauthClient struct {
-	ClientID     string   `json:"client_id"`
-	ClientName   string   `json:"client_name,omitempty"`
-	RedirectURIs []string `json:"redirect_uris"`
-	CreatedAt    time.Time
+	ClientID         string   `json:"client_id"`
+	ClientName       string   `json:"client_name,omitempty"`
+	RedirectURIs     []string `json:"redirect_uris"`
+	CreatedAt        time.Time
+	PendingExpiresAt time.Time // zero once authorized; pending clients expire after TTL
 }
 
 type oauthCode struct {
@@ -84,6 +89,7 @@ type AuthService struct {
 
 	mu            sync.RWMutex
 	clients       map[string]oauthClient
+	regTimestamps []time.Time
 	codes         map[string]oauthCode
 	tokens        map[string]oauthToken
 	revokedBefore time.Time
@@ -261,23 +267,100 @@ func (a *AuthService) PublicBaseURL(r *http.Request) string {
 	return origin
 }
 
-// PublicOrigin returns the external https/http origin for OAuth metadata & links.
+func hasForwardedHeaders(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "CF-Connecting-IP", "Forwarded"} {
+		if strings.TrimSpace(r.Header.Get(h)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isTrustedDirectHost(rawHost string, s ConfigState, r *http.Request, isTLS bool) bool {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	if h == "" {
+		return false
+	}
+	hostname := h
+	portStr := ""
+	if hostOnly, p, err := net.SplitHostPort(h); err == nil {
+		hostname = hostOnly
+		portStr = p
+	} else if strings.Count(h, ":") == 1 {
+		// Malformed host:port
+		return false
+	}
+	hostname = strings.Trim(hostname, "[]")
+
+	// Determine expected listener port from active socket if available, else configured Port.
+	expectedPort := s.Port
+	if r != nil {
+		if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && addr != nil {
+			if _, p, err := net.SplitHostPort(addr.String()); err == nil {
+				if parsed, err := strconv.Atoi(p); err == nil && parsed > 0 {
+					expectedPort = parsed
+				}
+			}
+		}
+	}
+	if portStr == "" {
+		if (isTLS && expectedPort != 443) || (!isTLS && expectedPort != 80) {
+			return false
+		}
+	} else {
+		p, err := strconv.Atoi(portStr)
+		if err != nil || p != expectedPort {
+			return false
+		}
+	}
+
+	if hostname == "127.0.0.1" || hostname == "localhost" || hostname == "::1" {
+		return true
+	}
+	bindHost := strings.ToLower(strings.Trim(strings.TrimSpace(s.Host), "[]"))
+	if bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" && hostname == bindHost {
+		return true
+	}
+	if s.LocalHTTPS {
+		for _, allowed := range s.LocalTLSHosts {
+			ah := strings.ToLower(strings.TrimSpace(allowed))
+			if hostOnly, _, err := net.SplitHostPort(ah); err == nil {
+				ah = hostOnly
+			}
+			ah = strings.Trim(ah, "[]")
+			if ah != "" && hostname == ah {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PublicOrigin returns the trusted external https/http origin for OAuth metadata & links.
+// When proxy/forwarded headers are present without a configured PublicMcpURL, untrusted
+// Host and X-Forwarded-* headers are ignored and a loopback origin is returned instead.
 func (a *AuthService) PublicOrigin(r *http.Request) string {
 	s := a.config.State()
 	if s.PublicMcpURL != "" {
-		if u, err := url.Parse(s.PublicMcpURL); err == nil && u.Scheme != "" && u.Host != "" {
+		if u, err := url.Parse(s.PublicMcpURL); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 			return u.Scheme + "://" + u.Host
 		}
 	}
+	isTLS := r != nil && r.TLS != nil
 	scheme := "http"
-	if proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto == "https" {
-		scheme = "https"
-	} else if r.TLS != nil {
+	if isTLS {
 		scheme = "https"
 	}
-	host := r.Host
-	if host == "" {
-		host = fmt.Sprintf("127.0.0.1:%d", s.Port)
+	fallback := fmt.Sprintf("%s://127.0.0.1:%d", scheme, s.Port)
+	if r == nil || hasForwardedHeaders(r) {
+		return fallback
+	}
+	host := strings.TrimSpace(r.Host)
+	if !isTrustedDirectHost(host, s, r, isTLS) {
+		return fallback
 	}
 	return scheme + "://" + host
 }
@@ -614,8 +697,44 @@ func (a *AuthService) OAuthMetadata(r *http.Request) map[string]any {
 	}
 }
 
-// HandleRegister implements OAuth 2.0 Dynamic Client Registration (RFC 7591).
+func (a *AuthService) pruneExpiredPendingClientsLocked(now time.Time) {
+	for id, c := range a.clients {
+		if !c.PendingExpiresAt.IsZero() && !now.Before(c.PendingExpiresAt) {
+			delete(a.clients, id)
+		}
+	}
+}
+
+// HandleRegister implements OAuth 2.0 Dynamic Client Registration (RFC 7591) with rate limiting,
+// capacity caps, and pending-client TTL expiry.
 func (a *AuthService) HandleRegister(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	a.mu.Lock()
+	cutoff := now.Add(-oauthRegisterWindow)
+	kept := a.regTimestamps[:0]
+	for _, ts := range a.regTimestamps {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	a.regTimestamps = kept
+	if len(a.regTimestamps) >= maxOAuthRegistrationsPerWindow {
+		retryAfter := int(time.Until(a.regTimestamps[0].Add(oauthRegisterWindow)).Seconds()) + 1
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		a.mu.Unlock()
+		hdrs := CORSHeaders()
+		hdrs["Retry-After"] = strconv.Itoa(retryAfter)
+		SendJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error":             "temporarily_unavailable",
+			"error_description": "Too many OAuth client registration requests.",
+		}, hdrs)
+		return
+	}
+	a.regTimestamps = append(a.regTimestamps, now)
+	a.mu.Unlock()
+
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
 	if err != nil {
 		SendJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"}, nil)
@@ -631,22 +750,32 @@ func (a *AuthService) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	cid := "lmcp_cli_" + randomHex(12)
 	client := oauthClient{
-		ClientID:     cid,
-		ClientName:   payload.ClientName,
-		RedirectURIs: payload.RedirectURIs,
-		CreatedAt:    time.Now().UTC(),
+		ClientID:         cid,
+		ClientName:       payload.ClientName,
+		RedirectURIs:     payload.RedirectURIs,
+		CreatedAt:        now,
+		PendingExpiresAt: now.Add(pendingOAuthClientTTL),
 	}
 	a.mu.Lock()
+	a.pruneExpiredPendingClientsLocked(now)
+	if len(a.clients) >= maxOAuthClients {
+		a.mu.Unlock()
+		SendJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":             "temporarily_unavailable",
+			"error_description": "OAuth client capacity reached.",
+		}, CORSHeaders())
+		return
+	}
 	a.clients[cid] = client
 	a.mu.Unlock()
 
 	SendJSON(w, http.StatusCreated, map[string]any{
-		"client_id":                cid,
-		"client_name":              client.ClientName,
-		"redirect_uris":            client.RedirectURIs,
+		"client_id":                  cid,
+		"client_name":                client.ClientName,
+		"redirect_uris":              client.RedirectURIs,
 		"token_endpoint_auth_method": "none",
-		"grant_types":              []string{"authorization_code"},
-		"response_types":           []string{"code"},
+		"grant_types":                []string{"authorization_code"},
+		"response_types":             []string{"code"},
 	}, CORSHeaders())
 }
 
@@ -713,9 +842,11 @@ func (a *AuthService) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if clientID != "" {
-			a.mu.RLock()
+			nowCheck := time.Now().UTC()
+			a.mu.Lock()
+			a.pruneExpiredPendingClientsLocked(nowCheck)
 			regClient, registered := a.clients[clientID]
-			a.mu.RUnlock()
+			a.mu.Unlock()
 			if registered {
 				matchedURI := false
 				for _, allowedURI := range regClient.RedirectURIs {
@@ -734,6 +865,13 @@ func (a *AuthService) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		code := randomBase64URL(24)
 		now := time.Now()
 		a.mu.Lock()
+		if clientID != "" {
+			if regClient, ok := a.clients[clientID]; ok && !regClient.PendingExpiresAt.IsZero() {
+				// Promote pending client to authorized so it is protected from TTL expiry.
+				regClient.PendingExpiresAt = time.Time{}
+				a.clients[clientID] = regClient
+			}
+		}
 		for k, v := range a.codes {
 			if now.After(v.ExpiresAt) {
 				delete(a.codes, k)

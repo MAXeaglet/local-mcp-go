@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +57,83 @@ func lookBinary(names ...string) string {
 	for _, n := range names {
 		if p, err := exec.LookPath(n); err == nil {
 			return p
+		}
+	}
+	return ""
+}
+
+// findWindowsDshBinary locates DeepSeek Harness (dsh) CLI on Windows across
+// LOCALAPPDATA, Program Files, and non-default drive roots inferred from PATH.
+func findWindowsDshBinary(home string) string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	seen := make(map[string]struct{})
+	var roots []string
+	addRoot := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		k := strings.ToLower(dir)
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		roots = append(roots, dir)
+	}
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		addRoot(filepath.Join(localApp, "Programs", "DeepSeek Harness"))
+		addRoot(filepath.Join(localApp, "DeepSeek Harness"))
+	} else if home != "" {
+		addRoot(filepath.Join(home, "AppData", "Local", "Programs", "DeepSeek Harness"))
+	}
+	for _, pf := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
+		if pf != "" {
+			addRoot(filepath.Join(pf, "DeepSeek Harness"))
+		}
+	}
+	// Derive non-default drive roots from PATH plus D:\, E:\, F:\.
+	driveSeen := make(map[string]struct{})
+	var drives []string
+	addDrive := func(d string) {
+		d = strings.ToUpper(strings.TrimSpace(d))
+		if len(d) < 2 || d[1] != ':' {
+			return
+		}
+		root := d[:2] + `\`
+		if _, ok := driveSeen[root]; ok {
+			return
+		}
+		driveSeen[root] = struct{}{}
+		drives = append(drives, root)
+	}
+	for _, seg := range strings.Split(os.Getenv("PATH"), ";") {
+		addDrive(seg)
+	}
+	for _, d := range []string{`D:\`, `E:\`, `F:\`} {
+		addDrive(d)
+	}
+	for _, drv := range drives {
+		addRoot(filepath.Join(drv, "Program Files", "DeepSeek Harness"))
+		addRoot(filepath.Join(drv, "DeepSeek Harness"))
+	}
+	relBins := []string{
+		filepath.Join("resources", "app.asar.unpacked", "bin", "dsh.cmd"),
+		filepath.Join("resources", "bin", "dsh.cmd"),
+		filepath.Join("bin", "dsh.cmd"),
+		"dsh.cmd",
+		"dsh.exe",
+	}
+	for _, r := range roots {
+		if st, err := os.Stat(r); err != nil || !st.IsDir() {
+			continue
+		}
+		for _, rel := range relBins {
+			cand := filepath.Join(r, rel)
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand
+			}
 		}
 	}
 	return ""
@@ -118,6 +196,9 @@ func probeEnginesFresh() []EngineStatus {
 		}) {
 			defer wg.Done()
 			exe := lookBinary(sp.bins...)
+			if exe == "" && sp.id == "dsh" {
+				exe = findWindowsDshBinary(home)
+			}
 			acpExe := ""
 			if len(sp.acpBins) > 0 {
 				if len(sp.acpBins) == 1 && len(sp.bins) > 0 && sp.acpBins[0] == sp.bins[0] {

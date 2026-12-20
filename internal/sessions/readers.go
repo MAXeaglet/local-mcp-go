@@ -384,10 +384,150 @@ func scanClaudeSessions(homeDir string, pc *transientPeekCache) []SessionSummary
 	})
 }
 
+func readCodexArchivedSessionIDs(homeDir string) map[string]struct{} {
+	dbPath := filepath.Join(homeDir, ".codex", "state_5.sqlite")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	archived := make(map[string]struct{})
+	_ = core.QuerySQLiteTable(dbPath, "threads", []string{"id", "archived"}, func(vals []string) bool {
+		if len(vals) < 2 {
+			return true
+		}
+		id := strings.TrimSpace(vals[0])
+		arch := strings.TrimSpace(vals[1])
+		if id != "" && arch != "" && arch != "0" && strings.ToLower(arch) != "false" {
+			archived[id] = struct{}{}
+		}
+		return true
+	})
+	return archived
+}
+
+func extractCodexSessionID(filename string) string {
+	base := strings.TrimSuffix(filename, ".jsonl")
+	// Codex rollout filenames often end with a 36-char UUID, e.g. rollout-2026-12-20T10-00-00-019c...-....
+	if len(base) >= 36 {
+		cand := base[len(base)-36:]
+		if cand[8] == '-' && cand[13] == '-' && cand[18] == '-' && cand[23] == '-' {
+			return cand
+		}
+	}
+	return base
+}
+
+func codexRolloutHasActivity(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 8*1024)
+	for linesRead := 0; linesRead < 80; linesRead++ {
+		rawLine, isPrefix, err := br.ReadLine()
+		if len(rawLine) == 0 && err != nil {
+			break
+		}
+		if isPrefix {
+			for isPrefix && err == nil {
+				_, isPrefix, err = br.ReadLine()
+			}
+			// A >8KB line in a Codex rollout strongly implies real content/tool output.
+			return true
+		}
+		rawLine = bytes.TrimSpace(rawLine)
+		if len(rawLine) == 0 || rawLine[0] != '{' {
+			if err == io.EOF {
+				break
+			}
+			continue
+		}
+		var obj struct {
+			Type    string `json:"type"`
+			Payload *struct {
+				Type    string          `json:"type"`
+				Role    string          `json:"role"`
+				Message string          `json:"message"`
+				Content json.RawMessage `json:"content"`
+				Info    *struct {
+					LastTokenUsage *struct {
+						TotalTokens int64 `json:"total_tokens"`
+					} `json:"last_token_usage"`
+					TotalTokenUsage *struct {
+						TotalTokens int64 `json:"total_tokens"`
+					} `json:"total_token_usage"`
+				} `json:"info"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(rawLine, &obj) != nil {
+			if err == io.EOF {
+				break
+			}
+			continue
+		}
+		if obj.Type == "session_meta" || obj.Payload == nil {
+			if err == io.EOF {
+				break
+			}
+			continue
+		}
+		p := obj.Payload
+		if obj.Type == "event_msg" {
+			switch p.Type {
+			case "user_message":
+				if strings.TrimSpace(p.Message) != "" {
+					return true
+				}
+			case "task_started", "turn_started", "task_complete", "turn_completed", "turn_aborted", "turn_cancelled", "turn_canceled":
+				return true
+			case "token_count":
+				if p.Info != nil {
+					if (p.Info.LastTokenUsage != nil && p.Info.LastTokenUsage.TotalTokens > 0) ||
+						(p.Info.TotalTokenUsage != nil && p.Info.TotalTokenUsage.TotalTokens > 0) {
+						return true
+					}
+				}
+			}
+		} else if obj.Type == "response_item" {
+			switch p.Type {
+			case "message":
+				if (p.Role == "user" || p.Role == "assistant") && strings.TrimSpace(extractRawContentText(p.Content)) != "" {
+					return true
+				}
+			case "reasoning", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_call", "tool_result":
+				return true
+			default:
+				low := strings.ToLower(p.Type)
+				if strings.HasSuffix(low, "_call") || strings.HasSuffix(low, "_call_output") ||
+					strings.HasSuffix(low, "_tool_use") || strings.HasSuffix(low, "_tool_result") {
+					return true
+				}
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	return false
+}
+
 func scanCodexSessions(homeDir string, pc *transientPeekCache) []SessionSummary {
 	root := filepath.Join(homeDir, ".codex", "sessions")
-	return scanJSONLDirTopK(root, false, maxPerEngineSessions, pc, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
-		sid := strings.TrimSuffix(it.name, ".jsonl")
+	archivedIDs := readCodexArchivedSessionIDs(homeDir)
+	raw := scanJSONLDirTopK(root, false, maxPerEngineSessions, pc, func(it walkFileItem, title, cwd, preview, model string) SessionSummary {
+		baseID := strings.TrimSuffix(it.name, ".jsonl")
+		uuid := extractCodexSessionID(it.name)
+		if _, isArch := archivedIDs[baseID]; isArch {
+			return SessionSummary{}
+		}
+		if _, isArch := archivedIDs[uuid]; isArch {
+			return SessionSummary{}
+		}
+		// Filter empty Codex drafts that only contain session_meta and no activity.
+		if title == "" && preview == "" && !codexRolloutHasActivity(it.path) {
+			return SessionSummary{}
+		}
+		sid := baseID
 		if title == "" {
 			title = sid
 		}
@@ -411,6 +551,97 @@ func scanCodexSessions(homeDir string, pc *transientPeekCache) []SessionSummary 
 			UpdatedAtUnixMs: it.mod.UnixMilli(),
 		}
 	})
+	out := raw[:0]
+	for _, s := range raw {
+		if s.ID != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func extractDshRowTitle(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] == 'n' {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	if raw[0] == '{' {
+		var obj struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(raw, &obj) == nil {
+			return strings.TrimSpace(obj.Title)
+		}
+	}
+	return ""
+}
+
+func readDshProjCacheMeta(homeDir, sid string) (title, cwd string) {
+	if sid == "" {
+		return "", ""
+	}
+	cacheFile := filepath.Join(homeDir, ".dsh", "storages", "session_projcache", "sessions", sid+".json")
+	raw, err := os.ReadFile(cacheFile)
+	if err != nil {
+		return "", ""
+	}
+	var meta struct {
+		Record struct {
+			Identity struct {
+				Cwd string `json:"cwd"`
+			} `json:"identity"`
+			Rows struct {
+				Title struct {
+					Val json.RawMessage `json:"val"`
+				} `json:"title"`
+				TitleSnapshot struct {
+					Val json.RawMessage `json:"val"`
+				} `json:"titleSnapshot"`
+				SessionTitle struct {
+					Val json.RawMessage `json:"val"`
+				} `json:"sessionTitle"`
+			} `json:"rows"`
+		} `json:"record"`
+	}
+	if json.Unmarshal(raw, &meta) != nil {
+		return "", ""
+	}
+	cwd = strings.TrimSpace(meta.Record.Identity.Cwd)
+	for _, cand := range []json.RawMessage{
+		meta.Record.Rows.Title.Val,
+		meta.Record.Rows.TitleSnapshot.Val,
+		meta.Record.Rows.SessionTitle.Val,
+	} {
+		if t := extractDshRowTitle(cand); t != "" {
+			title = t
+			break
+		}
+	}
+	return title, cwd
+}
+
+func scanDshSessions(homeDir string, pc *transientPeekCache) []SessionSummary {
+	root := filepath.Join(homeDir, ".dsh", "sessions")
+	out := scanGenericDirSessions("dsh", "dsh_cli", root, false, pc)
+	for i := range out {
+		sid := out[i].SessionID
+		cachedTitle, cachedCwd := readDshProjCacheMeta(homeDir, sid)
+		if cachedTitle != "" {
+			out[i].Title = truncateText(cachedTitle, 90)
+		}
+		if out[i].Cwd == "" && cachedCwd != "" {
+			out[i].Cwd = cachedCwd
+			out[i].Project = filepath.Base(cachedCwd)
+		}
+	}
+	return out
 }
 
 func scanOpenCodeSessions(homeDir string, _ *transientPeekCache) []SessionSummary {

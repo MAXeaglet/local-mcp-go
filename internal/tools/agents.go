@@ -234,19 +234,21 @@ func buildAgentTools(cfg *core.RuntimeConfig, auth *core.AuthService, hub *agent
 		},
 		{
 			Name:        "agent_notify",
-			Description: "Send notifications or read inbox.",
+			Description: "Send notifications, read inbox, or read session history.",
 			Destructive: true,
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action":       map[string]any{"type": "string", "enum": []string{"send", "inbox"}},
+					"action":       map[string]any{"type": "string", "enum": []string{"send", "inbox", "session_read"}},
 					"from_agent":   map[string]any{"type": "string"},
 					"to_agent":     map[string]any{"type": "string"},
+					"engine":       map[string]any{"type": "string"},
 					"task_id":      map[string]any{"type": "string"},
 					"title":        map[string]any{"type": "string"},
 					"message":      map[string]any{"type": "string"},
 					"include_read": map[string]any{"type": "boolean"},
 					"mark_read":    map[string]any{"type": "boolean"},
+					"before":       map[string]any{"type": "integer", "minimum": 1},
 					"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
 					"control_pin":  map[string]any{"type": "string"},
 				},
@@ -255,6 +257,13 @@ func buildAgentTools(cfg *core.RuntimeConfig, auth *core.AuthService, hub *agent
 				action := strArg(args, "action")
 				if action == "" {
 					action = "inbox"
+				}
+				if action == "session_read" {
+					res, err := hub.ReadSession(strArg(args, "to_agent"), strArg(args, "engine"), intArg(args, "limit", 12), intArg(args, "before", 0))
+					if err != nil {
+						return core.ErrorResult(err)
+					}
+					return core.JSONResult(res)
 				}
 				if action == "send" {
 					if err := auth.VerifyControlPin(authCtx, strArg(args, "control_pin")); err != nil {

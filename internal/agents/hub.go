@@ -742,3 +742,12 @@ func (h *Hub) NotifyInbox(toAgent string, includeRead, markRead bool, limit int)
 	}
 	return out
 }
+
+// ReadSession resolves a session reference (deep link, <engine>:<id>, alias prefix, or bare ID)
+// and returns clean paginated user/assistant turns without tool/thinking noise.
+func (h *Hub) ReadSession(target, engine string, limit, before int) (sessions.SessionReadResult, error) {
+	if h.sessionIndex == nil {
+		return sessions.SessionReadResult{}, fmt.Errorf("session index is not initialized")
+	}
+	return h.sessionIndex.ResolveAndReadSession(target, engine, limit, before)
+}

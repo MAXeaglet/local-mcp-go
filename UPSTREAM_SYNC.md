@@ -1,9 +1,18 @@
 # Upstream Sync Log
 
 - **Upstream Repository**: `ssesweb/local-mcp`
-- **Synced Upstream Version**: `0.3.0-beta.29+` (cherry-picked core/tools/CUA/MCP/tunnel/agent improvements)
-- **Synced Upstream Commit**: `e3aed5d` (`2026-12-19T06:29:19Z`)
-- **Synced At**: `2026-12-19`
+- **Synced Upstream Version**: `0.3.1-beta.7` (cherry-picked core security, `agent_notify` `session_read`, Codex/DSH/Doubao session & discovery improvements)
+- **Synced Upstream Commit**: `5ce805a` (`2026-12-20T11:59:36Z`)
+- **Synced At**: `2026-12-20`
+
+## Synced Commits (`2026-12-19` `e3aed5d` .. `2026-12-20` `5ce805a`)
+
+| Upstream Ref | Summary |
+| --- | --- |
+| `9cae09f` | Rate-limit `/oauth/register` (20 req/60s -> HTTP 429 + `Retry-After`), cap registered OAuth clients (256 -> HTTP 503), and expire pending unauthorized clients after 30 minutes while protecting authorized clients (`internal/core/auth.go`) |
+| `19d49e5` | Tighten `PublicOrigin` resolution: ignore forged `Host` and `X-Forwarded-*` headers when `PUBLIC_MCP_URL` is unset, and validate direct request `Host`/port against the active listener (`internal/core/auth.go`) |
+| `336bbdd` | Add read-only `agent_notify` `action="session_read"` supporting `<engine>:<sessionId>`, short engine prefixes (`ag:`, `cc:`, `cx:`, `oc:`, `db:`, etc.), bare UUIDs, and `localmcp://` / `/remote/chat/...` deep links with tool/thinking noise filtering, ~14,000-char compact budget, and `before`/`nextBefore` pagination (`internal/sessions/session_read.go`, `internal/agents/hub.go`, `internal/tools/agents.go`) |
+| `ffd57d6`, `6a172ac`, `c29d3df` | Filter empty Codex drafts (only `session_meta`) and archived Codex sessions (`state_5.sqlite` `threads.archived != 0`), support newer DSH `session_projcache` title structures (`rows.title.val` string & `rows.titleSnapshot.val.title`), add Windows non-default drive & PATH DSH CLI discovery, and include Doubao CLI sessions in `sessions.Index.Refresh()` (`internal/sessions/readers.go`, `internal/sessions/index.go`, `internal/agents/availability.go`) |
 
 ## Synced Commits (`2026-12-17` `ea1dedb` .. `2026-12-19` `e3aed5d`)
 
@@ -43,4 +52,5 @@
 - `4ec1966` (embedded Everything `LocalMCPIndex` retirement & `tsk_*.log` cleanup): `local-mcp-go` calls Windows Everything IPC natively via Win32 syscalls (no embedded Everything server/DB or C# helper exe) and keeps dispatched tasks in-memory with a 32-item cap (no disk `tsk_*.log` files).
 - `c608f7c` (`.gitattributes` LF for `*.sh`): repository already has `.gitattributes`.
 - `b791427`, `92093a0` (plain HTTP `Secure` cookie drop): `internal/core/auth.go` already sets `Secure` strictly from `r.TLS != nil || X-Forwarded-Proto == "https"`.
-- Electron desktop shell, embedded remote workbench chat/group UI, WebRTC P2P, mobile workbench UI, Node/MSI b5/b6 hot-updater, and 9-language workbench i18n: intentionally excluded by `local-mcp-go` architecture (`cbd0f5b`).
+- `0bd56a2` (P2P `tools/call` bearer auth): `local-mcp-go` does not include the WebRTC P2P gateway.
+- `37f2a3e` (Linux Electron installer / `.desktop` / `localmcp://` handler), Remote Workbench Group Chat & Bot UI (`v0.3.1-beta.1`..`beta.7`), Electron desktop shell, WebRTC P2P, mobile workbench UI, Node/MSI hot-updater, and 9-language workbench i18n: intentionally excluded by `local-mcp-go` architecture (`cbd0f5b`).

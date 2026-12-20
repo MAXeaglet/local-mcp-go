@@ -1308,16 +1308,73 @@ func TestGeminiBootstrapToolReturnsCloudBootstrapHintWithoutPollutingDefaults(t 
 	srv := server.New(core.NewRuntimeConfig(dir))
 	defer srv.Close()
 
-	// initialize instructions should remain client-neutral
-	initReq := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`))
-	initReq.Header.Set("Content-Type", "application/json")
-	initRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(initRec, initReq)
-	if initRec.Code != http.StatusOK {
-		t.Fatalf("initialize status = %d, body = %s", initRec.Code, initRec.Body.String())
+	// Non-Gemini and local Gemini CLI clients should not receive Gemini Web/App continuity instructions.
+	nonGeminiCases := []struct {
+		name      string
+		body      string
+		userAgent string
+	}{
+		{
+			name: "default",
+			body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`,
+		},
+		{
+			name:      "claude-desktop",
+			body:      `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"claude-ai","version":"1.0"}}}`,
+			userAgent: "claude-code/2.1.0",
+		},
+		{
+			name:      "gemini-cli",
+			body:      `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"gemini-cli-mcp-client","version":"1.0"}}}`,
+			userAgent: "gemini-cli/1.0",
+		},
 	}
-	if strings.Contains(initRec.Body.String(), "cloudBootstrapHint") {
-		t.Fatalf("expected initialize instructions not to contain cloudBootstrapHint, got: %s", initRec.Body.String())
+	for _, tc := range nonGeminiCases {
+		initReq := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(tc.body))
+		initReq.Header.Set("Content-Type", "application/json")
+		if tc.userAgent != "" {
+			initReq.Header.Set("User-Agent", tc.userAgent)
+		}
+		initRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(initRec, initReq)
+		if initRec.Code != http.StatusOK {
+			t.Fatalf("%s initialize status = %d, body = %s", tc.name, initRec.Code, initRec.Body.String())
+		}
+		if strings.Contains(initRec.Body.String(), "gemini_bootstrap") || strings.Contains(initRec.Body.String(), "cloudBootstrapHint") {
+			t.Fatalf("%s initialize instructions should remain client-neutral, got: %s", tc.name, initRec.Body.String())
+		}
+	}
+
+	// Gemini Web/App clients (via clientInfo or User-Agent) automatically receive the concise continuity hint.
+	geminiCases := []struct {
+		name      string
+		body      string
+		userAgent string
+	}{
+		{
+			name: "clientInfo-gemini",
+			body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"Gemini","version":"1.0"}}}`,
+		},
+		{
+			name:      "ua-google-agent",
+			body:      `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`,
+			userAgent: "Mozilla/5.0 (compatible; Google-Agent/1.0)",
+		},
+	}
+	for _, tc := range geminiCases {
+		initReq := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(tc.body))
+		initReq.Header.Set("Content-Type", "application/json")
+		if tc.userAgent != "" {
+			initReq.Header.Set("User-Agent", tc.userAgent)
+		}
+		initRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(initRec, initReq)
+		if initRec.Code != http.StatusOK {
+			t.Fatalf("%s initialize status = %d, body = %s", tc.name, initRec.Code, initRec.Body.String())
+		}
+		if !strings.Contains(initRec.Body.String(), "gemini_bootstrap") {
+			t.Fatalf("%s initialize instructions should include gemini_bootstrap hint, got: %s", tc.name, initRec.Body.String())
+		}
 	}
 
 	// computer_status should remain clean for non-Gemini clients

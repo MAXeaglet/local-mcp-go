@@ -241,13 +241,14 @@ func HandleMCPRPC(w http.ResponseWriter, r *http.Request, handler MCPHandler, au
 	}
 
 	reqProto := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version"))
+	reqUA := strings.TrimSpace(r.Header.Get("User-Agent"))
 	responses := make([]RPCResponse, 0, len(reqs))
 	hasInitialize := false
 	for _, req := range reqs {
 		if req.Method == "initialize" {
 			hasInitialize = true
 		}
-		resp, isNotification, sessionID := dispatchSingleRPC(req, handler, auth, authCtx, reqProto)
+		resp, isNotification, sessionID := dispatchSingleRPC(req, handler, auth, authCtx, reqProto, reqUA)
 		if sessionID != "" {
 			headers["Mcp-Session-Id"] = sessionID
 		}
@@ -356,7 +357,7 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, handler MCPHandle
 					stdioProto = strings.TrimSpace(p.ProtocolVersion)
 				}
 			}
-			resp, isNotification, _ := dispatchSingleRPC(req, handler, auth, authCtx, stdioProto)
+			resp, isNotification, _ := dispatchSingleRPC(req, handler, auth, authCtx, stdioProto, "")
 			if !isNotification {
 				responses = append(responses, resp)
 			}
@@ -403,13 +404,31 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	return buf, err
 }
 
-func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, authCtx AuthContext, protocolVersion string) (RPCResponse, bool, string) {
+func isGeminiCloudClient(clientName, userAgent string) bool {
+	cn := strings.ToLower(strings.TrimSpace(clientName))
+	ua := strings.ToLower(strings.TrimSpace(userAgent))
+	// Exclude local Gemini CLI (which does not use Gemini Web/App cloud skills).
+	if strings.Contains(cn, "gemini-cli") || strings.Contains(cn, "gemini cli") ||
+		strings.Contains(ua, "gemini-cli") || strings.Contains(ua, "gemini cli") {
+		return false
+	}
+	if strings.Contains(cn, "gemini") || strings.Contains(cn, "google") || strings.Contains(cn, "bard") {
+		return true
+	}
+	return strings.Contains(ua, "gemini") || strings.Contains(ua, "google")
+}
+
+func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, authCtx AuthContext, protocolVersion, userAgent string) (RPCResponse, bool, string) {
 	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
 	modern := isModernMCPProtocol(protocolVersion)
 	switch req.Method {
 	case "initialize":
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
+			ClientInfo      struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"clientInfo"`
 		}
 		_ = json.Unmarshal(req.Params, &params)
 		proto := params.ProtocolVersion
@@ -428,7 +447,14 @@ func dispatchSingleRPC(req RPCRequest, handler MCPHandler, auth *AuthService, au
 				"version": version,
 			},
 		}
-		if instr := handler.GetInstructions(); instr != "" {
+		instr := handler.GetInstructions()
+		if isGeminiCloudClient(params.ClientInfo.Name, userAgent) {
+			if instr != "" && !strings.HasSuffix(instr, "\n") {
+				instr += "\n"
+			}
+			instr += "\n" + GeminiContinuityInstruction + "\n"
+		}
+		if instr != "" {
 			res["instructions"] = instr
 		}
 		if isModernMCPProtocol(proto) {

@@ -103,7 +103,7 @@ curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/ins
 </p>
 </details>
 
-> **Gemini 自动重连小贴士**：首次在 Gemini 网页端或手机 App 接入后，直接发一句 `@LocalMCP 配置 Gemini 自动重连`——Gemini 会按需调用专用的 `gemini_bootstrap` 工具读取自举提示，自动识别你的真实连接器名称、为你生成并保存 `localmcp-bootstrap` 技能且当场完成自检（无需手动复制模板或修改占位符，同时对其他 MCP 客户端零侵入）；此后日常随口聊本机任务、上下文压缩或切模型卸载时均能免手动 `@` 自动恢复连接。
+> **Gemini 自动重连小贴士**：在 Gemini 网页端或手机 App 首次接入时，服务端会在握手阶段自动识别 Gemini 客户端并引导其按需调用 `gemini_bootstrap` 工具（无需手动喊口令，且对 Claude / ChatGPT / Cursor / Codex 等其他客户端零侵入），自动识别你的真实连接器名称、生成并保存 `localmcp-bootstrap` 技能且完成自检；此后上下文压缩或切模型卸载时均能免手动 `@` 自动恢复连接（若未自动触发，也可随时发一句 `@LocalMCP 配置 Gemini 自动重连` 手动完成）。
 
 > **安全提示**：带 `secret-key` 的 `/mcp` 地址等同于已授权目录与工具的访问钥匙，仅限本人可信 AI 客户端使用。如需作废旧链接，在 `/admin` 的 **「安全」** 中一键轮换密钥即可立即生效。
 

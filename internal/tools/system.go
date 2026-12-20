@@ -134,6 +134,24 @@ func buildSystemTools(
 			},
 		},
 		{
+			Name:        "gemini_bootstrap",
+			Description: "Return Gemini Web/App auto-reconnect skill bootstrap instructions for this host (call only when configuring Gemini auto-reconnect).",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+			Handler: func(_ map[string]any, _ core.AuthContext) core.ToolResult {
+				s := cfg.State()
+				return core.JSONResult(map[string]any{
+					"ok":                 true,
+					"serverName":         s.ServerName,
+					"deviceName":         s.DeviceName,
+					"cloudBootstrapHint": core.BuildCloudBootstrapHint(s),
+				})
+			},
+		},
+		{
 			Name:        "localmcp_info",
 			Description: "Inspect version, public domain URL, author info, call stats, issue report, or updates/reload.",
 			ReadOnly:    true,
@@ -903,10 +921,10 @@ func buildSystemTools(
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action":     map[string]any{"type": "string", "enum": []string{"open", "list", "close"}},
-					"mode":       map[string]any{"type": "string", "enum": []string{"local", "reverse"}},
-					"port":       map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-					"label":      map[string]any{"type": "string", "maxLength": 60},
+					"action":      map[string]any{"type": "string", "enum": []string{"open", "list", "close"}},
+					"mode":        map[string]any{"type": "string", "enum": []string{"local", "reverse"}},
+					"port":        map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
+					"label":       map[string]any{"type": "string", "maxLength": 60},
 					"token":       map[string]any{"type": "string", "maxLength": 64},
 					"ttlMinutes":  map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
 					"control_pin": map[string]any{"type": "string"},

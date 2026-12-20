@@ -82,13 +82,14 @@ type ipFailState struct {
 type AuthService struct {
 	config *RuntimeConfig
 
-	mu          sync.RWMutex
-	clients     map[string]oauthClient
-	codes       map[string]oauthCode
-	tokens      map[string]oauthToken
-	mcpSessions map[string]MCPSession
-	wsTickets   map[string]wsTicket
-	failByIP    map[string]*ipFailState
+	mu            sync.RWMutex
+	clients       map[string]oauthClient
+	codes         map[string]oauthCode
+	tokens        map[string]oauthToken
+	revokedBefore time.Time
+	mcpSessions   map[string]MCPSession
+	wsTickets     map[string]wsTicket
+	failByIP      map[string]*ipFailState
 }
 
 // NewAuthService creates a new AuthService bound to config.
@@ -106,6 +107,7 @@ func NewAuthService(config *RuntimeConfig) *AuthService {
 		a.mu.Lock()
 		a.failByIP = make(map[string]*ipFailState)
 		a.tokens = make(map[string]oauthToken)
+		a.revokedBefore = time.Now()
 		a.wsTickets = make(map[string]wsTicket)
 		a.mu.Unlock()
 	})
@@ -365,6 +367,9 @@ func (a *AuthService) AuthenticateRequest(r *http.Request) AuthContext {
 		tok, ok := a.tokens[bearer]
 		a.mu.RUnlock()
 		if ok && time.Now().Before(tok.ExpiresAt) {
+			return AuthContext{Kind: "oauth", Token: bearer, CallerID: tok.ClientID}
+		}
+		if tok, ok := a.verifyStatelessOAuthToken(bearer); ok {
 			return AuthContext{Kind: "oauth", Token: bearer, CallerID: tok.ClientID}
 		}
 	}
@@ -810,12 +815,14 @@ func (a *AuthService) HandleToken(w http.ResponseWriter, r *http.Request) {
 	if ttl <= 0 {
 		ttl = 30 * 24 * time.Hour
 	}
-	accessToken := "lmcp_tok_" + randomBase64URL(32)
+	now := time.Now()
+	exp := now.Add(ttl)
+	accessToken := a.signOAuthToken(entry.ClientID, now, exp)
 	a.mu.Lock()
 	a.tokens[accessToken] = oauthToken{
 		AccessToken: accessToken,
 		ClientID:    entry.ClientID,
-		ExpiresAt:   time.Now().Add(ttl),
+		ExpiresAt:   exp,
 	}
 	a.mu.Unlock()
 
@@ -824,4 +831,64 @@ func (a *AuthService) HandleToken(w http.ResponseWriter, r *http.Request) {
 		"token_type":   "Bearer",
 		"expires_in":   int(ttl.Seconds()),
 	}, CORSHeaders())
+}
+
+// signOAuthToken mints a stateless HMAC-SHA256 OAuth access token bound to SECRET_KEY
+// so connected remote MCP clients (e.g. Gemini Web) stay authenticated across localmcp
+// restarts while still invalidating immediately whenever SECRET_KEY is rotated.
+func (a *AuthService) signOAuthToken(clientID string, iat, exp time.Time) string {
+	s := a.config.State()
+	cidB64 := base64.RawURLEncoding.EncodeToString([]byte(clientID))
+	payload := fmt.Sprintf("v1.%d.%d.%s", iat.Unix(), exp.Unix(), cidB64)
+	mac := hmac.New(sha256.New, []byte("lmcp-oauth:"+s.SecretKey))
+	mac.Write([]byte(payload))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return "lmcp_tok_" + payload + "." + sig
+}
+
+func (a *AuthService) verifyStatelessOAuthToken(token string) (oauthToken, bool) {
+	if !strings.HasPrefix(token, "lmcp_tok_v1.") {
+		return oauthToken{}, false
+	}
+	body := strings.TrimPrefix(token, "lmcp_tok_")
+	parts := strings.Split(body, ".")
+	if len(parts) != 5 || parts[0] != "v1" {
+		return oauthToken{}, false
+	}
+	iatUnix, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return oauthToken{}, false
+	}
+	expUnix, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return oauthToken{}, false
+	}
+	now := time.Now()
+	exp := time.Unix(expUnix, 0)
+	if !now.Before(exp) {
+		return oauthToken{}, false
+	}
+	a.mu.RLock()
+	revokedBefore := a.revokedBefore
+	a.mu.RUnlock()
+	if !revokedBefore.IsZero() && !time.Unix(iatUnix, 0).After(revokedBefore) {
+		return oauthToken{}, false
+	}
+	s := a.config.State()
+	payload := parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3]
+	mac := hmac.New(sha256.New, []byte("lmcp-oauth:"+s.SecretKey))
+	mac.Write([]byte(payload))
+	expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !constantTimeEquals(parts[4], expectedSig) {
+		return oauthToken{}, false
+	}
+	cidBytes, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil {
+		return oauthToken{}, false
+	}
+	return oauthToken{
+		AccessToken: token,
+		ClientID:    string(cidBytes),
+		ExpiresAt:   exp,
+	}, true
 }

@@ -1205,3 +1205,99 @@ func TestSharedDomainPathPrefixRoutingAndOAuthDiscovery(t *testing.T) {
 		t.Fatalf("GET %s status=%d body=%q, want 200 \"hi\"", share.URL, recDL.Code, recDL.Body.String())
 	}
 }
+
+func TestStatelessOAuthTokenSurvivesRestartAndInvalidatesOnSecretRotation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("LOCAL_CONTROL_ROOTS", dir)
+	t.Setenv("CONNECTION_MODE", "tunnel")
+	t.Setenv("SECRET_KEY", "stateless-oauth-secret-1")
+
+	srv1 := server.New(core.NewRuntimeConfig(dir))
+	defer srv1.Close()
+	h1 := srv1.Handler()
+
+	// 1. Register OAuth client
+	regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"client_name":"gemini","redirect_uris":["https://gemini.google.com/callback"]}`))
+	regRec := httptest.NewRecorder()
+	h1.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register status = %d, body = %s", regRec.Code, regRec.Body.String())
+	}
+	var regResp struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(regRec.Body.Bytes(), &regResp); err != nil || regResp.ClientID == "" {
+		t.Fatalf("invalid register response: %s", regRec.Body.String())
+	}
+
+	// 2. Authorize with PKCE S256
+	verifier := "test-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	form := url.Values{
+		"client_id":             {regResp.ClientID},
+		"redirect_uri":          {"https://gemini.google.com/callback"},
+		"state":                 {"st1"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"secret_key":            {"stateless-oauth-secret-1"},
+	}
+	authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+	authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	authRec := httptest.NewRecorder()
+	h1.ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusFound {
+		t.Fatalf("authorize status = %d, body = %s", authRec.Code, authRec.Body.String())
+	}
+	loc, err := url.Parse(authRec.Header().Get("Location"))
+	if err != nil || loc.Query().Get("code") == "" {
+		t.Fatalf("missing auth code in Location=%q", authRec.Header().Get("Location"))
+	}
+
+	// 3. Exchange code for stateless HMAC access_token
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {loc.Query().Get("code")},
+		"redirect_uri":  {"https://gemini.google.com/callback"},
+		"client_id":     {regResp.ClientID},
+		"code_verifier": {verifier},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokRec := httptest.NewRecorder()
+	h1.ServeHTTP(tokRec, tokReq)
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("token status = %d, body = %s", tokRec.Code, tokRec.Body.String())
+	}
+	var tokResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(tokRec.Body.Bytes(), &tokResp); err != nil || !strings.HasPrefix(tokResp.AccessToken, "lmcp_tok_v1.") {
+		t.Fatalf("unexpected token response: %s", tokRec.Body.String())
+	}
+
+	// 4. Simulate process restart with same SECRET_KEY (fresh empty in-memory token store)
+	srv2 := server.New(core.NewRuntimeConfig(dir))
+	defer srv2.Close()
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"gemini","version":"1.0"}}}`))
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	mcpRec := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusOK {
+		t.Fatalf("post-restart MCP call with stateless OAuth token failed: status=%d body=%s", mcpRec.Code, mcpRec.Body.String())
+	}
+
+	// 5. Rotating SECRET_KEY immediately invalidates the stateless OAuth token
+	t.Setenv("SECRET_KEY", "stateless-oauth-secret-2")
+	srv3 := server.New(core.NewRuntimeConfig(dir))
+	defer srv3.Close()
+	mcpReq3 := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	mcpReq3.Header.Set("Content-Type", "application/json")
+	mcpReq3.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	mcpRec3 := httptest.NewRecorder()
+	srv3.Handler().ServeHTTP(mcpRec3, mcpReq3)
+	if mcpRec3.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after SECRET_KEY rotation, got %d", mcpRec3.Code)
+	}
+}

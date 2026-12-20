@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -225,6 +226,39 @@ func (a *AuthService) ClientIP(r *http.Request) string {
 	return host
 }
 
+type reqBasePathCtxKey struct{}
+
+// WithRequestBasePath attaches a stripped mount basePath (e.g. "/a") to r's context.
+func WithRequestBasePath(r *http.Request, basePath string) *http.Request {
+	if basePath == "" {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), reqBasePathCtxKey{}, basePath))
+}
+
+// RequestBasePath returns the mount basePath stripped from the incoming request, or "".
+func RequestBasePath(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if v, ok := r.Context().Value(reqBasePathCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// PublicBaseURL returns the external origin plus any configured mount basePath (e.g. "https://mcp.example.com/a").
+func (a *AuthService) PublicBaseURL(r *http.Request) string {
+	origin := a.PublicOrigin(r)
+	if bp := RequestBasePath(r); bp != "" {
+		return origin + bp
+	}
+	if bp := a.config.State().PublicBasePath(); bp != "" {
+		return origin + bp
+	}
+	return origin
+}
+
 // PublicOrigin returns the external https/http origin for OAuth metadata & links.
 func (a *AuthService) PublicOrigin(r *http.Request) string {
 	s := a.config.State()
@@ -356,10 +390,14 @@ func (a *AuthService) IssueUISessionCookie(w http.ResponseWriter, r *http.Reques
 	exp := time.Now().Add(uiSessionTTL)
 	val := a.signUICookiePayload(exp.Unix())
 	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	cookiePath := "/"
+	if bp := RequestBasePath(r); bp != "" {
+		cookiePath = bp
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     uiCookieName,
 		Value:    val,
-		Path:     "/",
+		Path:     cookiePath,
 		Expires:  exp,
 		MaxAge:   int(uiSessionTTL.Seconds()),
 		HttpOnly: true,
@@ -378,6 +416,22 @@ func (a *AuthService) ClearUISessionCookie(w http.ResponseWriter) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// ClearUISessionCookieForRequest clears the UI session cookie for both the request's
+// mount basePath (if any) and the root path.
+func (a *AuthService) ClearUISessionCookieForRequest(w http.ResponseWriter, r *http.Request) {
+	if bp := RequestBasePath(r); bp != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     uiCookieName,
+			Value:    "",
+			Path:     bp,
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
+	a.ClearUISessionCookie(w)
 }
 
 // VerifyUISessionCookie validates the HMAC session cookie and indicates whether it should be refreshed.
@@ -531,23 +585,23 @@ func (a *AuthService) DeleteMCPSession(id string) {
 
 // ProtectedResourceMetadata returns RFC 9728 OAuth protected resource metadata.
 func (a *AuthService) ProtectedResourceMetadata(r *http.Request) map[string]any {
-	origin := a.PublicOrigin(r)
+	base := a.PublicBaseURL(r)
 	s := a.config.State()
 	return map[string]any{
-		"resource":                 origin + s.McpPath,
-		"authorization_servers":    []string{origin},
+		"resource":                 base + s.McpPath,
+		"authorization_servers":    []string{base},
 		"bearer_methods_supported": []string{"header"},
 	}
 }
 
 // OAuthMetadata returns RFC 8414 OAuth Authorization Server metadata.
 func (a *AuthService) OAuthMetadata(r *http.Request) map[string]any {
-	origin := a.PublicOrigin(r)
+	base := a.PublicBaseURL(r)
 	return map[string]any{
-		"issuer":                                origin,
-		"authorization_endpoint":                origin + "/oauth/authorize",
-		"token_endpoint":                        origin + "/oauth/token",
-		"registration_endpoint":                 origin + "/oauth/register",
+		"issuer":                                base,
+		"authorization_endpoint":                base + "/oauth/authorize",
+		"token_endpoint":                        base + "/oauth/token",
+		"registration_endpoint":                 base + "/oauth/register",
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code"},
 		"token_endpoint_auth_methods_supported": []string{"none"},

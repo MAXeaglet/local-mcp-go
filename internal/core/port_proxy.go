@@ -51,7 +51,7 @@ func (p *PortProxy) baseURL() string {
 	s := p.config.State()
 	if s.PublicMcpURL != "" {
 		if u, err := url.Parse(s.PublicMcpURL); err == nil && u.Scheme != "" && u.Host != "" {
-			return u.Scheme + "://" + u.Host
+			return u.Scheme + "://" + u.Host + s.PublicBasePath()
 		}
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d", s.Port)

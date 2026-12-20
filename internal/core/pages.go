@@ -290,14 +290,15 @@ f.addEventListener('submit', async (e) => {
   btn.disabled = true;
   btn.innerHTML = '<span class="spin"></span><span>' + MSG_SUBMITTING + '</span>';
   try {
-    const res = await fetch('/api/ui/login', {
+    const basePath = location.pathname.replace(/\/admin\/?$/, '');
+    const res = await fetch(basePath + '/api/ui/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key })
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) {
-      location.replace(%q || '/admin');
+      location.replace(%q || (basePath + '/admin'));
       return;
     }
     const box = document.createElement('div');
@@ -375,7 +376,7 @@ func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChal
         <div class="meta-row"><span class="meta-k">%s</span><span class="meta-v">%s</span></div>
       </div>
       %s
-      <form id="oauthForm" method="POST" action="/oauth/authorize">
+      <form id="oauthForm" method="POST" action="">
         <input type="hidden" name="client_id" value="%s"/>
         <input type="hidden" name="redirect_uri" value="%s"/>
         <input type="hidden" name="state" value="%s"/>
@@ -400,7 +401,7 @@ func RenderOAuthAuthorizePage(serverName, clientID, redirectURI, state, codeChal
           </div>
         </div>
         <div class="btn-row">
-          <a class="btn secondary" href="/" style="flex:1">%s</a>
+          <a class="btn secondary" href="../" style="flex:1">%s</a>
           <button id="oauthSubmit" class="btn" type="submit" style="flex:2">%s</button>
         </div>
       </form>

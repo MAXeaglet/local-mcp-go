@@ -195,7 +195,7 @@ func (m *FileShareManager) attachURLs(s *FileShare) {
 	s.URL = s.LocalURL
 	if st.PublicMcpURL != "" {
 		if u, err := url.Parse(st.PublicMcpURL); err == nil && u.Scheme != "" && u.Host != "" {
-			s.URL = u.Scheme + "://" + u.Host + suffix
+			s.URL = u.Scheme + "://" + u.Host + st.PublicBasePath() + suffix
 		}
 	}
 }

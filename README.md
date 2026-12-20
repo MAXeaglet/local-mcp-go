@@ -73,7 +73,7 @@ curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/ins
    - **Linux / 服务器**：运行 `localmcp start --no-tray --full-control --root <你的目录>`，终端会直接打印本地与公网 `/mcp` 接入地址。
    - **Android**：安装并打开 APK，点击启动前台服务，按需授予「文件访问」与「LocalMCP 无障碍服务」权限，进入内置 `/admin` 控制台。
 2. **开启公网隧道并复制链接**：
-   - 在 `/admin` 左侧进入 **「公网隧道」**，选择 `自动择优 (auto)` 或指定隧道（如 Cloudflare 临时隧道、固定域名、Tailscale Funnel、FRP 等）。
+   - 在 `/admin` 左侧进入 **「公网隧道」**，选择 `自动择优 (auto)` 或指定隧道（如 Cloudflare 临时隧道、固定域名、Tailscale Funnel、FRP 等；自建 FRP 支持同域名按路径区分多台设备，如 `mcp.example.com/a` 与 `mcp.example.com/b`）。
    - 回到 **「概览与接入」**，点击复制带 `secret-key` 的公网 `/mcp` 接入地址（同时可直接复制主流客户端配置片段）。
 
 ### 第 2 步 & 第 3 步：在 Gemini / ChatGPT 中添加并在对话中实时操控

@@ -1073,3 +1073,135 @@ func TestAdminPresenceTracking(t *testing.T) {
 	}
 }
 
+func TestSharedDomainPathPrefixRoutingAndOAuthDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("LOCAL_CONTROL_ROOTS", dir)
+	t.Setenv("CONNECTION_MODE", "tunnel")
+	t.Setenv("TUNNEL_MODE", "frp_custom")
+	t.Setenv("FRP_CUSTOM_DOMAIN", "mcp.domain.com/a")
+	t.Setenv("PUBLIC_MCP_URL", "https://mcp.domain.com/a/mcp")
+	t.Setenv("SECRET_KEY", "shared-path-key")
+	cfg := core.NewRuntimeConfig(dir)
+	srv := server.New(cfg)
+	defer srv.Close()
+	h := srv.Handler()
+
+	// 1. Prefixed health check & direct root loopback health check both work
+	for _, u := range []string{"https://mcp.domain.com/a/health", "http://127.0.0.1:8787/health"} {
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200; body=%s", u, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Unauthenticated POST /a/mcp advertises RFC 9728 resource_metadata with /a/mcp
+	req401 := httptest.NewRequest(http.MethodPost, "https://mcp.domain.com/a/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req401.Header.Set("Content-Type", "application/json")
+	rec401 := httptest.NewRecorder()
+	h.ServeHTTP(rec401, req401)
+	if rec401.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth POST /a/mcp status = %d, want 401", rec401.Code)
+	}
+	wantWWW := `Bearer resource_metadata="https://mcp.domain.com/.well-known/oauth-protected-resource/a/mcp"`
+	if got := rec401.Header().Get("WWW-Authenticate"); got != wantWWW {
+		t.Fatalf("WWW-Authenticate = %q, want %q", got, wantWWW)
+	}
+
+	// 3. RFC 9728 root-level path-inserted protected resource metadata
+	for _, u := range []string{
+		"https://mcp.domain.com/.well-known/oauth-protected-resource/a/mcp",
+		"https://mcp.domain.com/.well-known/oauth-protected-resource/a",
+		"https://mcp.domain.com/a/.well-known/oauth-protected-resource/mcp",
+	} {
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", u, rec.Code)
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+			t.Fatalf("GET %s invalid JSON: %v", u, err)
+		}
+		if meta["resource"] != "https://mcp.domain.com/a/mcp" {
+			t.Fatalf("GET %s resource = %v, want https://mcp.domain.com/a/mcp", u, meta["resource"])
+		}
+		asList, _ := meta["authorization_servers"].([]any)
+		if len(asList) != 1 || asList[0] != "https://mcp.domain.com/a" {
+			t.Fatalf("GET %s authorization_servers = %v, want [https://mcp.domain.com/a]", u, meta["authorization_servers"])
+		}
+	}
+
+	// 4. RFC 8414 root-level path-inserted & prefixed authorization server metadata
+	for _, u := range []string{
+		"https://mcp.domain.com/.well-known/oauth-authorization-server/a",
+		"https://mcp.domain.com/.well-known/openid-configuration/a",
+		"https://mcp.domain.com/a/.well-known/oauth-authorization-server",
+	} {
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", u, rec.Code)
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+			t.Fatalf("GET %s invalid JSON: %v", u, err)
+		}
+		if meta["issuer"] != "https://mcp.domain.com/a" {
+			t.Fatalf("GET %s issuer = %v, want https://mcp.domain.com/a", u, meta["issuer"])
+		}
+		if meta["authorization_endpoint"] != "https://mcp.domain.com/a/oauth/authorize" {
+			t.Fatalf("GET %s authorization_endpoint = %v", u, meta["authorization_endpoint"])
+		}
+		if meta["token_endpoint"] != "https://mcp.domain.com/a/oauth/token" {
+			t.Fatalf("GET %s token_endpoint = %v", u, meta["token_endpoint"])
+		}
+		if meta["registration_endpoint"] != "https://mcp.domain.com/a/oauth/register" {
+			t.Fatalf("GET %s registration_endpoint = %v", u, meta["registration_endpoint"])
+		}
+	}
+
+	// 5. Authenticated MCP initialize over /a/mcp succeeds
+	reqInit := httptest.NewRequest(http.MethodPost, "https://mcp.domain.com/a/mcp?secret-key=shared-path-key", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`))
+	reqInit.Header.Set("Content-Type", "application/json")
+	recInit := httptest.NewRecorder()
+	h.ServeHTTP(recInit, reqInit)
+	if recInit.Code != http.StatusOK {
+		t.Fatalf("POST /a/mcp initialize status = %d, want 200; body=%s", recInit.Code, recInit.Body.String())
+	}
+
+	// 6. /a/admin login redirect preserves /a prefix and scopes cookie Path to /a
+	reqAdmin := httptest.NewRequest(http.MethodGet, "https://mcp.domain.com/a/admin?secret-key=shared-path-key", nil)
+	reqAdmin.Header.Set("X-Forwarded-Proto", "https")
+	recAdmin := httptest.NewRecorder()
+	h.ServeHTTP(recAdmin, reqAdmin)
+	if recAdmin.Code != http.StatusFound || recAdmin.Header().Get("Location") != "/a/admin" {
+		t.Fatalf("GET /a/admin?secret-key=... status=%d location=%q, want 302 /a/admin", recAdmin.Code, recAdmin.Header().Get("Location"))
+	}
+	cookies := recAdmin.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Path != "/a" {
+		t.Fatalf("expected session cookie scoped to Path=/a, got %+v", cookies)
+	}
+
+	// 7. FileShare public URL includes /a prefix and downloads through /a/f/...
+	tmpFile := filepath.Join(dir, "hello.txt")
+	if err := os.WriteFile(tmpFile, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	share, err := srv.Shares.CreateDownloadLink(tmpFile, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(share.URL, "https://mcp.domain.com/a/f/") {
+		t.Fatalf("share.URL = %q, want prefix https://mcp.domain.com/a/f/", share.URL)
+	}
+	reqDL := httptest.NewRequest(http.MethodGet, share.URL, nil)
+	recDL := httptest.NewRecorder()
+	h.ServeHTTP(recDL, reqDL)
+	if recDL.Code != http.StatusOK || recDL.Body.String() != "hi" {
+		t.Fatalf("GET %s status=%d body=%q, want 200 \"hi\"", share.URL, recDL.Code, recDL.Body.String())
+	}
+}

@@ -235,15 +235,16 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 	if p == "/admin" || p == "/admin/" {
 		s := u.config.State()
 		lang := i18n.ResolveRequest(s.UILanguage, r)
+		adminPath := core.RequestBasePath(r) + "/admin"
 		if !u.isUIAuthenticated(w, r) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(core.RenderAuthLoginPage(s.ServerName, "/admin", "", lang)))
+			_, _ = w.Write([]byte(core.RenderAuthLoginPage(s.ServerName, adminPath, "", lang)))
 			return true
 		}
 		// Strip ?secret-key= from browser URL once session cookie is issued
 		if r.Method == http.MethodGet && (r.URL.Query().Get("secret-key") != "" || r.URL.Query().Get("key") != "") {
-			http.Redirect(w, r, "/admin", http.StatusFound)
+			http.Redirect(w, r, adminPath, http.StatusFound)
 			return true
 		}
 		_ = u.getAdminSlowSnapshot()
@@ -300,7 +301,7 @@ func (u *Router) Handle(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	if r.Method == http.MethodPost && p == "/api/ui/logout" {
-		u.auth.ClearUISessionCookie(w)
+		u.auth.ClearUISessionCookieForRequest(w, r)
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true}, nil)
 		return true
 	}

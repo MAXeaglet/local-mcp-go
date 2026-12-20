@@ -1870,40 +1870,137 @@ func (m *TunnelManager) probeCloudflareAuthHealth(ctx context.Context, gen uint6
 	}
 }
 
-// BuildFRPCConfig normalizes the FRP custom domain and renders a frpc.toml
-// whose proxy name is scoped to the domain and local port so multiple hosts
-// can share one frps server without proxy name collisions.
+// normalizeMountPath cleans an optional URL mount path prefix such as "/a" or "/team/pc1".
+// It strips query/fragment, collapses duplicate slashes, trims trailing slashes, strips a
+// trailing "/mcp" (if a user pasted a full MCP endpoint URL), and rejects unsafe or reserved
+// prefixes. Returns "" for root mount.
+func normalizeMountPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, "/")
+	cleaned := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		cleaned = append(cleaned, seg)
+	}
+	if len(cleaned) > 0 && strings.EqualFold(cleaned[len(cleaned)-1], "mcp") {
+		cleaned = cleaned[:len(cleaned)-1]
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	// Disallow mounting directly under /.well-known to avoid colliding with OAuth discovery routes.
+	if strings.EqualFold(cleaned[0], ".well-known") {
+		return ""
+	}
+	return "/" + strings.Join(cleaned, "/")
+}
+
+// ParseFRPCustomDomain splits a user-supplied FRP custom domain (with optional mount path)
+// such as "mcp.example.com", "https://mcp.example.com/a", or "https://mcp.example.com/a/mcp"
+// into the normalized lowercase hostname and optional mount basePath ("" or "/a").
+func ParseFRPCustomDomain(raw string) (domain, basePath string) {
+	s := strings.TrimSpace(raw)
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "https://") {
+		s = s[len("https://"):]
+	} else if strings.HasPrefix(lower, "http://") {
+		s = s[len("http://"):]
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	rest := ""
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		rest = s[i:]
+		s = s[:i]
+	}
+	domain = strings.ToLower(strings.TrimRight(strings.TrimSpace(s), "."))
+	basePath = normalizeMountPath(rest)
+	return domain, basePath
+}
+
+// PublicBasePath returns the configured mount path prefix (e.g. "/a") when LocalMCP is
+// exposed under a shared domain with path-based routing, or "" when mounted at the domain root.
+func (s ConfigState) PublicBasePath() string {
+	if s.PublicMcpURL != "" {
+		if u, err := url.Parse(s.PublicMcpURL); err == nil && u.Path != "" {
+			p := strings.TrimRight(u.Path, "/")
+			mcpPath := strings.TrimRight(s.McpPath, "/")
+			if mcpPath != "" && strings.HasSuffix(p, mcpPath) {
+				p = strings.TrimSuffix(p, mcpPath)
+			}
+			if bp := normalizeMountPath(p); bp != "" {
+				return bp
+			}
+		}
+	}
+	if s.TunnelMode == "frp_custom" && s.FRPCustomDomain != "" {
+		_, bp := ParseFRPCustomDomain(s.FRPCustomDomain)
+		return bp
+	}
+	return ""
+}
+
+// BuildFRPCConfig normalizes the FRP custom domain (and optional mount path like
+// "mcp.example.com/a") and renders a frpc.toml whose proxy name is scoped to the
+// domain, mount path, and local port so multiple hosts can share one frps server
+// (and even the same domain via distinct path prefixes) without proxy name or route
+// collisions. The second return value is the normalized public target ("domain" or
+// "domain/path") used to build https://<target>.
 func BuildFRPCConfig(server string, port int, token, rawDomain string, localPort int) (tomlContent, domain string) {
 	if port <= 0 {
 		port = 7000
 	}
-	domain = strings.TrimSpace(rawDomain)
-	domain = strings.TrimPrefix(domain, "https://")
-	domain = strings.TrimPrefix(domain, "http://")
-	if i := strings.IndexByte(domain, '/'); i >= 0 {
-		domain = domain[:i]
-	}
-	domain = strings.ToLower(strings.TrimRight(domain, "."))
+	host, basePath := ParseFRPCustomDomain(rawDomain)
 
 	var slug strings.Builder
-	for _, r := range domain {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			slug.WriteRune(r)
-		} else if slug.Len() > 0 && slug.String()[slug.Len()-1] != '-' {
+	appendSlug := func(in string) {
+		for _, r := range strings.ToLower(in) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				slug.WriteRune(r)
+			} else if slug.Len() > 0 && slug.String()[slug.Len()-1] != '-' {
+				slug.WriteByte('-')
+			}
+		}
+	}
+	appendSlug(host)
+	if basePath != "" {
+		if slug.Len() > 0 && slug.String()[slug.Len()-1] != '-' {
 			slug.WriteByte('-')
 		}
+		appendSlug(basePath)
 	}
 	proxyName := fmt.Sprintf("localmcp-%d", localPort)
 	if s := strings.Trim(slug.String(), "-"); s != "" {
 		proxyName = fmt.Sprintf("localmcp-%s-%d", s, localPort)
 	}
 
+	locationsLine := ""
+	if basePath != "" {
+		locationsLine = fmt.Sprintf(
+			"locations = [%q, %q, %q, %q]\n",
+			basePath,
+			"/.well-known/oauth-protected-resource"+basePath,
+			"/.well-known/oauth-authorization-server"+basePath,
+			"/.well-known/openid-configuration"+basePath,
+		)
+	}
+
 	// loginFailExit defaults to true in frp: disable it so transient startup
 	// network errors keep retrying instead of exiting immediately with status 1.
 	tomlContent = fmt.Sprintf(
-		"serverAddr = %q\nserverPort = %d\nloginFailExit = false\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = %q\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n",
-		server, port, token, proxyName, localPort, domain,
+		"serverAddr = %q\nserverPort = %d\nloginFailExit = false\nauth.method = \"token\"\nauth.token = %q\n\n[[proxies]]\nname = %q\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\ncustomDomains = [%q]\n%s",
+		server, port, token, proxyName, localPort, host, locationsLine,
 	)
-	return tomlContent, domain
+	return tomlContent, host + basePath
 }
 

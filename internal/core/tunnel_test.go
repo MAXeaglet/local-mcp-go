@@ -34,6 +34,42 @@ func TestBuildFRPCConfigUniqueProxyNameAndDomainNormalization(t *testing.T) {
 	if !strings.Contains(tomlB, `customDomains = ["zjx.iyuca.cn"]`) {
 		t.Fatalf("tomlB customDomains not normalized:\n%s", tomlB)
 	}
+	if strings.Contains(tomlA, `locations =`) || strings.Contains(tomlB, `locations =`) {
+		t.Fatalf("root-mounted FRP configs should not emit locations:\nA:\n%s\nB:\n%s", tomlA, tomlB)
+	}
+}
+
+func TestBuildFRPCConfigWithSharedDomainPathPrefix(t *testing.T) {
+	tomlA, targetA := BuildFRPCConfig("frp.example.com", 7000, "tok", "mcp.domain.com/a", 8787)
+	tomlB, targetB := BuildFRPCConfig("frp.example.com", 7000, "tok", "https://MCP.Domain.com/b/mcp/", 8787)
+	tomlC, targetC := BuildFRPCConfig("frp.example.com", 7000, "tok", "mcp.domain.com/team/pc1/", 8787)
+
+	if targetA != "mcp.domain.com/a" {
+		t.Fatalf("targetA = %q, want mcp.domain.com/a", targetA)
+	}
+	if targetB != "mcp.domain.com/b" {
+		t.Fatalf("targetB = %q, want mcp.domain.com/b", targetB)
+	}
+	if targetC != "mcp.domain.com/team/pc1" {
+		t.Fatalf("targetC = %q, want mcp.domain.com/team/pc1", targetC)
+	}
+	if !strings.Contains(tomlA, `name = "localmcp-mcp-domain-com-a-8787"`) {
+		t.Fatalf("tomlA proxy name should include path prefix:\n%s", tomlA)
+	}
+	if !strings.Contains(tomlB, `name = "localmcp-mcp-domain-com-b-8787"`) {
+		t.Fatalf("tomlB proxy name should include path prefix:\n%s", tomlB)
+	}
+	if !strings.Contains(tomlA, `customDomains = ["mcp.domain.com"]`) {
+		t.Fatalf("tomlA customDomains should be bare host:\n%s", tomlA)
+	}
+	wantLocsA := `locations = ["/a", "/.well-known/oauth-protected-resource/a", "/.well-known/oauth-authorization-server/a", "/.well-known/openid-configuration/a"]`
+	if !strings.Contains(tomlA, wantLocsA) {
+		t.Fatalf("tomlA missing expected locations %s:\n%s", wantLocsA, tomlA)
+	}
+	wantLocsC := `locations = ["/team/pc1", "/.well-known/oauth-protected-resource/team/pc1", "/.well-known/oauth-authorization-server/team/pc1", "/.well-known/openid-configuration/team/pc1"]`
+	if !strings.Contains(tomlC, wantLocsC) {
+		t.Fatalf("tomlC missing expected locations %s:\n%s", wantLocsC, tomlC)
+	}
 }
 
 func TestRedactProxyURL(t *testing.T) {

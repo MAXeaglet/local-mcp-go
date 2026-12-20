@@ -45,6 +45,30 @@ window.localMcpI18n=__I18N_INIT__;
 (function(){
   const saved = localStorage.getItem('localmcp-admin-theme') || localStorage.getItem('lmcp_ui_theme') || 'auto';
   if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+  const base = location.pathname.replace(/\/admin\/?$/, '');
+  window.__LMCP_BASE__ = base;
+  if (!base) return;
+  const rewrite = (u) => {
+    if (typeof u !== 'string') return u;
+    if (u.startsWith('/api/ui/') || u.startsWith('/assets/') || u === '/favicon.png' || u === '/apple-touch-icon.png' || u === '/icon.svg' || u === '/health') {
+      return base + u;
+    }
+    return u;
+  };
+  const fav = document.getElementById('pageFavicon');
+  if (fav) fav.href = base + '/favicon.png';
+  const origFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    if (typeof input === 'string') return origFetch(rewrite(input), init);
+    return origFetch(input, init);
+  };
+  const OrigES = window.EventSource;
+  if (typeof OrigES === 'function') {
+    window.EventSource = function(url, cfg) {
+      return new OrigES(rewrite(url), cfg);
+    };
+    window.EventSource.prototype = OrigES.prototype;
+  }
 })();
 </script>
 <style>
@@ -791,7 +815,7 @@ tr:hover td{background:var(--surface-2)}
               </div>
               <div>
                 <label class="field-label" for="frpDomainInput">绑定公网域名</label>
-                <input id="frpDomainInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 mcp.example.com" />
+                <input id="frpDomainInput" class="input mono tunnel-auto-input" type="text" placeholder="例如 mcp.example.com 或 mcp.example.com/pc1" />
               </div>
             </div>
 

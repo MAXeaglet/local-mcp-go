@@ -215,6 +215,58 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Path-prefix mount support (e.g. shared FRP domain mcp.example.com/a)
+	if basePath := st.PublicBasePath(); basePath != "" {
+		// RFC 9728 / RFC 8414 root-level path-inserted discovery endpoints:
+		//   /.well-known/oauth-protected-resource/<basePath>[/mcp]
+		//   /.well-known/oauth-authorization-server/<basePath>
+		//   /.well-known/openid-configuration/<basePath>
+		isPRMDiscovery := p == "/.well-known/oauth-protected-resource"+basePath || p == "/.well-known/oauth-protected-resource"+basePath+st.McpPath
+		isASDiscovery := p == "/.well-known/oauth-authorization-server"+basePath || p == "/.well-known/openid-configuration"+basePath
+		if isPRMDiscovery || isASDiscovery {
+			if r.Method == http.MethodOptions {
+				for k, v := range core.CORSHeaders() {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.Method == http.MethodGet {
+				if st.QuickTunnel && !s.Auth.HasValidSecretKey(r) && !s.Auth.IsTrustedDirectLoopback(r) {
+					core.SendJSON(w, http.StatusUnauthorized, map[string]any{"error": "A valid secret key is required in quick tunnel mode."}, nil)
+					return
+				}
+				r = core.WithRequestBasePath(r, basePath)
+				if isPRMDiscovery {
+					core.SendJSON(w, http.StatusOK, s.Auth.ProtectedResourceMetadata(r), core.CORSHeaders())
+				} else {
+					core.SendJSON(w, http.StatusOK, s.Auth.OAuthMetadata(r), core.CORSHeaders())
+				}
+				return
+			}
+		}
+
+		if p == basePath || strings.HasPrefix(p, basePath+"/") {
+			stripped := strings.TrimPrefix(p, basePath)
+			if stripped == "" {
+				stripped = "/"
+			}
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = stripped
+			if r2.URL.RawPath != "" {
+				if rp := strings.TrimPrefix(r2.URL.RawPath, basePath); rp != r2.URL.RawPath {
+					if rp == "" {
+						rp = "/"
+					}
+					r2.URL.RawPath = rp
+				} else {
+					r2.URL.RawPath = ""
+				}
+			}
+			r = core.WithRequestBasePath(r2, basePath)
+			p = stripped
+		}
+	}
 	// Local Admin endpoints (/__local_admin/*)
 	if strings.HasPrefix(p, "/__local_admin/") {
 		s.handleLocalAdmin(w, r)
@@ -338,7 +390,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if authCtx.Kind == "anonymous" {
 		extra := core.CORSHeaders()
 		if st.ConnectionMode != "local" && !st.QuickTunnel {
-			extra["WWW-Authenticate"] = fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource%s"`, s.Auth.PublicOrigin(r), st.McpPath)
+			extra["WWW-Authenticate"] = fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource%s%s"`, s.Auth.PublicOrigin(r), st.PublicBasePath(), st.McpPath)
 		}
 		core.SendJSON(w, http.StatusUnauthorized, map[string]any{"error": "Authorization required (valid secret-key or OAuth Bearer token)."}, extra)
 		return

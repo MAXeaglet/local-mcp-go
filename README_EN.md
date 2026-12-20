@@ -73,7 +73,7 @@ curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/ins
    - **Linux / Headless Server**: Run `localmcp start --no-tray --full-control --root <your-dir>` to print both local and public `/mcp` URLs in stdout.
    - **Android**: Install and open the APK, start the foreground service, grant Storage and "LocalMCP Accessibility Service" permissions as needed, and open the built-in `/admin` console.
 2. **Enable a public tunnel & copy the connector URL**:
-   - In `/admin`, open **Tunnel** and pick `auto` (or a specific provider such as Cloudflare Quick Tunnel, Cloudflare Named Tunnel, Tailscale Funnel, or Custom FRP).
+   - In `/admin`, open **Tunnel** and pick `auto` (or a specific provider such as Cloudflare Quick Tunnel, Cloudflare Named Tunnel, Tailscale Funnel, or Custom FRP; Custom FRP supports sharing one domain across multiple hosts via path prefixes like `mcp.example.com/a` and `mcp.example.com/b`).
    - Return to **Overview**, and copy the `/mcp` connector URL containing your `secret-key` (or copy a ready-made client config snippet).
 
 ### Step 2 & Step 3: Add to Gemini / ChatGPT & Invoke `@LocalMCP` Live

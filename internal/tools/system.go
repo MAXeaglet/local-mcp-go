@@ -78,7 +78,7 @@ func buildSystemTools(
 	return []ToolDef{
 		{
 			Name:        "computer_status",
-			Description: "Call first on new sessions: return host status, allowed roots, capabilities, GUIDE rules, skills, and cloud-client self-bootstrap hints.",
+			Description: "Return host status, allowed roots, capabilities, GUIDE rules, and skills.",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
 				"type": "object",
@@ -119,10 +119,9 @@ func buildSystemTools(
 					"capabilities":    cfg.Capabilities(),
 					"defaultShell":    core.ResolveShell("auto", s.DefaultShell),
 					"guideFilePath":   guidePath,
-					"guideRules":         guideText,
-					"primarySkillDir":    primaryDir,
-					"skills":             skillOut,
-					"cloudBootstrapHint": core.BuildCloudBootstrapHint(s),
+					"guideRules":      guideText,
+					"primarySkillDir": primaryDir,
+					"skills":          skillOut,
 				}
 				if androidBridgeURL() != "" {
 					hctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -132,6 +131,24 @@ func buildSystemTools(
 					cancel()
 				}
 				return core.JSONResult(statusPayload)
+			},
+		},
+		{
+			Name:        "gemini_bootstrap",
+			Description: "Return Gemini Web/App auto-reconnect skill bootstrap instructions for this host (call only when configuring Gemini auto-reconnect).",
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+			Handler: func(_ map[string]any, _ core.AuthContext) core.ToolResult {
+				s := cfg.State()
+				return core.JSONResult(map[string]any{
+					"ok":                 true,
+					"serverName":         s.ServerName,
+					"deviceName":         s.DeviceName,
+					"cloudBootstrapHint": core.BuildCloudBootstrapHint(s),
+				})
 			},
 		},
 		{
@@ -904,10 +921,10 @@ func buildSystemTools(
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action":     map[string]any{"type": "string", "enum": []string{"open", "list", "close"}},
-					"mode":       map[string]any{"type": "string", "enum": []string{"local", "reverse"}},
-					"port":       map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-					"label":      map[string]any{"type": "string", "maxLength": 60},
+					"action":      map[string]any{"type": "string", "enum": []string{"open", "list", "close"}},
+					"mode":        map[string]any{"type": "string", "enum": []string{"local", "reverse"}},
+					"port":        map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
+					"label":       map[string]any{"type": "string", "maxLength": 60},
 					"token":       map[string]any{"type": "string", "maxLength": 64},
 					"ttlMinutes":  map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
 					"control_pin": map[string]any{"type": "string"},

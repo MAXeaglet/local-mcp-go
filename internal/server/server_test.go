@@ -1302,18 +1302,43 @@ func TestStatelessOAuthTokenSurvivesRestartAndInvalidatesOnSecretRotation(t *tes
 	}
 }
 
-func TestComputerStatusIncludesCloudBootstrapHint(t *testing.T) {
+func TestGeminiBootstrapToolReturnsCloudBootstrapHintWithoutPollutingDefaults(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SECRET_KEY", "bootstrap-hint-secret")
 	srv := server.New(core.NewRuntimeConfig(dir))
 	defer srv.Close()
 
-	req := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"computer_status","arguments":{}}}`))
+	// initialize instructions should remain client-neutral
+	initReq := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`))
+	initReq.Header.Set("Content-Type", "application/json")
+	initRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(initRec, initReq)
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initialize status = %d, body = %s", initRec.Code, initRec.Body.String())
+	}
+	if strings.Contains(initRec.Body.String(), "cloudBootstrapHint") {
+		t.Fatalf("expected initialize instructions not to contain cloudBootstrapHint, got: %s", initRec.Body.String())
+	}
+
+	// computer_status should remain clean for non-Gemini clients
+	statusReq := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"computer_status","arguments":{}}}`))
+	statusReq.Header.Set("Content-Type", "application/json")
+	statusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("computer_status status = %d, body = %s", statusRec.Code, statusRec.Body.String())
+	}
+	if strings.Contains(statusRec.Body.String(), "cloudBootstrapHint") {
+		t.Fatalf("expected computer_status not to contain cloudBootstrapHint, got: %s", statusRec.Body.String())
+	}
+
+	// dedicated gemini_bootstrap tool returns the bootstrap hint on demand
+	req := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gemini_bootstrap","arguments":{}}}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("computer_status status = %d, body = %s", rec.Code, rec.Body.String())
+		t.Fatalf("gemini_bootstrap status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	var rpcResp struct {
 		Result struct {
@@ -1323,16 +1348,15 @@ func TestComputerStatusIncludesCloudBootstrapHint(t *testing.T) {
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &rpcResp); err != nil {
-		t.Fatalf("unmarshal computer_status response: %v (body=%s)", err, rec.Body.String())
+		t.Fatalf("unmarshal gemini_bootstrap response: %v (body=%s)", err, rec.Body.String())
 	}
 	if len(rpcResp.Result.Content) == 0 {
-		t.Fatalf("expected non-empty content in computer_status response, got: %s", rec.Body.String())
+		t.Fatalf("expected non-empty content in gemini_bootstrap response, got: %s", rec.Body.String())
 	}
 	payload := rpcResp.Result.Content[0].Text
 	for _, want := range []string{`"cloudBootstrapHint"`, `"localmcp-bootstrap"`, `"selfVerify"`, `schedules:create_one_off`} {
 		if !strings.Contains(payload, want) {
-			t.Fatalf("expected computer_status payload to contain %s, got: %s", want, payload)
+			t.Fatalf("expected gemini_bootstrap payload to contain %s, got: %s", want, payload)
 		}
 	}
 }
-

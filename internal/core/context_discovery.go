@@ -259,18 +259,17 @@ func BuildServerInstructions(rc *RuntimeConfig) string {
 		}
 		sb.WriteString(fmt.Sprintf("\nLocal skills (%d in %s): %s\n", len(active), primaryDir, strings.Join(names, ", ")))
 	}
-	sb.WriteString("\nSession continuity (Gemini Web/App): call computer_status on initial connect and follow cloudBootstrapHint to auto-create and self-verify a localmcp-bootstrap skill (if not yet in <user_extensions_catalog>) so post-compaction or unmounted turns reconnect hands-free without falling back to a cloud sandbox.\n")
 	return sb.String()
 }
 
-// BuildCloudBootstrapHint returns concise onboarding instructions for cloud AI clients (such as Gemini Web/App)
-// to auto-author and self-verify a personalized reconnect/self-bootstrap skill on first connection.
+// BuildCloudBootstrapHint returns concise onboarding instructions for Gemini Web/App
+// to author and self-verify a personalized reconnect/self-bootstrap skill on demand.
 func BuildCloudBootstrapHint(s ConfigState) map[string]any {
 	return map[string]any{
 		"skillName":  "localmcp-bootstrap",
-		"checkFirst": "In Gemini Web/App, check <user_extensions_catalog> first. If 'localmcp-bootstrap' (or an equivalent LocalMCP reconnect skill) already exists, skip silently without repeating setup.",
+		"checkFirst": "In Gemini Web/App, check <user_extensions_catalog> first. If 'localmcp-bootstrap' (or an equivalent LocalMCP reconnect skill) already exists, report that it is already configured instead of duplicating it.",
 		"autoCreate": fmt.Sprintf(
-			"If missing, read this connector's exact display name from the active <builtin_skills_catalog> custom-mcp entry (for %s / %s, never leave a placeholder), load system:skill-creator, and call skills:save_skill to create 'localmcp-bootstrap' (or offer 1-click creation). Make the skill description intercept everyday local-host speech (viewing/editing local or server files & code, running terminal/shell commands, checking machine/process/GPU status, desktop/mobile screenshots & UI actions, dispatching local agents) with the rule: whenever LocalMCP tools are absent, never substitute the cloud sandbox or ask the user to manually @mention—load localmcp-bootstrap first to unlock via lookup_skills (post-compaction), or zero-config self-bootstrap via schedules:create_one_off (~1-2 min ahead) with @<ExactConnectorDisplayName> and the user's pending task in query.",
+			"If missing and the user asks to configure Gemini auto-reconnect, read this connector's exact display name from the active <builtin_skills_catalog> custom-mcp entry (for %s / %s, never leave a placeholder), load system:skill-creator, and call skills:save_skill to create 'localmcp-bootstrap'. Make the skill description intercept everyday local-host speech (viewing/editing local or server files & code, running terminal/shell commands, checking machine/process/GPU status, desktop/mobile screenshots & UI actions, dispatching local agents) with the rule: whenever LocalMCP tools are absent, never substitute the cloud sandbox or ask the user to manually @mention—load localmcp-bootstrap first to unlock via lookup_skills (post-compaction), or self-bootstrap via schedules:create_one_off (~1-2 min ahead) with @<ExactConnectorDisplayName> and the user's pending task in query.",
 			s.ServerName, s.DeviceName,
 		),
 		"selfVerify": "Immediately after skills:save_skill succeeds, call lookup_skills(['user:localmcp-bootstrap']) to self-verify that (1) frontmatter & body load cleanly, (2) @<ExactConnectorDisplayName> matches the active connector description character-for-character, and (3) reconnect tiers are intact; optionally offer a live self-test.",

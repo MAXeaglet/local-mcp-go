@@ -103,7 +103,7 @@ In ChatGPT Web, open **Apps / Connectors → Add Custom MCP**, enter a name and 
 </p>
 </details>
 
-> **Gemini Auto-Reconnect Tip**: On your first chat in Gemini Web or Mobile App, send `@LocalMCP check host status and set up auto-reconnect`—`computer_status` includes a built-in bootstrap hint guiding Gemini to read your exact connector display name, auto-create a personalized `localmcp-bootstrap` skill, and self-verify it on the spot (zero manual templates or placeholders), keeping everyday natural-language local requests and post-compaction / model-switch turns connected hands-free.
+> **Gemini Auto-Reconnect Tip**: On your first chat in Gemini Web or Mobile App, send `@LocalMCP configure Gemini auto-reconnect`—Gemini calls the dedicated `gemini_bootstrap` tool on demand to read your host's bootstrap hint, detect your exact connector display name, create a personalized `localmcp-bootstrap` skill, and self-verify it on the spot (zero manual templates or placeholders, and zero overhead for other MCP clients), keeping everyday local requests and post-compaction / model-switch turns connected hands-free.
 
 > **Security Note**: Treat any `/mcp` URL containing a `secret-key` as a private key to your authorized directories and tools—use it only in your own trusted AI clients. You can rotate `SECRET_KEY` anytime in `/admin → Security` to revoke old links immediately.
 

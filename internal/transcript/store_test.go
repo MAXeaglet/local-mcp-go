@@ -196,10 +196,13 @@ func TestCommitCASStaleContextDriftAndCrossChatBind(t *testing.T) {
 		t.Fatalf("token rotation failed: old=%q new=%q err=%v", oldTok, newTok, err)
 	}
 
-	// Verify Userscript template injection & rendered JS syntax
+	// Verify Userscript template injection, TrustedHTML CSP safety (no .innerHTML), & rendered JS syntax
 	js := RenderGeminiUserscript("http://127.0.0.1:8787", newTok)
 	if !strings.Contains(js, "http://127.0.0.1:8787") || !strings.Contains(js, newTok) {
 		t.Fatalf("expected rendered userscript to embed endpoint and token")
+	}
+	if strings.Contains(js, ".innerHTML") || strings.Contains(js, ".outerHTML") {
+		t.Fatalf("userscript must not assign .innerHTML/.outerHTML (blocked by Gemini TrustedHTML CSP)")
 	}
 	if node, err := exec.LookPath("node"); err == nil {
 		cmd := exec.Command(node, "--check")

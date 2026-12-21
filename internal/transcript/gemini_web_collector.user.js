@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LocalMCP Gemini Web Transcript Collector
 // @namespace    https://github.com/x500x/local-mcp-go
-// @version      0.3.0
+// @version      0.3.1
 // @description  Silently mirrors Gemini Web conversations to local-mcp-go for reliable session recall, rollback protection, and optional per-tab Sentry Mode cross-device sync.
 // @author       LocalMCP Go
 // @match        https://gemini.google.com/*
@@ -26,10 +26,66 @@
   const SENTRY_KEY_ENABLED = 'lmcp_sentry_tab_enabled_v1';
   const SENTRY_KEY_STATE = 'lmcp_sentry_tab_state_v1';
 
+  const NOISE_NODE_SELECTOR = [
+    '.cdk-visually-hidden',
+    '.sr-only',
+    '.screen-reader-user-query-label',
+    '.screen-reader-model-response-label',
+    '.model-response-label-announcer',
+    'thinking-overlay',
+    'model-thoughts',
+    '.thoughts-container',
+    '[data-test-id="thoughts-content"]',
+    'message-actions',
+    '.response-footer',
+    '.response-container-footer',
+    '.luminous-actions-container',
+    'button',
+    '[role="button"]',
+    'mat-icon',
+    'tts-control',
+    'source-footnote',
+    'sources-list',
+    'freemium-rag-disclaimer',
+  ].join(', ');
+
+  const BLOCK_TAGS = new Set([
+    'P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'PRE', 'BLOCKQUOTE', 'TR', 'SECTION', 'ARTICLE', 'UL', 'OL', 'TABLE',
+  ]);
+
   function clampInt(val, min, max, fallback) {
     const n = parseInt(String(val ?? ''), 10);
     if (isNaN(n)) return fallback;
     return Math.max(min, Math.min(max, n));
+  }
+
+  // Pure DOM builder (NEVER uses innerHTML so it works 100% under Gemini's strict TrustedHTML CSP).
+  function el(tag, cssText, props, children) {
+    const node = document.createElement(tag);
+    if (cssText) node.style.cssText = cssText;
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v === undefined || v === null) continue;
+        if (k === 'text') node.textContent = String(v);
+        else if (k === 'onclick') node.onclick = v;
+        else if (k === 'onchange') node.onchange = v;
+        else if (k === 'value') node.value = String(v);
+        else if (k === 'selected') node.selected = Boolean(v);
+        else node.setAttribute(k, String(v));
+      }
+    }
+    if (Array.isArray(children)) {
+      for (const ch of children) {
+        if (ch === null || ch === undefined || ch === false) continue;
+        if (typeof ch === 'string' || typeof ch === 'number') {
+          node.appendChild(document.createTextNode(String(ch)));
+        } else {
+          node.appendChild(ch);
+        }
+      }
+    }
+    return node;
   }
 
   function getConfig() {
@@ -126,22 +182,14 @@
 
   function extractSourceChatID(pathname) {
     const clean = String(pathname || location.pathname || '').replace(/\/+$/, '');
-    // Matches /app/<cid>, /u/0/app/<cid>, /gem/<gemId>/<cid>, /u/1/gem/<gemId>/<cid>
+    // Matches /app/<cid>, /u/0/app/<cid>, /gem/<gemId>/<cid>, /u/1/gem/<gemId>/<cid>, /agent/<cid>, /u/1/agent/<cid>
     let m = clean.match(/\/app\/([a-zA-Z0-9_-]{6,})$/);
     if (m) return 'web:' + m[1];
     m = clean.match(/\/gem\/[^/]+\/([a-zA-Z0-9_-]{6,})$/);
     if (m) return 'web:' + m[1];
+    m = clean.match(/\/agent\/([a-zA-Z0-9_-]{6,})$/);
+    if (m) return 'web:agent:' + m[1];
     return '';
-  }
-
-  function escHtml(s) {
-    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    }[c]));
   }
 
   function scrubText(raw) {
@@ -150,7 +198,54 @@
       .replace(/data:([a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+);base64,[A-Za-z0-9+/=\s]{256,}/g, (_, mime) => `[inline-blob:${mime}]`)
       .replace(/\u200B/g, '')
       .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
       .trim();
+  }
+
+  // Walks live DOM while skipping hidden screen-reader labels, action buttons, thinking overlays, and icons.
+  function extractReadableText(root) {
+    if (!root) return '';
+    const chunks = [];
+    const walk = (node, inPre) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const val = node.nodeValue || '';
+        if (inPre) {
+          chunks.push(val);
+        } else {
+          const collapsed = val.replace(/[ \t\r\n]+/g, ' ');
+          if (collapsed !== ' ' || (chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n') && !chunks[chunks.length - 1].endsWith(' '))) {
+            chunks.push(collapsed);
+          }
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node.matches && node.matches(NOISE_NODE_SELECTOR)) return;
+
+      const tag = node.tagName;
+      if (tag === 'BR') {
+        chunks.push('\n');
+        return;
+      }
+      if (tag === 'PRE') {
+        if (chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n')) chunks.push('\n');
+        for (const ch of node.childNodes) walk(ch, true);
+        chunks.push('\n');
+        return;
+      }
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (isBlock && chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n')) {
+        chunks.push('\n');
+      }
+      if (tag === 'LI') chunks.push('- ');
+      for (const ch of node.childNodes) walk(ch, inPre);
+      if (isBlock && chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n')) {
+        chunks.push('\n');
+      }
+    };
+    walk(root, false);
+    return scrubText(chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n'));
   }
 
   function cleanUserText(raw) {
@@ -192,8 +287,8 @@
       'model-response [aria-busy="true"]',
     ];
     for (const sel of stopSelectors) {
-      const el = document.querySelector(sel);
-      if (el && el.offsetParent !== null) {
+      const elNode = document.querySelector(sel);
+      if (elNode && elNode.offsetParent !== null) {
         return true;
       }
     }
@@ -208,9 +303,10 @@
       'textarea[aria-label*="prompt" i]',
     ];
     for (const sel of selectors) {
-      const el = document.querySelector(sel);
-      if (!el) continue;
-      const val = (typeof el.value === 'string' ? el.value : (el.innerText || el.textContent || '')).replace(/\u200B/g, '').trim();
+      const node = document.querySelector(sel);
+      if (!node) continue;
+      if (node.classList && node.classList.contains('ql-blank')) continue;
+      const val = (typeof node.value === 'string' ? node.value : (node.innerText || node.textContent || '')).replace(/\u200B/g, '').trim();
       if (val.length > 0) return true;
     }
     return false;
@@ -219,7 +315,7 @@
   function isStableDomID(raw) {
     const id = String(raw || '').trim();
     if (id.length < 4 || id.length > 100) return false;
-    if (/^(?:cdk|mat|ng|mdc)-/i.test(id)) return false;
+    if (/^(?:cdk|mat|ng|mdc|user-query-content)-/i.test(id)) return false;
     if (/^\d+$/.test(id)) return false;
     return true;
   }
@@ -243,62 +339,71 @@
 
   function isDOMLikelyPartial(turnCount) {
     if (isSentryEnabled()) return true;
-    const scroller = document.querySelector('infinite-scroller, .chat-history-scroll-container, [data-test-id="chat-history-container"]');
+    const scroller = document.querySelector('infinite-scroller.chat-history, .chat-history-scroll-container, [data-test-id="chat-history-container"]');
     if (scroller && scroller.scrollTop > 120) return true;
     if (document.querySelector('infinite-scroller mat-progress-spinner, [data-test-id="load-more"]')) return true;
     if (Date.now() - PAGE_BOOT_TS < 15000 && turnCount >= 4) return true;
     return false;
   }
 
-  function extractUserText(el) {
-    if (!el) return '';
+  function extractUserText(elNode) {
+    if (!elNode) return '';
+    // Priority 1: .query-text-line contains the clean visible prompt lines WITHOUT the hidden h5 "You said / 你说" duplicate!
+    const lineNodes = elNode.querySelectorAll('.query-text-line');
+    if (lineNodes.length > 0) {
+      const joined = Array.from(lineNodes)
+        .map((n) => extractReadableText(n))
+        .filter(Boolean)
+        .join('\n');
+      if (joined) return cleanUserText(joined);
+    }
     const candidates = [
       '.query-text',
-      '.query-text-line',
       '.user-query-bubble-with-background',
       '[data-test-id="user-query"]',
     ];
     for (const sel of candidates) {
-      const nodes = el.querySelectorAll(sel);
+      const nodes = elNode.querySelectorAll(sel);
       if (nodes.length > 0) {
         const joined = Array.from(nodes)
-          .map((n) => cleanUserText(n.innerText || n.textContent || ''))
+          .map((n) => extractReadableText(n))
           .filter(Boolean)
           .join('\n');
-        if (joined) return joined;
+        if (joined) return cleanUserText(joined);
       }
     }
-    return cleanUserText(el.innerText || el.textContent || '');
+    return cleanUserText(extractReadableText(elNode));
   }
 
-  function extractModelText(el) {
-    if (!el) return '';
-    const ignoreAncestors = 'model-thoughts, .thoughts-container, [data-test-id="thoughts-content"], message-actions, .response-footer';
+  function extractModelText(elNode) {
+    if (!elNode) return '';
+    const ignoreAncestors = 'thinking-overlay, model-thoughts, .thoughts-container, [data-test-id="thoughts-content"], message-actions, .response-footer';
     const candidates = [
       'message-content .markdown',
+      'model-response-content .model-response-text',
       'message-content',
       '.model-response-text .markdown',
       '.model-response-text',
       '.response-content .markdown',
     ];
     for (const sel of candidates) {
-      const nodes = el.querySelectorAll(sel);
+      const nodes = elNode.querySelectorAll(sel);
       if (nodes.length > 0) {
         const joined = Array.from(nodes)
           .filter((n) => !n.closest(ignoreAncestors))
-          .map((n) => cleanModelText(n.innerText || n.textContent || ''))
+          .map((n) => extractReadableText(n))
           .filter(Boolean)
           .join('\n\n');
-        if (joined) return joined;
+        if (joined) return cleanModelText(joined);
       }
     }
-    return cleanModelText(el.innerText || el.textContent || '');
+    return cleanModelText(extractReadableText(elNode));
   }
 
-  function extractAttachments(el) {
-    if (!el) return [];
+  function extractAttachments(elNode) {
+    if (!elNode) return [];
     const out = [];
-    const imgs = el.querySelectorAll('img');
+    const imgs = elNode.querySelectorAll('img');
     let imgCount = 0;
     for (const img of imgs) {
       const w = img.naturalWidth || img.width || 0;
@@ -306,7 +411,7 @@
       if (w >= 48 || h >= 48) imgCount++;
     }
     if (imgCount > 0) out.push({ kind: 'image', count: imgCount });
-    const canvasNodes = el.querySelectorAll('immersive-entry-chip, [data-test-id*="immersive"], iframe');
+    const canvasNodes = elNode.querySelectorAll('immersive-entry-chip, [data-test-id*="immersive"], iframe');
     if (canvasNodes.length > 0) out.push({ kind: 'canvas', count: canvasNodes.length });
     return out;
   }
@@ -367,22 +472,24 @@
   }
 
   function extractChatTitle() {
-    const activeNav = document.querySelector('.conversation.selected, [aria-current="page"]');
+    const activeNav = document.querySelector(
+      'conversations-list a[aria-current="page"], conversations-list a.is-active, conversations-list .conversation.selected, [aria-current="page"]'
+    );
     if (activeNav && activeNav.innerText && activeNav.innerText.trim()) {
       return activeNav.innerText.trim().split('\n')[0].slice(0, 120);
     }
-    return String(document.title || '').replace(/\s*[-–—|]\s*Google Gemini\s*$/i, '').trim().slice(0, 120);
+    return String(document.title || '').replace(/\u200E/g, '').replace(/\s*[-–—|]\s*Google Gemini\s*$/i, '').trim().slice(0, 120);
   }
 
   function discoverRecentSidebarChats(limit) {
     const out = [];
     const seen = new Set();
     const roots = [
-      ...document.querySelectorAll('bard-sidenav, side-navigation-content, mat-sidenav, nav'),
+      ...document.querySelectorAll('conversations-list, bard-sidenav, side-navigation-content, mat-sidenav, nav'),
       document,
     ];
     for (const root of roots) {
-      const links = root.querySelectorAll('a[href*="/app/"], a[href*="/gem/"]');
+      const links = root.querySelectorAll('a[href*="/app/"], a[href*="/gem/"], a[href*="/agent/"]');
       for (const a of links) {
         try {
           const u = new URL(a.getAttribute('href') || a.href, location.origin);
@@ -390,7 +497,7 @@
           const cid = extractSourceChatID(u.pathname);
           if (!cid || seen.has(cid)) continue;
           seen.add(cid);
-          out.push(u.origin + u.pathname);
+          out.push(u.origin + u.pathname + u.search);
           if (out.length >= limit) return out;
         } catch (_) {}
       }
@@ -434,11 +541,11 @@
           return data;
         })
         .then(resolve)
-        .catch(reject);
+        .catch(() => reject(new Error('Blocked by Gemini CSP (install via Tampermonkey/Violentmonkey for GM_xmlhttpRequest)')));
     });
   }
 
-  // --- Runtime state & subtle floating pill UI ---
+  // --- Runtime state & TrustedHTML-safe floating pill UI ---
   const state = {
     sourceChatID: '',
     logicalSessionID: '',
@@ -476,7 +583,7 @@
         const cur = Math.min(sSt.cursor + 1, sSt.queue.length);
         label = `LMCP 👁 ${cur}/${sSt.queue.length}`;
       } else if (sSt.pauseReason) {
-        label = `LMCP 👁 paused`;
+        label = 'LMCP 👁 paused';
       } else {
         label = state.logicalSessionID ? `LMCP 👁 r${state.rev}` : 'LMCP 👁 SENTRY';
       }
@@ -486,7 +593,10 @@
       label = 'LMCP offline';
     }
 
-    pillEl.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${dotColor};margin-right:6px;"></span><span>${escHtml(label)}</span>`;
+    const dot = el('span', `display:inline-block;width:7px;height:7px;border-radius:50%;background:${dotColor};margin-right:6px;`);
+    const textSpan = el('span', '', { text: label });
+    pillEl.replaceChildren(dot, textSpan);
+
     const tipParts = [];
     if (sentryOn) tipParts.push('Sentry Mode ON (this tab only)');
     if (sSt && sSt.pauseReason) tipParts.push(`paused: ${sSt.pauseReason}`);
@@ -650,7 +760,7 @@
 
     let queue = [];
     const curCid = extractSourceChatID(location.pathname);
-    const curURL = curCid ? (location.origin + location.pathname) : '';
+    const curURL = curCid ? (location.origin + location.pathname + location.search) : '';
     if (cfg.sentryScope === 'current') {
       if (curURL) queue = [curURL];
     } else {
@@ -764,15 +874,13 @@
 
   function mountUI() {
     if (pillEl) return;
-    pillEl = document.createElement('button');
-    pillEl.type = 'button';
-    pillEl.style.cssText = [
+    pillEl = el('button', [
       'position:fixed', 'right:16px', 'bottom:16px', 'z-index:99999',
       'background:rgba(20,22,26,0.88)', 'color:#e5e7eb', 'border:1px solid rgba(255,255,255,0.14)',
       'border-radius:999px', 'padding:5px 11px', 'font:12px/1.2 -apple-system,BlinkMacSystemFont,sans-serif',
       'cursor:pointer', 'backdrop-filter:blur(8px)', 'box-shadow:0 4px 14px rgba(0,0,0,0.28)',
       'display:flex', 'align-items:center',
-    ].join(';');
+    ].join(';'), { type: 'button', id: 'lmcp-pill-btn' });
     pillEl.addEventListener('click', togglePanel);
     document.body.appendChild(pillEl);
     renderPill();
@@ -796,189 +904,220 @@
       }
       return;
     }
+
     const cfg = getConfig();
     const cid = extractSourceChatID(location.pathname);
     const sentryOn = isSentryEnabled();
     const sSt = loadSentryState();
     const nextSec = sSt.nextSweepAt > Date.now() ? Math.ceil((sSt.nextSweepAt - Date.now()) / 1000) : 0;
 
-    panelEl = document.createElement('div');
-    panelEl.style.cssText = [
+    const btnCss = 'padding:5px 6px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;font-size:11.5px;';
+    const inpCss = 'background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;';
+
+    const copyIdBtn = el('button', btnCss, { id: 'lmcp-copy-id', type: 'button', text: 'ID' });
+    copyIdBtn.onclick = () => {
+      const sid = state.logicalSessionID || cid;
+      if (!sid) return;
+      navigator.clipboard?.writeText(sid);
+      copyIdBtn.textContent = 'OK!';
+      setTimeout(() => {
+        if (panelEl) copyIdBtn.textContent = 'ID';
+      }, 1200);
+    };
+
+    const copyResumeBtn = el('button', btnCss + 'flex:1.1;', { id: 'lmcp-copy', type: 'button', text: 'Resume' });
+    copyResumeBtn.onclick = () => {
+      const sid = state.logicalSessionID || cid;
+      const snippet = `请先调用 LocalMCP 的 session_resume(session_id="${sid}") 加载最新上下文与规则后再继续。`;
+      navigator.clipboard?.writeText(snippet);
+      copyResumeBtn.textContent = 'OK!';
+      setTimeout(() => {
+        if (panelEl) copyResumeBtn.textContent = 'Resume';
+      }, 1200);
+    };
+
+    const bindSelect = el('select', inpCss + 'flex:1;', { id: 'lmcp-bind-select' }, [
+      el('option', '', { value: '', text: 'Loading sessions...' }),
+    ]);
+
+    const scopeSelect = el('select', inpCss + 'flex:1.4;padding:3px 5px;', { id: 'lmcp-sentry-scope' }, [
+      el('option', '', { value: 'top_n', selected: cfg.sentryScope === 'top_n', text: 'Top N Recent Chats' }),
+      el('option', '', { value: 'current', selected: cfg.sentryScope === 'current', text: 'Current Chat Only' }),
+    ]);
+    const topNInput = el('input', inpCss + 'width:48px;padding:3px 5px;', {
+      id: 'lmcp-sentry-topn', type: 'number', min: 1, max: 15, value: cfg.sentryTopN, title: 'Top N chats to sweep',
+    });
+    const intInput = el('input', inpCss + 'width:58px;padding:3px 5px;', {
+      id: 'lmcp-sentry-int', type: 'number', min: 30, max: 600, value: cfg.sentryIntervalSec, title: 'Interval seconds (min 30s)',
+    });
+
+    const persistSentryInputs = () => {
+      saveSentrySettings(scopeSelect.value, clampInt(intInput.value, 30, 600, 60), clampInt(topNInput.value, 1, 15, 5));
+    };
+    scopeSelect.onchange = persistSentryInputs;
+    topNInput.onchange = persistSentryInputs;
+    intInput.onchange = persistSentryInputs;
+
+    const epInput = el('input', inpCss, { id: 'lmcp-ep', value: cfg.endpoint, placeholder: 'http://127.0.0.1:8787' });
+    const tokInput = el('input', inpCss, { id: 'lmcp-tok', type: 'password', value: cfg.token, placeholder: 'X-LocalMCP-Ingest-Token' });
+
+    const infoBlock = el('div', 'font-size:11px;color:#9ca3af;margin-bottom:8px;word-break:break-all;', {}, [
+      'Chat: ', el('code', '', { text: cid || '(none)' }), el('br'),
+      'Session: ', el('code', '', { text: state.logicalSessionID || '(not synced)' }), ' · rev ', el('b', '', { text: state.rev }),
+      state.lastSyncedAt ? ` · synced ${state.lastSyncedAt}` : '',
+      state.lastError ? el('div', 'color:#f87171;margin-top:4px;', { text: state.lastError }) : null,
+    ]);
+
+    const sentryMetaText = sentryOn
+      ? (sSt.lastSweepAt ? `Last: ${sSt.lastSweepAt} (${sSt.lastSweepChats} chats)` : (nextSec > 0 ? `Next sweep in ~${nextSec}s` : 'Armed'))
+      : 'Off on this tab';
+
+    panelEl = el('div', [
       'position:fixed', 'right:16px', 'bottom:52px', 'z-index:99999', 'width:340px',
       'background:#15181e', 'color:#e5e7eb', 'border:1px solid rgba(255,255,255,0.16)',
       'border-radius:12px', 'padding:12px', 'font:12px/1.45 -apple-system,BlinkMacSystemFont,sans-serif',
       'box-shadow:0 12px 32px rgba(0,0,0,0.45)',
-    ].join(';');
-
-    panelEl.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <strong>LocalMCP Transcript</strong>
-        <button id="lmcp-close" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:14px;">✕</button>
-      </div>
-      <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;word-break:break-all;">
-        Chat: <code>${escHtml(cid || '(none)')}</code><br/>
-        Session: <code>${escHtml(state.logicalSessionID || '(not synced)')}</code> · rev <b>${escHtml(state.rev)}</b>
-        ${state.lastSyncedAt ? ` · synced ${escHtml(state.lastSyncedAt)}` : ''}
-        ${state.lastError ? `<div style="color:#f87171;margin-top:4px;">${escHtml(state.lastError)}</div>` : ''}
-      </div>
-      <div style="display:flex;gap:6px;margin-bottom:8px;">
-        <button id="lmcp-sync" style="flex:1;padding:5px 6px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Sync</button>
-        <button id="lmcp-pull" title="Reload page to pull latest messages sent on mobile/other devices" style="flex:1;padding:5px 6px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Pull Latest</button>
-        <button id="lmcp-copy-id" style="padding:5px 7px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">ID</button>
-        <button id="lmcp-copy" style="flex:1.1;padding:5px 6px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Resume</button>
-      </div>
-      <div style="margin-bottom:8px;">
-        <div style="font-size:11px;color:#9ca3af;margin-bottom:3px;">Bind this chat to existing session:</div>
-        <div style="display:flex;gap:6px;">
-          <select id="lmcp-bind-select" style="flex:1;background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;">
-            <option value="">Loading sessions...</option>
-          </select>
-          <button id="lmcp-bind-btn" style="padding:4px 8px;border-radius:6px;border:1px solid #374151;background:#2563eb;color:#fff;cursor:pointer;">Bind</button>
-        </div>
-      </div>
-      <div style="margin-top:8px;padding:8px;border:1px solid rgba(56,189,248,0.28);border-radius:8px;background:rgba(14,116,144,0.12);">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-          <strong style="font-size:11.5px;color:#bae6fd;">👁 Sentry Mode (This Tab Only)</strong>
-          <button id="lmcp-sentry-toggle" style="padding:3px 9px;border-radius:999px;border:none;background:${sentryOn ? '#ef4444' : '#0284c7'};color:#fff;font-size:11px;font-weight:600;cursor:pointer;">${sentryOn ? 'Stop' : 'Enable'}</button>
-        </div>
-        <div style="font-size:10.5px;color:#94a3b8;margin-bottom:6px;line-height:1.4;">
-          Pin a dedicated background tab to auto-pull mobile / cross-device chats without disturbing your active tabs.
-        </div>
-        <div style="display:flex;gap:5px;margin-bottom:6px;">
-          <select id="lmcp-sentry-scope" style="flex:1.4;background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:3px 5px;font-size:11px;">
-            <option value="top_n" ${cfg.sentryScope === 'top_n' ? 'selected' : ''}>Top N Recent Chats</option>
-            <option value="current" ${cfg.sentryScope === 'current' ? 'selected' : ''}>Current Chat Only</option>
-          </select>
-          <input id="lmcp-sentry-topn" type="number" min="1" max="15" value="${escHtml(cfg.sentryTopN)}" title="Top N chats to sweep" style="width:48px;background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:3px 5px;font-size:11px;" />
-          <input id="lmcp-sentry-int" type="number" min="30" max="600" value="${escHtml(cfg.sentryIntervalSec)}" title="Interval seconds (min 30s)" style="width:58px;background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:3px 5px;font-size:11px;" />
-          <span style="font-size:11px;color:#94a3b8;align-self:center;">s</span>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:#94a3b8;">
-          <span id="lmcp-sentry-meta">${sentryOn ? (sSt.lastSweepAt ? `Last: ${escHtml(sSt.lastSweepAt)} (${escHtml(sSt.lastSweepChats)} chats)` : (nextSec > 0 ? `Next sweep in ~${nextSec}s` : 'Armed')) : 'Off on this tab'}</span>
-          <button id="lmcp-sentry-now" style="padding:2px 8px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#e5e7eb;font-size:11px;cursor:pointer;">Sweep Now</button>
-        </div>
-      </div>
-      <details style="margin-top:8px;">
-        <summary style="cursor:pointer;color:#9ca3af;font-size:11px;">Connection Settings</summary>
-        <div style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">
-          <input id="lmcp-ep" value="${escHtml(cfg.endpoint)}" placeholder="http://127.0.0.1:8787" style="background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;" />
-          <input id="lmcp-tok" type="password" value="${escHtml(cfg.token)}" placeholder="X-LocalMCP-Ingest-Token" style="background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;" />
-          <button id="lmcp-save" style="padding:4px 8px;border-radius:6px;border:none;background:#10b981;color:#052e16;font-weight:600;cursor:pointer;">Save &amp; Sync</button>
-        </div>
-      </details>
-    `;
+    ].join(';'), { id: 'lmcp-panel' }, [
+      el('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;', {}, [
+        el('strong', '', { text: 'LocalMCP Transcript' }),
+        el('button', 'background:none;border:none;color:#9ca3af;cursor:pointer;font-size:14px;', { id: 'lmcp-close', type: 'button', text: '✕', onclick: togglePanel }),
+      ]),
+      infoBlock,
+      el('div', 'display:flex;gap:6px;margin-bottom:8px;', {}, [
+        el('button', btnCss + 'flex:1;', { id: 'lmcp-sync', type: 'button', text: 'Sync', onclick: () => syncNow(true) }),
+        el('button', btnCss + 'flex:1;', {
+          id: 'lmcp-pull',
+          type: 'button',
+          title: 'Reload page to pull latest messages sent on mobile/other devices',
+          text: 'Pull Latest',
+          onclick: () => {
+            if (hasUnsentDraft()) {
+              alert('Clear your unsent message draft before reloading.');
+              return;
+            }
+            location.reload();
+          },
+        }),
+        copyIdBtn,
+        copyResumeBtn,
+      ]),
+      el('div', 'margin-bottom:8px;', {}, [
+        el('div', 'font-size:11px;color:#9ca3af;margin-bottom:3px;', { text: 'Bind this chat to existing session:' }),
+        el('div', 'display:flex;gap:6px;', {}, [
+          bindSelect,
+          el('button', 'padding:4px 8px;border-radius:6px;border:1px solid #374151;background:#2563eb;color:#fff;cursor:pointer;font-size:11.5px;', {
+            id: 'lmcp-bind-btn',
+            type: 'button',
+            text: 'Bind',
+            onclick: async () => {
+              const targetID = bindSelect.value;
+              if (!targetID || !cid) return;
+              const latestCfg = getConfig();
+              try {
+                const res = await httpJSON('POST', `${latestCfg.endpoint}/api/transcript/bind`, latestCfg.token, {
+                  source_chat_id: cid,
+                  logical_session_id: targetID,
+                });
+                state.logicalSessionID = res.logical_session_id;
+                state.rev = res.rev;
+                state.sentHashes.clear();
+                await syncNow(true);
+                togglePanel();
+              } catch (e) {
+                state.lastStatus = 'error';
+                state.lastError = String(e.message || e);
+                renderPill();
+              }
+            },
+          }),
+        ]),
+      ]),
+      el('div', 'margin-top:8px;padding:8px;border:1px solid rgba(56,189,248,0.28);border-radius:8px;background:rgba(14,116,144,0.12);', {}, [
+        el('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;', {}, [
+          el('strong', 'font-size:11.5px;color:#bae6fd;', { text: '👁 Sentry Mode (This Tab Only)' }),
+          el('button', `padding:3px 9px;border-radius:999px;border:none;background:${sentryOn ? '#ef4444' : '#0284c7'};color:#fff;font-size:11px;font-weight:600;cursor:pointer;`, {
+            id: 'lmcp-sentry-toggle',
+            type: 'button',
+            text: sentryOn ? 'Stop' : 'Enable',
+            onclick: () => {
+              persistSentryInputs();
+              const nextOn = !isSentryEnabled();
+              setSentryEnabled(nextOn);
+              clearSentryTimer();
+              if (nextOn) {
+                const latestCfg = getConfig();
+                const fresh = loadSentryState();
+                fresh.phase = 'idle';
+                fresh.pauseReason = '';
+                fresh.nextSweepAt = Date.now() + jitteredMs(latestCfg.sentryIntervalSec * 1000);
+                saveSentryState(fresh);
+              }
+              renderPill();
+              togglePanel();
+            },
+          }),
+        ]),
+        el('div', 'font-size:10.5px;color:#94a3b8;margin-bottom:6px;line-height:1.4;', {
+          text: 'Pin a dedicated background tab to auto-pull mobile / cross-device chats without disturbing your active tabs.',
+        }),
+        el('div', 'display:flex;gap:5px;margin-bottom:6px;', {}, [
+          scopeSelect,
+          topNInput,
+          intInput,
+          el('span', 'font-size:11px;color:#94a3b8;align-self:center;', { text: 's' }),
+        ]),
+        el('div', 'display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:#94a3b8;', {}, [
+          el('span', '', { id: 'lmcp-sentry-meta', text: sentryMetaText }),
+          el('button', 'padding:2px 8px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#e5e7eb;font-size:11px;cursor:pointer;', {
+            id: 'lmcp-sentry-now',
+            type: 'button',
+            text: 'Sweep Now',
+            onclick: () => {
+              persistSentryInputs();
+              if (!isSentryEnabled()) setSentryEnabled(true);
+              if (panelEl) {
+                panelEl.remove();
+                panelEl = null;
+              }
+              startSentrySweep(true);
+            },
+          }),
+        ]),
+      ]),
+      el('details', 'margin-top:8px;', {}, [
+        el('summary', 'cursor:pointer;color:#9ca3af;font-size:11px;', { text: 'Connection Settings' }),
+        el('div', 'margin-top:6px;display:flex;flex-direction:column;gap:5px;', {}, [
+          epInput,
+          tokInput,
+          el('button', 'padding:4px 8px;border-radius:6px;border:none;background:#10b981;color:#052e16;font-weight:600;cursor:pointer;font-size:11.5px;', {
+            id: 'lmcp-save',
+            type: 'button',
+            text: 'Save & Sync',
+            onclick: () => {
+              saveConfig(epInput.value.trim(), tokInput.value.trim());
+              syncNow(true);
+            },
+          }),
+        ]),
+      ]),
+    ]);
     document.body.appendChild(panelEl);
 
-    panelEl.querySelector('#lmcp-close').onclick = togglePanel;
-    panelEl.querySelector('#lmcp-sync').onclick = () => syncNow(true);
-    panelEl.querySelector('#lmcp-pull').onclick = () => {
-      if (hasUnsentDraft()) {
-        alert('Clear your unsent message draft before reloading.');
-        return;
-      }
-      location.reload();
-    };
-    panelEl.querySelector('#lmcp-copy-id').onclick = () => {
-      const sid = state.logicalSessionID || cid;
-      if (!sid) return;
-      navigator.clipboard?.writeText(sid);
-      const btn = panelEl.querySelector('#lmcp-copy-id');
-      btn.textContent = 'OK!';
-      setTimeout(() => {
-        if (panelEl) btn.textContent = 'ID';
-      }, 1200);
-    };
-    panelEl.querySelector('#lmcp-copy').onclick = () => {
-      const sid = state.logicalSessionID || cid;
-      const snippet = `请先调用 LocalMCP 的 session_resume(session_id="${sid}") 加载最新上下文与规则后再继续。`;
-      navigator.clipboard?.writeText(snippet);
-      const btn = panelEl.querySelector('#lmcp-copy');
-      btn.textContent = 'OK!';
-      setTimeout(() => {
-        if (panelEl) btn.textContent = 'Resume';
-      }, 1200);
-    };
-
-    const persistSentryInputs = () => {
-      const scope = panelEl.querySelector('#lmcp-sentry-scope').value;
-      const topN = clampInt(panelEl.querySelector('#lmcp-sentry-topn').value, 1, 15, 5);
-      const intervalSec = clampInt(panelEl.querySelector('#lmcp-sentry-int').value, 30, 600, 60);
-      saveSentrySettings(scope, intervalSec, topN);
-    };
-    panelEl.querySelector('#lmcp-sentry-scope').onchange = persistSentryInputs;
-    panelEl.querySelector('#lmcp-sentry-topn').onchange = persistSentryInputs;
-    panelEl.querySelector('#lmcp-sentry-int').onchange = persistSentryInputs;
-
-    panelEl.querySelector('#lmcp-sentry-toggle').onclick = () => {
-      persistSentryInputs();
-      const nextOn = !isSentryEnabled();
-      setSentryEnabled(nextOn);
-      clearSentryTimer();
-      if (nextOn) {
-        const latestCfg = getConfig();
-        const fresh = loadSentryState();
-        fresh.phase = 'idle';
-        fresh.pauseReason = '';
-        fresh.nextSweepAt = Date.now() + jitteredMs(latestCfg.sentryIntervalSec * 1000);
-        saveSentryState(fresh);
-      }
-      renderPill();
-      togglePanel();
-    };
-
-    panelEl.querySelector('#lmcp-sentry-now').onclick = () => {
-      persistSentryInputs();
-      if (!isSentryEnabled()) {
-        setSentryEnabled(true);
-      }
-      if (panelEl) {
-        panelEl.remove();
-        panelEl = null;
-      }
-      startSentrySweep(true);
-    };
-
-    panelEl.querySelector('#lmcp-save').onclick = () => {
-      const ep = panelEl.querySelector('#lmcp-ep').value.trim();
-      const tok = panelEl.querySelector('#lmcp-tok').value.trim();
-      saveConfig(ep, tok);
-      syncNow(true);
-    };
-
-    const sel = panelEl.querySelector('#lmcp-bind-select');
     if (cfg.token) {
       try {
         const list = await httpJSON('GET', `${cfg.endpoint}/api/transcript/sessions?limit=25`, cfg.token);
         const sessions = Array.isArray(list.sessions) ? list.sessions : [];
-        sel.innerHTML = '<option value="">-- select session --</option>' +
-          sessions.map((s) => `<option value="${escHtml(s.id)}">${escHtml(s.title || s.id)} (r${escHtml(s.rev)}, ${escHtml(s.turn_count)}m)</option>`).join('');
+        const opts = [el('option', '', { value: '', text: '-- select session --' })];
+        for (const s of sessions) {
+          opts.push(el('option', '', { value: s.id, text: `${s.title || s.id} (r${s.rev}, ${s.turn_count}m)` }));
+        }
+        bindSelect.replaceChildren(...opts);
       } catch (e) {
-        sel.innerHTML = `<option value="">Failed: ${escHtml(e.message)}</option>`;
+        bindSelect.replaceChildren(el('option', '', { value: '', text: `Failed: ${e.message}` }));
       }
     } else {
-      sel.innerHTML = '<option value="">Set ingest token first</option>';
+      bindSelect.replaceChildren(el('option', '', { value: '', text: 'Set ingest token first' }));
     }
-
-    panelEl.querySelector('#lmcp-bind-btn').onclick = async () => {
-      const targetID = sel.value;
-      if (!targetID || !cid) return;
-      const latestCfg = getConfig();
-      try {
-        const res = await httpJSON('POST', `${latestCfg.endpoint}/api/transcript/bind`, latestCfg.token, {
-          source_chat_id: cid,
-          logical_session_id: targetID,
-        });
-        state.logicalSessionID = res.logical_session_id;
-        state.rev = res.rev;
-        state.sentHashes.clear();
-        await syncNow(true);
-        togglePanel();
-      } catch (e) {
-        state.lastStatus = 'error';
-        state.lastError = String(e.message || e);
-        renderPill();
-      }
-    };
   }
 
   // Track user interactions on this tab so Sentry Mode never reloads while user is interacting.

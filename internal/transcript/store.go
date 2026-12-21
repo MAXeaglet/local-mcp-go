@@ -328,6 +328,12 @@ func (s *Store) loadMetaLocked(id string) (*SessionMeta, error) {
 	if m.LatestHashes == nil {
 		m.LatestHashes = make(map[string]string)
 	}
+	if m.KnownHashes == nil {
+		m.KnownHashes = make(map[string]int)
+	}
+	if m.TurnKeyIndices == nil {
+		m.TurnKeyIndices = make(map[string]int)
+	}
 	return &m, nil
 }
 
@@ -375,8 +381,10 @@ func (s *Store) createSessionLocked(id, title, source, sourceChatID string) (*Se
 		Rev:          0,
 		CreatedAt:    now,
 		UpdatedAt:    now,
-		BoundChats:   bound,
-		LatestHashes: make(map[string]string),
+		BoundChats:     bound,
+		LatestHashes:   make(map[string]string),
+		KnownHashes:    make(map[string]int),
+		TurnKeyIndices: make(map[string]int),
 	}
 	st := &SessionState{
 		Rev:       0,
@@ -474,6 +482,7 @@ func (s *Store) SyncTurns(req SyncRequest) (*SyncResponse, error) {
 	turnsPath := filepath.Join(s.sessionDir(logicalID), "turns.jsonl")
 	accepted := 0
 	deduped := 0
+	batchTurnIdx := make(map[int]int)
 
 	for _, t := range req.Turns {
 		role := normalizeRole(t.Role)
@@ -494,13 +503,72 @@ func (s *Store) SyncTurns(req SyncRequest) (*SyncResponse, error) {
 		if hash == "" {
 			hash = computeContentHash(role, text)
 		}
-		key := fmt.Sprintf("%s|%d|%s", sourceChatID, t.TurnIndex, role)
-		prevHash := meta.LatestHashes[key]
-		if prevHash == hash {
-			deduped++
-			continue
+
+		turnKey := strings.TrimSpace(t.TurnKey)
+		if len(turnKey) > 120 {
+			turnKey = turnKey[:120]
+		}
+		contentKey := fmt.Sprintf("%s|%s|%s", sourceChatID, role, hash)
+
+		var (
+			dedupKey       string
+			durableTurnIdx int
+		)
+
+		if turnKey != "" {
+			dedupKey = fmt.Sprintf("%s|k:%s", sourceChatID, turnKey)
+			if meta.LatestHashes[dedupKey] == hash {
+				deduped++
+				continue
+			}
+			containerBase := strings.TrimSuffix(turnKey, ":"+role)
+			containerKey := fmt.Sprintf("%s|c:%s", sourceChatID, containerBase)
+			if existingIdx := meta.TurnKeyIndices[containerKey]; existingIdx > 0 {
+				durableTurnIdx = existingIdx
+			} else if pairedIdx := batchTurnIdx[t.TurnIndex]; pairedIdx > 0 {
+				durableTurnIdx = pairedIdx
+			} else if req.PartialDOM || t.TurnIndex <= meta.LastTurnIndex {
+				durableTurnIdx = meta.LastTurnIndex + 1
+			} else {
+				durableTurnIdx = t.TurnIndex
+			}
+			meta.TurnKeyIndices[containerKey] = durableTurnIdx
+			batchTurnIdx[t.TurnIndex] = durableTurnIdx
+		} else if req.PartialDOM {
+			// Partial/windowed DOM without a stable DOM ID: dedupe by exact content hash
+			// first so lazy-loaded bottom turns NEVER clobber earlier Turn 1..N records.
+			if meta.KnownHashes[contentKey] > 0 {
+				deduped++
+				continue
+			}
+			shortH := strings.TrimPrefix(hash, "sha256:")
+			if len(shortH) > 20 {
+				shortH = shortH[:20]
+			}
+			turnKey = "h:" + role + ":" + shortH
+			dedupKey = fmt.Sprintf("%s|k:%s", sourceChatID, turnKey)
+			if meta.LatestHashes[dedupKey] == hash {
+				deduped++
+				continue
+			}
+			if role == "assistant" && batchTurnIdx[t.TurnIndex] > 0 {
+				durableTurnIdx = batchTurnIdx[t.TurnIndex]
+			} else if t.TurnIndex > meta.LastTurnIndex {
+				durableTurnIdx = t.TurnIndex
+			} else {
+				durableTurnIdx = meta.LastTurnIndex + 1
+			}
+			batchTurnIdx[t.TurnIndex] = durableTurnIdx
+		} else {
+			dedupKey = fmt.Sprintf("%s|%d|%s", sourceChatID, t.TurnIndex, role)
+			durableTurnIdx = t.TurnIndex
+			if meta.LatestHashes[dedupKey] == hash {
+				deduped++
+				continue
+			}
 		}
 
+		prevHash := meta.LatestHashes[dedupKey]
 		status := strings.TrimSpace(t.Status)
 		if status == "" {
 			if prevHash != "" {
@@ -512,8 +580,8 @@ func (s *Store) SyncTurns(req SyncRequest) (*SyncResponse, error) {
 
 		meta.Rev++
 		meta.TurnCount++
-		if t.TurnIndex > meta.LastTurnIndex {
-			meta.LastTurnIndex = t.TurnIndex
+		if durableTurnIdx > meta.LastTurnIndex {
+			meta.LastTurnIndex = durableTurnIdx
 		}
 		rec := TurnRecord{
 			Seq:            int64(meta.TurnCount),
@@ -521,7 +589,8 @@ func (s *Store) SyncTurns(req SyncRequest) (*SyncResponse, error) {
 			Timestamp:      ts,
 			Source:         source,
 			SourceChatID:   sourceChatID,
-			TurnIndex:      t.TurnIndex,
+			TurnIndex:      durableTurnIdx,
+			TurnKey:        turnKey,
 			Role:           role,
 			Text:           text,
 			ContentHash:    hash,
@@ -532,7 +601,8 @@ func (s *Store) SyncTurns(req SyncRequest) (*SyncResponse, error) {
 		if err := appendJSONLine(turnsPath, rec); err != nil {
 			return nil, fmt.Errorf("append turn: %w", err)
 		}
-		meta.LatestHashes[key] = hash
+		meta.LatestHashes[dedupKey] = hash
+		meta.KnownHashes[contentKey] = durableTurnIdx
 		if role == "user" && text != "" {
 			prev, _ := core.TruncateUTF8Bytes(strings.ReplaceAll(text, "\n", " "), maxPreviewBytes)
 			meta.LastUserPreview = prev
@@ -777,19 +847,26 @@ func readEventsJSONL(path string) ([]ToolEventRecord, error) {
 	return out, sc.Err()
 }
 
-// deduplicateTurns keeps only the latest revision for each (source_chat_id, turn_index, role)
+func turnDedupKey(r TurnRecord) string {
+	if r.TurnKey != "" {
+		return fmt.Sprintf("%s|k:%s", r.SourceChatID, r.TurnKey)
+	}
+	return fmt.Sprintf("%s|%d|%s", r.SourceChatID, r.TurnIndex, r.Role)
+}
+
+// deduplicateTurns keeps only the latest revision for each logical turn slot
 // while preserving original chronological order.
 func deduplicateTurns(records []TurnRecord) []TurnRecord {
 	latestSeq := make(map[string]int64, len(records))
 	for _, r := range records {
-		key := fmt.Sprintf("%s|%d|%s", r.SourceChatID, r.TurnIndex, r.Role)
+		key := turnDedupKey(r)
 		if r.Seq >= latestSeq[key] {
 			latestSeq[key] = r.Seq
 		}
 	}
 	out := make([]TurnRecord, 0, len(latestSeq))
 	for _, r := range records {
-		key := fmt.Sprintf("%s|%d|%s", r.SourceChatID, r.TurnIndex, r.Role)
+		key := turnDedupKey(r)
 		if r.Seq == latestSeq[key] {
 			out = append(out, r)
 		}

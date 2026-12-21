@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -195,10 +196,17 @@ func TestCommitCASStaleContextDriftAndCrossChatBind(t *testing.T) {
 		t.Fatalf("token rotation failed: old=%q new=%q err=%v", oldTok, newTok, err)
 	}
 
-	// Verify Userscript template injection
+	// Verify Userscript template injection & rendered JS syntax
 	js := RenderGeminiUserscript("http://127.0.0.1:8787", newTok)
 	if !strings.Contains(js, "http://127.0.0.1:8787") || !strings.Contains(js, newTok) {
 		t.Fatalf("expected rendered userscript to embed endpoint and token")
+	}
+	if node, err := exec.LookPath("node"); err == nil {
+		cmd := exec.Command(node, "--check")
+		cmd.Stdin = strings.NewReader(js)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("rendered userscript failed node --check: %v\n%s", err, out)
+		}
 	}
 
 	// Verify read-only GetSessionDetail does not alter MCP bindings and returns full details.
@@ -247,5 +255,117 @@ func TestCommitCASStaleContextDriftAndCrossChatBind(t *testing.T) {
 	}
 	if err := st.DeleteSession(sid); err == nil {
 		t.Fatalf("expected second DeleteSession to fail with not found")
+	}
+}
+
+func TestPartialDOMAndStableTurnKeyPreventLazyLoadOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+
+	// Case A: Stable DOM turn_key prevents bottom lazy-loaded turns from overwriting Turn 1
+	// while still supporting true in-place regeneration of a specific turn_key.
+	s1, err := st.SyncTurns(SyncRequest{
+		Source:       "gemini_web",
+		SourceChatID: "web:long_chat_keyed",
+		Title:        "Keyed Long Chat",
+		Turns: []TurnInput{
+			{TurnIndex: 1, TurnKey: "dom:c_turn_01:user", Role: "user", Text: "Initial rule: keep API backwards compatible."},
+			{TurnIndex: 1, TurnKey: "dom:c_turn_01:assistant", Role: "assistant", Text: "Noted: keeping API backwards compatible."},
+			{TurnIndex: 2, TurnKey: "dom:c_turn_02:user", Role: "user", Text: "Draft schema v1."},
+			{TurnIndex: 2, TurnKey: "dom:c_turn_02:assistant", Role: "assistant", Text: "Schema v1 drafted."},
+		},
+	})
+	if err != nil || s1.Accepted != 4 {
+		t.Fatalf("initial keyed sync failed: res=%+v err=%v", s1, err)
+	}
+
+	// Simulate Sentry Mode reopening the chat after mobile turns; Gemini only renders bottom turns
+	// starting at DOM turn_index=1 (including an existing c_turn_02 and a brand-new c_turn_30).
+	s2, err := st.SyncTurns(SyncRequest{
+		Source:       "gemini_web",
+		SourceChatID: "web:long_chat_keyed",
+		PartialDOM:   true,
+		Turns: []TurnInput{
+			{TurnIndex: 1, TurnKey: "dom:c_turn_02:user", Role: "user", Text: "Draft schema v1."},
+			{TurnIndex: 1, TurnKey: "dom:c_turn_02:assistant", Role: "assistant", Text: "Schema v1 drafted."},
+			{TurnIndex: 2, TurnKey: "dom:c_turn_30:user", Role: "user", Text: "Sent from phone: add Sentry mode."},
+			{TurnIndex: 2, TurnKey: "dom:c_turn_30:assistant", Role: "assistant", Text: "Added Sentry mode design."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sentry keyed sync failed: %v", err)
+	}
+	if s2.Deduped != 2 || s2.Accepted != 2 {
+		t.Fatalf("expected 2 deduped and 2 accepted on sentry keyed sync, got %+v", s2)
+	}
+
+	// Regenerating c_turn_30 assistant updates ONLY c_turn_30, preserving c_turn_01 untouched.
+	s3, err := st.SyncTurns(SyncRequest{
+		Source:       "gemini_web",
+		SourceChatID: "web:long_chat_keyed",
+		PartialDOM:   true,
+		Turns: []TurnInput{
+			{TurnIndex: 2, TurnKey: "dom:c_turn_30:assistant", Role: "assistant", Text: "Added per-tab Sentry mode design v2."},
+		},
+	})
+	if err != nil || s3.Accepted != 1 {
+		t.Fatalf("keyed regeneration failed: res=%+v err=%v", s3, err)
+	}
+
+	recKeyed, err := st.Recall(RecallQuery{SessionID: s1.LogicalSessionID, Limit: 20}, "")
+	if err != nil {
+		t.Fatalf("recall keyed failed: %v", err)
+	}
+	if len(recKeyed.Turns) != 6 {
+		t.Fatalf("expected 6 active turns (Turn 1, 2, and new mobile turn), got %d: %+v", len(recKeyed.Turns), recKeyed.Turns)
+	}
+	if !strings.Contains(recKeyed.Turns[0].Text, "Initial rule") {
+		t.Fatalf("expected Turn 1 to remain intact, got %+v", recKeyed.Turns[0])
+	}
+	if recKeyed.Turns[4].TurnIndex != recKeyed.Turns[5].TurnIndex {
+		t.Fatalf("expected mobile user+assistant pair to share one TurnIndex, got %d vs %d", recKeyed.Turns[4].TurnIndex, recKeyed.Turns[5].TurnIndex)
+	}
+	if !strings.Contains(recKeyed.Turns[5].Text, "design v2") {
+		t.Fatalf("expected regenerated c_turn_30 assistant v2, got %+v", recKeyed.Turns[5])
+	}
+
+	// Case B: Fallback without TurnKey when PartialDOM=true (e.g. Gemini removes DOM IDs).
+	// Previously synced turns MUST dedupe by content hash, and unseen bottom turns MUST NOT clobber Turn 1!
+	p1, err := st.SyncTurns(SyncRequest{
+		Source:       "gemini_web",
+		SourceChatID: "web:long_chat_nokey",
+		Turns: []TurnInput{
+			{TurnIndex: 1, Role: "user", Text: "Turn 1 user prompt"},
+			{TurnIndex: 1, Role: "assistant", Text: "Turn 1 assistant reply"},
+			{TurnIndex: 2, Role: "user", Text: "Turn 2 user prompt"},
+			{TurnIndex: 2, Role: "assistant", Text: "Turn 2 assistant reply"},
+		},
+	})
+	if err != nil || p1.Accepted != 4 {
+		t.Fatalf("initial nokey sync failed: res=%+v err=%v", p1, err)
+	}
+	p2, err := st.SyncTurns(SyncRequest{
+		Source:       "gemini_web",
+		SourceChatID: "web:long_chat_nokey",
+		PartialDOM:   true,
+		Turns: []TurnInput{
+			{TurnIndex: 1, Role: "user", Text: "Turn 2 user prompt"},
+			{TurnIndex: 1, Role: "assistant", Text: "Turn 2 assistant reply"},
+			{TurnIndex: 2, Role: "user", Text: "Turn 3 from mobile app"},
+			{TurnIndex: 2, Role: "assistant", Text: "Turn 3 reply on mobile"},
+		},
+	})
+	if err != nil || p2.Deduped != 2 || p2.Accepted != 2 {
+		t.Fatalf("expected partial_dom fallback to dedupe 2 and accept 2, got res=%+v err=%v", p2, err)
+	}
+	recNoKey, err := st.Recall(RecallQuery{SessionID: p1.LogicalSessionID, Limit: 20}, "")
+	if err != nil {
+		t.Fatalf("recall nokey failed: %v", err)
+	}
+	if len(recNoKey.Turns) != 6 {
+		t.Fatalf("expected 6 intact turns in partial_dom fallback, got %d: %+v", len(recNoKey.Turns), recNoKey.Turns)
+	}
+	if recNoKey.Turns[0].Text != "Turn 1 user prompt" || recNoKey.Turns[4].Text != "Turn 3 from mobile app" || recNoKey.Turns[4].TurnIndex != 3 || recNoKey.Turns[5].TurnIndex != 3 {
+		t.Fatalf("unexpected turns after partial_dom fallback: %+v", recNoKey.Turns)
 	}
 }

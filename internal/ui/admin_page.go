@@ -1599,6 +1599,7 @@ tr:hover td{background:var(--surface-2)}
               </div>
             </div>
             <div class="sub" style="margin-top:10px;line-height:1.6">接入步骤：① 浏览器安装 Tampermonkey / Violentmonkey → ② 点击上方「一键安装 Userscript」（已自动预填本机地址与令牌）→ ③ 打开 Gemini Web 对话，右下角出现 LMCP 绿点即自动增量同步。</div>
+            <div class="sub" style="margin-top:6px;line-height:1.6">跨设备同步提示：若经常在手机 App 或其他设备发消息，可在电脑端单独固定一个后台 Gemini 标签页，点击右下角 LMCP 浮窗开启「Sentry Mode（仅作用于当前标签页）」定时巡检最近会话，并将 gemini.google.com 加入 Chrome「始终保持活跃的网站」防休眠。</div>
           </div>
         </div>
 

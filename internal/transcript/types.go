@@ -14,7 +14,8 @@ type AttachmentMeta struct {
 // TurnInput represents a single captured conversation turn sent by a browser collector.
 type TurnInput struct {
 	TurnIndex   int              `json:"turn_index"`
-	Role        string           `json:"role"` // "user" | "assistant"
+	TurnKey     string           `json:"turn_key,omitempty"` // Stable DOM/message identity key when available
+	Role        string           `json:"role"`               // "user" | "assistant"
 	Text        string           `json:"text"`
 	ContentHash string           `json:"content_hash,omitempty"`
 	Status      string           `json:"status,omitempty"` // "completed" | "aborted" | "regenerated"
@@ -29,6 +30,7 @@ type SyncRequest struct {
 	Title           string      `json:"title,omitempty"`
 	CapturedAt      string      `json:"captured_at,omitempty"`
 	TotalTurnsInDOM int         `json:"total_turns_in_dom,omitempty"`
+	PartialDOM      bool        `json:"partial_dom,omitempty"` // True when DOM may be lazy-loaded/windowed (e.g. Sentry sweep or long chat reopen)
 	Turns           []TurnInput `json:"turns"`
 }
 
@@ -68,6 +70,7 @@ type TurnRecord struct {
 	Source         string           `json:"source,omitempty"`
 	SourceChatID   string           `json:"source_chat_id"`
 	TurnIndex      int              `json:"turn_index"`
+	TurnKey        string           `json:"turn_key,omitempty"`
 	Role           string           `json:"role"`
 	Text           string           `json:"text"`
 	ContentHash    string           `json:"content_hash"`
@@ -119,7 +122,9 @@ type SessionMeta struct {
 	LastTurnIndex   int               `json:"last_turn_index"`
 	EventCount      int               `json:"event_count"`
 	LastUserPreview string            `json:"last_user_preview,omitempty"`
-	LatestHashes    map[string]string `json:"latest_hashes,omitempty"` // key: sourceChatID|turnIndex|role -> contentHash
+	LatestHashes    map[string]string `json:"latest_hashes,omitempty"`    // key: dedupKey -> contentHash
+	KnownHashes     map[string]int    `json:"known_hashes,omitempty"`     // key: sourceChatID|role|contentHash -> turnIndex
+	TurnKeyIndices  map[string]int    `json:"turn_key_indices,omitempty"` // key: sourceChatID|c:<container> -> turnIndex
 }
 
 // SessionSummary is the compact list entry returned by session_list and GET /api/transcript/sessions.

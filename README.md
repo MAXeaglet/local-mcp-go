@@ -105,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/ins
 
 > **Gemini 自动重连小贴士**：在 Gemini 网页端或手机 App 首次接入时，建议直接发一句 `@LocalMCP 帮我配置 Gemini 自动重连`（服务端内置只读的 `gemini_bootstrap` 工具提供当前主机元数据与推荐配置，对 Claude / ChatGPT / Cursor / Codex 等其他客户端零侵入），让 Gemini 自动按你的真实连接器名称创建并保存 `localmcp-bootstrap` 技能；配置一次后，后续新对话、上下文压缩或切模型卸载时均能免手动 `@` 自动恢复连接。
 
-> **Gemini Web 长会话持久化与防回滚（旁路采集）**：如果你经常在 Gemini Web 进行超长对话并担心上下文漂移、压缩失忆或异常回滚，可在 `/admin → 会话记忆` 一键安装预填好本机回环地址与独立写入令牌的浏览器 Userscript（Tampermonkey / Violentmonkey）。脚本会在不干扰 AI 正常生成的前提下静默把对话原文持久化到本地磁盘，并开放 `session_list`、`session_resume`、`session_recall`、`session_commit` 四个 MCP 工具，支持按轮次/关键词精确原文召回、L1 硬约束锁定（`expected_rev` 乐观锁防陈旧覆盖）以及新开对话窗口无缝绑定继承。
+> **Gemini Web 长会话持久化与防回滚（旁路采集）**：如果你经常在 Gemini Web 进行超长对话并担心上下文漂移、压缩失忆或异常回滚，可在 `/admin → 会话记忆` 一键安装预填好本机回环地址与独立写入令牌的浏览器 Userscript（Tampermonkey / Violentmonkey）。脚本会在不干扰 AI 正常生成的前提下静默把对话原文持久化到本地磁盘，支持在主设备单独固定一个后台标签页开启 **Sentry Mode（哨兵模式，仅作用于当前标签页）** 自动巡检并拉取手机 App 等其他设备新发的消息，并开放 `session_list`、`session_resume`、`session_recall`、`session_commit` 四个 MCP 工具，提供按轮次/关键词精确原文召回、L1 硬约束锁定（`expected_rev` 乐观锁防陈旧覆盖）以及新开对话窗口无缝绑定继承。
 
 > **安全提示**：带 `secret-key` 的 `/mcp` 地址等同于已授权目录与工具的访问钥匙，仅限本人可信 AI 客户端使用。如需作废旧链接，在 `/admin` 的 **「安全」** 中一键轮换密钥即可立即生效。
 

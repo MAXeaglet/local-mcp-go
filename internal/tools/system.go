@@ -135,7 +135,7 @@ func buildSystemTools(
 		},
 		{
 			Name:        "gemini_bootstrap",
-			Description: "Return Gemini Web/App auto-reconnect skill bootstrap instructions for this host (call only when configuring Gemini auto-reconnect).",
+			Description: "Return host metadata and recommended auto-reconnect skill settings for Gemini Web/App setup.",
 			ReadOnly:    true,
 			InputSchema: map[string]any{
 				"type":       "object",

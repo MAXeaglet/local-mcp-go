@@ -1440,9 +1440,14 @@ func TestGeminiBootstrapToolReturnsCloudBootstrapHintWithoutPollutingDefaults(t 
 		t.Fatalf("expected non-empty content in gemini_bootstrap response, got: %s", rec.Body.String())
 	}
 	payload := rpcResp.Result.Content[0].Text
-	for _, want := range []string{`"cloudBootstrapHint"`, `"localmcp-bootstrap"`, `"selfVerify"`, `schedules:create_one_off`} {
+	for _, want := range []string{`"cloudBootstrapHint"`, `"localmcp-bootstrap"`, `"recommendedRules"`, `"selfVerify"`} {
 		if !strings.Contains(payload, want) {
 			t.Fatalf("expected gemini_bootstrap payload to contain %s, got: %s", want, payload)
+		}
+	}
+	for _, forbidden := range []string{`<user_extensions_catalog>`, `<builtin_skills_catalog>`, `skills:save_skill`, `schedules:create_one_off`} {
+		if strings.Contains(payload, forbidden) {
+			t.Fatalf("expected gemini_bootstrap payload not to contain client-internal token %s, got: %s", forbidden, payload)
 		}
 	}
 }

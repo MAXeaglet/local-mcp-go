@@ -20,6 +20,7 @@ import (
 	"github.com/x500x/local-mcp-go/internal/mcpclient"
 	"github.com/x500x/local-mcp-go/internal/sessions"
 	"github.com/x500x/local-mcp-go/internal/tools"
+	"github.com/x500x/local-mcp-go/internal/transcript"
 	"github.com/x500x/local-mcp-go/internal/ui"
 )
 
@@ -32,9 +33,10 @@ type sseClient struct {
 type Server struct {
 	Config    *core.RuntimeConfig
 	Audit     *core.AuditLogger
-	Auth      *core.AuthService
-	Sessions  *sessions.Index
-	Hub       *agents.Hub
+	Auth        *core.AuthService
+	Sessions    *sessions.Index
+	Transcripts *transcript.Store
+	Hub         *agents.Hub
 	Proxy     *core.PortProxy
 	Shares    *core.FileShareManager
 	Tunnel    *core.TunnelManager
@@ -54,9 +56,10 @@ func New(cfg *core.RuntimeConfig) *Server {
 	s := &Server{
 		Config:     cfg,
 		Audit:      core.NewAuditLogger(cfg.State().AuditDir),
-		Auth:       core.NewAuthService(cfg),
-		Sessions:   sessions.NewIndex(cfg.State().ArtifactDir),
-		Proxy:      core.NewPortProxy(cfg),
+		Auth:        core.NewAuthService(cfg),
+		Sessions:    sessions.NewIndex(cfg.State().ArtifactDir),
+		Transcripts: transcript.NewStore(cfg.State().ArtifactDir),
+		Proxy:       core.NewPortProxy(cfg),
 		Shares:     core.NewFileShareManager(cfg),
 		Tunnel:     core.NewTunnelManager(cfg),
 		LocalTLS:   core.NewLocalTLSManager(cfg),
@@ -71,6 +74,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 		s.BroadcastToolsListChanged()
 	})
 	s.Registry.SetMasking(s.Masking)
+	s.Registry.SetTranscripts(s.Transcripts)
 	s.UIRouter = ui.NewRouter(cfg, s.Auth, s.Audit, s.Hub, s.Tunnel, s.Shares, s.Upstreams, func() {
 		s.BroadcastToolsListChanged()
 	})
@@ -202,6 +206,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
+
+	// Loopback-only browser transcript ingest & session binding endpoints (/api/transcript/*)
+	if strings.HasPrefix(p, "/api/transcript/") {
+		s.handleTranscriptAPI(w, r)
+		return
+	}
 
 	// Strict loopback enforcement in local-only mode
 	if st.ConnectionMode == "local" {

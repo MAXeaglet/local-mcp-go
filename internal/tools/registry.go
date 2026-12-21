@@ -11,6 +11,7 @@ import (
 	"github.com/x500x/local-mcp-go/internal/core"
 	"github.com/x500x/local-mcp-go/internal/masking"
 	"github.com/x500x/local-mcp-go/internal/mcpclient"
+	"github.com/x500x/local-mcp-go/internal/transcript"
 )
 
 // ToolDef defines one registered MCP tool.
@@ -77,22 +78,32 @@ var (
 		"agent_dispatch",
 		"agent_result",
 		"agent_notify",
+		"session_list",
+		"session_resume",
+		"session_recall",
+		"session_commit",
 	}
 )
 
 // Registry manages all 30 deterministic built-in MCP tools plus aggregated upstream MCP tools, and implements core.MCPHandler.
 type Registry struct {
-	config    *core.RuntimeConfig
-	audit     *core.AuditLogger
-	upstreams *mcpclient.Manager
-	masking   *masking.Manager
-	byName    map[string]ToolDef
-	ordered   []ToolDef
+	config      *core.RuntimeConfig
+	audit       *core.AuditLogger
+	upstreams   *mcpclient.Manager
+	masking     *masking.Manager
+	transcripts *transcript.Store
+	byName      map[string]ToolDef
+	ordered     []ToolDef
 }
 
 // SetMasking attaches a privacy masking manager to the tool registry.
 func (r *Registry) SetMasking(m *masking.Manager) {
 	r.masking = m
+}
+
+// SetTranscripts attaches a durable session transcript store to the tool registry.
+func (r *Registry) SetTranscripts(ts *transcript.Store) {
+	r.transcripts = ts
 }
 
 // NewRegistry constructs the MCP Registry.
@@ -105,12 +116,18 @@ func NewRegistry(
 	upstreams *mcpclient.Manager,
 	onToolsChanged func(),
 ) *Registry {
-	all := make([]ToolDef, 0, 34)
+	reg := &Registry{
+		config:    cfg,
+		audit:     audit,
+		upstreams: upstreams,
+	}
+	all := make([]ToolDef, 0, 38)
 	all = append(all, buildSystemTools(cfg, auth, audit, hub, proxy, onToolsChanged)...)
 	all = append(all, buildFilesystemTools(cfg, auth)...)
 	all = append(all, buildWindowsGuiTools(cfg, auth)...)
 	all = append(all, buildDesktopCuaTools(cfg, auth)...)
 	all = append(all, buildAgentTools(cfg, auth, hub)...)
+	all = append(all, buildSessionTools(cfg, auth, func() *transcript.Store { return reg.transcripts })...)
 
 	byName := make(map[string]ToolDef, len(all))
 	for _, t := range all {
@@ -129,13 +146,9 @@ func NewRegistry(
 			ordered = append(ordered, t)
 		}
 	}
-	return &Registry{
-		config:    cfg,
-		audit:     audit,
-		upstreams: upstreams,
-		byName:    byName,
-		ordered:   ordered,
-	}
+	reg.byName = byName
+	reg.ordered = ordered
+	return reg
 }
 
 // ServerInfo returns MCP server name and version.
@@ -189,6 +202,11 @@ func (r *Registry) DescriptorsFor(authCtx core.AuthContext) []map[string]any {
 	for _, t := range r.ordered {
 		if !isToolVisible(t.Name, s.Platform, s.AllowAgents) {
 			continue
+		}
+		if r.transcripts == nil {
+			if _, isSess := sessionTools[t.Name]; isSess {
+				continue
+			}
 		}
 		schema := cloneSchema(t.InputSchema, showPin)
 		ann := map[string]any{}
@@ -255,13 +273,15 @@ func (r *Registry) CallTool(name string, args map[string]any, authCtx core.AuthC
 				if r.masking != nil {
 					res, _, _ = r.masking.MaskToolResult(name, res)
 				}
+				durMs := time.Since(started).Milliseconds()
 				r.audit.Record(core.AuditEvent{
 					Tool:       name,
 					OK:         !res.IsError,
 					AuthKind:   authCtx.Kind,
-					DurationMs: time.Since(started).Milliseconds(),
+					DurationMs: durMs,
 					Caller:     authCtx.CallerID,
 				})
+				r.postProcessSession(name, args, authCtx, durMs, &res)
 				return res
 			}
 		}
@@ -289,12 +309,30 @@ func (r *Registry) CallTool(name string, args map[string]any, authCtx core.AuthC
 	if r.masking != nil {
 		res, _, _ = r.masking.MaskToolResult(name, res)
 	}
+	durMs := time.Since(started).Milliseconds()
 	r.audit.Record(core.AuditEvent{
 		Tool:       name,
 		OK:         !res.IsError,
 		AuthKind:   authCtx.Kind,
-		DurationMs: time.Since(started).Milliseconds(),
+		DurationMs: durMs,
 		Caller:     authCtx.CallerID,
 	})
+	r.postProcessSession(name, args, authCtx, durMs, &res)
 	return res
+}
+
+func (r *Registry) postProcessSession(name string, args map[string]any, authCtx core.AuthContext, durMs int64, res *core.ToolResult) {
+	if r.transcripts == nil || authCtx.SessionID == "" {
+		return
+	}
+	if _, isSess := sessionTools[name]; isSess {
+		return
+	}
+	r.transcripts.RecordToolEvent(authCtx.SessionID, name, !res.IsError, durMs, compactToolSummary(name, args, *res))
+	if notice := r.transcripts.CheckSessionDrift(authCtx.SessionID); notice != nil {
+		res.Content = append(res.Content, core.ContentItem{
+			Type: "text",
+			Text: formatDriftNotice(notice),
+		})
+	}
 }

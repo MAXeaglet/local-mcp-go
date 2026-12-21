@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LocalMCP Gemini Web Transcript Collector
 // @namespace    https://github.com/x500x/local-mcp-go
-// @version      0.3.1
+// @version      0.3.2
 // @description  Silently mirrors Gemini Web conversations to local-mcp-go for reliable session recall, rollback protection, and optional per-tab Sentry Mode cross-device sync.
 // @author       LocalMCP Go
 // @match        https://gemini.google.com/*
@@ -180,8 +180,34 @@
     } catch (_) {}
   }
 
-  function extractSourceChatID(pathname) {
-    const clean = String(pathname || location.pathname || '').replace(/\/+$/, '');
+  function extractChatIDFromDOM() {
+    // Fallback 1: active sidebar link
+    const activeA = document.querySelector('conversations-list a[aria-current="page"], conversations-list a.is-active');
+    if (activeA) {
+      try {
+        const u = new URL(activeA.getAttribute('href') || activeA.href, location.origin);
+        const fromNav = extractSourceChatIDFromPath(u.pathname);
+        if (fromNav) return fromNav;
+      } catch (_) {}
+    }
+    // Fallback 2: Gemini embeds ["r_<respId>","c_<chatId>",...] inside response-container jslog even while URL stays /app
+    const rcList = document.querySelectorAll('response-container[jslog*="BardVeMetadataKey:"]');
+    for (let i = rcList.length - 1; i >= 0; i--) {
+      const jslog = rcList[i].getAttribute('jslog') || '';
+      const m = jslog.match(/BardVeMetadataKey:([A-Za-z0-9+/_=-]+)/);
+      if (!m) continue;
+      try {
+        const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+        const decoded = atob(b64);
+        const cm = decoded.match(/"c_([a-zA-Z0-9_-]{6,})"/);
+        if (cm) return 'web:' + cm[1];
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function extractSourceChatIDFromPath(pathname) {
+    const clean = String(pathname || '').replace(/\/+$/, '');
     // Matches /app/<cid>, /u/0/app/<cid>, /gem/<gemId>/<cid>, /u/1/gem/<gemId>/<cid>, /agent/<cid>, /u/1/agent/<cid>
     let m = clean.match(/\/app\/([a-zA-Z0-9_-]{6,})$/);
     if (m) return 'web:' + m[1];
@@ -189,6 +215,15 @@
     if (m) return 'web:' + m[1];
     m = clean.match(/\/agent\/([a-zA-Z0-9_-]{6,})$/);
     if (m) return 'web:agent:' + m[1];
+    return '';
+  }
+
+  function extractSourceChatID(pathname) {
+    const fromPath = extractSourceChatIDFromPath(pathname !== undefined ? pathname : location.pathname);
+    if (fromPath) return fromPath;
+    if (pathname === undefined || pathname === location.pathname) {
+      return extractChatIDFromDOM();
+    }
     return '';
   }
 
@@ -277,14 +312,16 @@
   }
 
   function isStreamingActive() {
+    // Note: DO NOT match `model-response [aria-busy="true"]` — live Gemini Web leaves
+    // aria-busy="true" stuck on .markdown-main-panel even after generation completes!
     const stopSelectors = [
       'button[aria-label*="Stop generating" i]',
       'button[aria-label*="Stop response" i]',
       'button[aria-label*="停止回答"]',
       'button[aria-label*="停止生成"]',
       'mat-icon[fonticon="stop"]',
+      '.send-button.stop',
       '.stop-icon',
-      'model-response [aria-busy="true"]',
     ];
     for (const sel of stopSelectors) {
       const elNode = document.querySelector(sel);
@@ -1129,7 +1166,7 @@
 
   // Observe DOM updates and SPA navigation
   const observer = new MutationObserver(() => {
-    if (extractSourceChatID(location.pathname)) {
+    if (extractSourceChatID()) {
       scheduleSync();
     }
   });

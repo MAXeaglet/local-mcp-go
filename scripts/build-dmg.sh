@@ -8,7 +8,7 @@ fi
 
 _REF_NAME="${GITHUB_REF_NAME:-}"
 VERSION="${VERSION:-${_REF_NAME#v}}"
-VERSION="${VERSION:-0.2.45-go}"
+VERSION="${VERSION:-0.2.46-go}"
 ICON_PNG="internal/ui/public/favicon.png"
 
 # Optional Developer ID or fixed self-signed signing & notarization (gracefully falls back to ad-hoc signing).

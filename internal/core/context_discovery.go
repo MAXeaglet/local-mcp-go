@@ -280,5 +280,9 @@ func BuildCloudBootstrapHint(s ConfigState) map[string]any {
 			s.ServerName, s.DeviceName,
 		),
 		"selfVerify": "After saving the skill, load 'localmcp-bootstrap' once to verify the frontmatter, exact connector display name, and reconnect steps are intact.",
+		"sessionRecall": map[string]any{
+			"tools":    []string{"session_list", "session_resume", "session_recall", "session_commit"},
+			"guidance": "For long or multi-window workflows mirrored by the LocalMCP browser collector, call session_resume at the start of a resumed thread (or when a [LocalMCP Session Notice] appears) to load the latest L1 rules and recent turns; use session_recall for exact verbatim lookup by keyword or turn range; and call session_commit with expected_rev at milestones to lock goal/must/never rules and decisions.",
+		},
 	}
 }

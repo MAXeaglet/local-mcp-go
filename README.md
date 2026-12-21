@@ -105,6 +105,8 @@ curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/ins
 
 > **Gemini 自动重连小贴士**：在 Gemini 网页端或手机 App 首次接入时，建议直接发一句 `@LocalMCP 帮我配置 Gemini 自动重连`（服务端内置只读的 `gemini_bootstrap` 工具提供当前主机元数据与推荐配置，对 Claude / ChatGPT / Cursor / Codex 等其他客户端零侵入），让 Gemini 自动按你的真实连接器名称创建并保存 `localmcp-bootstrap` 技能；配置一次后，后续新对话、上下文压缩或切模型卸载时均能免手动 `@` 自动恢复连接。
 
+> **Gemini Web 长会话持久化与防回滚（旁路采集）**：如果你经常在 Gemini Web 进行超长对话并担心上下文漂移、压缩失忆或异常回滚，可在 `/admin → 会话记忆` 一键安装预填好本机回环地址与独立写入令牌的浏览器 Userscript（Tampermonkey / Violentmonkey）。脚本会在不干扰 AI 正常生成的前提下静默把对话原文持久化到本地磁盘，并开放 `session_list`、`session_resume`、`session_recall`、`session_commit` 四个 MCP 工具，支持按轮次/关键词精确原文召回、L1 硬约束锁定（`expected_rev` 乐观锁防陈旧覆盖）以及新开对话窗口无缝绑定继承。
+
 > **安全提示**：带 `secret-key` 的 `/mcp` 地址等同于已授权目录与工具的访问钥匙，仅限本人可信 AI 客户端使用。如需作废旧链接，在 `/admin` 的 **「安全」** 中一键轮换密钥即可立即生效。
 
 ---
@@ -126,6 +128,7 @@ curl -fsSL https://raw.githubusercontent.com/x500x/local-mcp-go/main/scripts/ins
 | **安全与边界** | **安全** | 轮换 `SECRET_KEY`、设置 `CONTROL_PIN`、开关隐藏任务窗口与敏感路径保护（`SENSITIVE_PATH_GUARD`） |
 | **扩展与监控** | **外部 MCP** | 自动扫描本机 Claude / Cursor / VS Code / CC-Switch 等配置中的上游 MCP 服务，批量启停并聚合到统一 `/mcp` 入口 |
 | **扩展与监控** | **技能** | 查看并按需启用跨生态本地 `SKILL.md` 技能 |
+| **扩展与监控** | **会话记忆** | 一键安装 Gemini Web 旁路采集 Userscript、管理独立写入令牌、审阅/编辑持久化会话 L1 状态、跨窗口绑定对话与导出 Markdown |
 | **扩展与监控** | **日志** | 实时查看 MCP 工具调用记录与运行审计日志 |
 
 ### 2. 锁定固定公网地址（避免重启后 URL 变化）
@@ -251,8 +254,9 @@ localmcp service uninstall    # 移除开机自启服务
 - **纵深安全防护**：内置目录白名单、默认开启的敏感路径保护（`SENSITIVE_PATH_GUARD`）、`CONTROL_PIN` 二次校验以及文本/图片内容脱敏。
 - **内置代码诊断**：`code_diagnostics` 一键汇总 `tsc`、ESLint、`ruff` 与 `go vet` 诊断结果。
 
-### 6. 多引擎会话编排与 28 款 Agent 技能网格
+### 6. 多引擎会话编排、旁路会话记忆与 28 款 Agent 技能网格
 - **跨引擎会话与项目索引**：自动发现并索引 Claude Code、Codex（JSONL + SQLite）、OpenCode、Gemini、Doubao CLI、Cursor / Grok Build、DSH、ZCode、WorkBuddy、Antigravity、Pi、Accio、Factory、Hermes、OpenClaw 等本地会话与项目，通过 `agent_*` 工具实现多智能体注册、任务派发、结果回收与通知协作。
+- **旁路长会话持久化与精确召回**：内置零依赖纯 Go 会话账本（`turns.jsonl` / `events.jsonl` / `state.json`），配合严格限本机 `127.0.0.1` 回环的 `/api/transcript/*` 写入通道与浏览器 Userscript，提供无感对话镜像、按需原文精确召回（`session_recall`）、热状态乐观锁提交（`session_commit`）、自动 MCP 工具事件记录与一次性漂移提醒。
 - **技能发现与一键 Mesh**：通过 `local_skills` 按需发现与启用跨生态本地 `SKILL.md`；执行 `localmcp mesh install` 可将协同技能一键分发至 28 款主流 AI 编程工具。
 
 ---
@@ -273,10 +277,10 @@ localmcp service uninstall    # 移除开机自启服务
 
 ## 内置 MCP 工具一览
 
-内置 **32 个** MCP 工具，会依据当前操作系统（Windows / macOS / Linux / Android）与权限开关自动裁剪，并可无缝叠加已启用的上游聚合 MCP 工具：
+内置 **36 个** MCP 工具，会依据当前操作系统（Windows / macOS / Linux / Android）与权限开关自动裁剪，并可无缝叠加已启用的上游聚合 MCP 工具：
 
 <details open>
-<summary><strong>查看全部 32 项内置 MCP 工具</strong></summary>
+<summary><strong>查看全部 36 项内置 MCP 工具</strong></summary>
 
 | 分类 | 工具列表 |
 | :--- | :--- |
@@ -284,6 +288,7 @@ localmcp service uninstall    # 移除开机自启服务
 | **系统与命令** | `computer_status`、`localmcp_info`、`code_diagnostics`、`run_shell`、`run_command`、`run_powershell` *(Win)*、`run_applescript` *(macOS)*、`take_screenshot` *(桌面/Android)*、`capture_audio` *(Android)*、`open_target` *(桌面/Android)*、`expose_port` |
 | **桌面 / 移动自动化** | `desktop_inspect` *(桌面/Android)*、`desktop_act` *(桌面/Android)*、`get_cursor_position` *(Win)*、`move_mouse` *(Win)*、`mouse_click` *(Win)*、`press_keys` *(Win)*、`type_text` *(Win)* |
 | **多智能体编排** | `agent_list`、`agent_project`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify` |
+| **会话记忆与召回** | `session_list`、`session_resume`、`session_recall`、`session_commit` |
 
 </details>
 

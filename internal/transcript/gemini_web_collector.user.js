@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LocalMCP Gemini Web Transcript Collector
 // @namespace    https://github.com/x500x/local-mcp-go
-// @version      0.1.0
+// @version      0.2.0
 // @description  Silently mirrors Gemini Web conversations to local-mcp-go for reliable session recall and rollback protection without interfering with the AI.
 // @author       LocalMCP Go
 // @match        https://gemini.google.com/*
@@ -57,12 +57,32 @@
     return '';
   }
 
+  function escHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[c]));
+  }
+
   function scrubText(raw) {
     if (!raw) return '';
     return String(raw)
       .replace(/data:([a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+);base64,[A-Za-z0-9+/=\s]{256,}/g, (_, mime) => `[inline-blob:${mime}]`)
       .replace(/\u200B/g, '')
       .replace(/\r\n/g, '\n')
+      .trim();
+  }
+
+  function cleanUserText(raw) {
+    return scrubText(raw).replace(/^(?:You said|你说|你說)\s*\n+/i, '').trim();
+  }
+
+  function cleanModelText(raw) {
+    return scrubText(raw)
+      .replace(/^(?:Gemini said|Gemini 说|Gemini 說|Show thinking|Hide thinking|显示思路|隐藏思路|顯示思路|隱藏思路)\s*\n+/i, '')
       .trim();
   }
 
@@ -107,20 +127,26 @@
     if (!el) return '';
     const candidates = [
       '.query-text',
+      '.query-text-line',
       '.user-query-bubble-with-background',
       '[data-test-id="user-query"]',
     ];
     for (const sel of candidates) {
-      const node = el.querySelector(sel);
-      if (node && node.innerText && node.innerText.trim()) {
-        return scrubText(node.innerText);
+      const nodes = el.querySelectorAll(sel);
+      if (nodes.length > 0) {
+        const joined = Array.from(nodes)
+          .map((n) => cleanUserText(n.innerText || n.textContent || ''))
+          .filter(Boolean)
+          .join('\n');
+        if (joined) return joined;
       }
     }
-    return scrubText(el.innerText || el.textContent || '');
+    return cleanUserText(el.innerText || el.textContent || '');
   }
 
   function extractModelText(el) {
     if (!el) return '';
+    const ignoreAncestors = 'model-thoughts, .thoughts-container, [data-test-id="thoughts-content"], message-actions, .response-footer';
     const candidates = [
       'message-content .markdown',
       'message-content',
@@ -132,13 +158,14 @@
       const nodes = el.querySelectorAll(sel);
       if (nodes.length > 0) {
         const joined = Array.from(nodes)
-          .map((n) => scrubText(n.innerText || n.textContent || ''))
+          .filter((n) => !n.closest(ignoreAncestors))
+          .map((n) => cleanModelText(n.innerText || n.textContent || ''))
           .filter(Boolean)
           .join('\n\n');
         if (joined) return joined;
       }
     }
-    return scrubText(el.innerText || el.textContent || '');
+    return cleanModelText(el.innerText || el.textContent || '');
   }
 
   function extractAttachments(el) {
@@ -266,6 +293,7 @@
     inFlight: false,
     lastStatus: 'idle', // idle | syncing | ok | error
     lastError: '',
+    lastSyncedAt: '',
   };
 
   let pillEl = null;
@@ -347,6 +375,7 @@
       state.turnCount = resp.turn_count ?? state.turnCount;
       state.lastStatus = 'ok';
       state.lastError = '';
+      state.lastSyncedAt = new Date().toLocaleTimeString([], { hour12: false });
     } catch (err) {
       state.lastStatus = 'error';
       state.lastError = String(err && err.message ? err.message : err);
@@ -402,13 +431,15 @@
         <button id="lmcp-close" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:14px;">✕</button>
       </div>
       <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;word-break:break-all;">
-        Chat: <code>${cid || '(none)'}</code><br/>
-        Session: <code>${state.logicalSessionID || '(not synced)'}</code> · rev <b>${state.rev}</b>
-        ${state.lastError ? `<div style="color:#f87171;margin-top:4px;">${state.lastError}</div>` : ''}
+        Chat: <code>${escHtml(cid || '(none)')}</code><br/>
+        Session: <code>${escHtml(state.logicalSessionID || '(not synced)')}</code> · rev <b>${escHtml(state.rev)}</b>
+        ${state.lastSyncedAt ? ` · synced ${escHtml(state.lastSyncedAt)}` : ''}
+        ${state.lastError ? `<div style="color:#f87171;margin-top:4px;">${escHtml(state.lastError)}</div>` : ''}
       </div>
       <div style="display:flex;gap:6px;margin-bottom:10px;">
-        <button id="lmcp-sync" style="flex:1;padding:5px 8px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Sync Now</button>
-        <button id="lmcp-copy" style="flex:1;padding:5px 8px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Copy Resume Prompt</button>
+        <button id="lmcp-sync" style="flex:1;padding:5px 8px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Sync</button>
+        <button id="lmcp-copy-id" style="padding:5px 8px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Copy ID</button>
+        <button id="lmcp-copy" style="flex:1.2;padding:5px 8px;border-radius:6px;border:1px solid #374151;background:#1f2937;color:#f3f4f6;cursor:pointer;">Resume Prompt</button>
       </div>
       <div style="margin-bottom:8px;">
         <div style="font-size:11px;color:#9ca3af;margin-bottom:3px;">Bind this chat to existing session:</div>
@@ -422,8 +453,8 @@
       <details style="margin-top:6px;">
         <summary style="cursor:pointer;color:#9ca3af;font-size:11px;">Connection Settings</summary>
         <div style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">
-          <input id="lmcp-ep" value="${cfg.endpoint}" placeholder="http://127.0.0.1:8787" style="background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;" />
-          <input id="lmcp-tok" type="password" value="${cfg.token}" placeholder="X-LocalMCP-Ingest-Token" style="background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;" />
+          <input id="lmcp-ep" value="${escHtml(cfg.endpoint)}" placeholder="http://127.0.0.1:8787" style="background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;" />
+          <input id="lmcp-tok" type="password" value="${escHtml(cfg.token)}" placeholder="X-LocalMCP-Ingest-Token" style="background:#0f1115;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:4px 6px;font-size:11px;" />
           <button id="lmcp-save" style="padding:4px 8px;border-radius:6px;border:none;background:#10b981;color:#052e16;font-weight:600;cursor:pointer;">Save &amp; Sync</button>
         </div>
       </details>
@@ -432,13 +463,24 @@
 
     panelEl.querySelector('#lmcp-close').onclick = togglePanel;
     panelEl.querySelector('#lmcp-sync').onclick = () => syncNow(true);
+    panelEl.querySelector('#lmcp-copy-id').onclick = () => {
+      const sid = state.logicalSessionID || cid;
+      if (!sid) return;
+      navigator.clipboard?.writeText(sid);
+      const btn = panelEl.querySelector('#lmcp-copy-id');
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        if (panelEl) btn.textContent = 'Copy ID';
+      }, 1200);
+    };
     panelEl.querySelector('#lmcp-copy').onclick = () => {
       const sid = state.logicalSessionID || cid;
       const snippet = `请先调用 LocalMCP 的 session_resume(session_id="${sid}") 加载最新上下文与规则后再继续。`;
       navigator.clipboard?.writeText(snippet);
-      panelEl.querySelector('#lmcp-copy').textContent = 'Copied!';
+      const btn = panelEl.querySelector('#lmcp-copy');
+      btn.textContent = 'Copied!';
       setTimeout(() => {
-        if (panelEl) panelEl.querySelector('#lmcp-copy').textContent = 'Copy Resume Prompt';
+        if (panelEl) btn.textContent = 'Resume Prompt';
       }, 1200);
     };
     panelEl.querySelector('#lmcp-save').onclick = () => {
@@ -454,9 +496,9 @@
         const list = await httpJSON('GET', `${cfg.endpoint}/api/transcript/sessions?limit=25`, cfg.token);
         const sessions = Array.isArray(list.sessions) ? list.sessions : [];
         sel.innerHTML = '<option value="">-- select session --</option>' +
-          sessions.map((s) => `<option value="${s.id}">${s.title || s.id} (r${s.rev}, ${s.turn_count}m)</option>`).join('');
+          sessions.map((s) => `<option value="${escHtml(s.id)}">${escHtml(s.title || s.id)} (r${escHtml(s.rev)}, ${escHtml(s.turn_count)}m)</option>`).join('');
       } catch (e) {
-        sel.innerHTML = `<option value="">Failed: ${e.message}</option>`;
+        sel.innerHTML = `<option value="">Failed: ${escHtml(e.message)}</option>`;
       }
     } else {
       sel.innerHTML = '<option value="">Set ingest token first</option>';

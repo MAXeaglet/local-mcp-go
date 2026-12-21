@@ -24,6 +24,7 @@ import (
 	"github.com/x500x/local-mcp-go/internal/masking"
 	"github.com/x500x/local-mcp-go/internal/mcpclient"
 	"github.com/x500x/local-mcp-go/internal/tools"
+	"github.com/x500x/local-mcp-go/internal/transcript"
 )
 
 // Router handles the /admin console, /assets/*, and /api/ui/* endpoints.
@@ -45,6 +46,7 @@ type Router struct {
 	shares         *core.FileShareManager
 	upstreams      *mcpclient.Manager
 	masking        *masking.Manager
+	transcripts    *transcript.Store
 	localTLS       *core.LocalTLSManager
 	onToolsChanged func()
 
@@ -329,6 +331,9 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 	if u.handleMaskingAPI(w, r) {
 		return
 	}
+	if u.handleTranscriptUIAPI(w, r) {
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && p == "/api/ui/ping":
 		core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "ts": time.Now().UnixMilli()}, nil)
@@ -446,6 +451,7 @@ func (u *Router) dispatchAuthedAPI(w http.ResponseWriter, r *http.Request) {
 			"collabNodes":    core.ListCollabNodes(s.ArtifactDir),
 			"upstreamMcp":    u.upstreams.Summary(),
 			"masking":        u.maskingStatePayload(),
+			"transcripts":    u.transcriptStatePayload(r, ""),
 			"permissions": map[string]bool{
 				"allowWrites":      s.AllowWrites,
 				"allowShell":       s.AllowShell,

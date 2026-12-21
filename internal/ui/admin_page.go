@@ -592,6 +592,11 @@ tr:hover td{background:var(--surface-2)}
         <span>技能与规则</span>
         <span class="nav-badge tnum" id="navSkillCount">0</span>
       </button>
+      <button class="nav-btn" data-sec="transcripts">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/><path d="M8 14h5"/></svg>
+        <span>会话记忆</span>
+        <span class="nav-badge tnum" id="navTranscriptCount">0</span>
+      </button>
       <button class="nav-btn" data-sec="logs">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>
         <span>审计日志</span>
@@ -642,6 +647,7 @@ tr:hover td{background:var(--surface-2)}
       <button class="nav-btn" data-sec="settings">安全</button>
       <button class="nav-btn" data-sec="mcp">外部 MCP</button>
       <button class="nav-btn" data-sec="skills">技能</button>
+      <button class="nav-btn" data-sec="transcripts">记忆</button>
       <button class="nav-btn" data-sec="logs">日志</button>
     </div>
 
@@ -1557,6 +1563,155 @@ tr:hover td{background:var(--surface-2)}
         </div>
       </section>
 
+      <!-- 4.8 Session Transcripts & Recall -->
+      <section class="section" id="sec-transcripts">
+        <div class="sec-head">
+          <div>
+            <h2>会话记忆与持久化</h2>
+            <p>配合浏览器 Userscript 静默镜像 Gemini Web 对话到本地磁盘，通过 session_resume / session_recall / session_commit 提供精确上下文召回、跨窗口续接与防回滚保护。</p>
+          </div>
+          <div class="btn-group">
+            <span class="tag ok" id="trStatusBadge">已就绪</span>
+            <button class="btn sm" onclick="refreshTranscripts(true)">刷新</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <div>
+              <h3>浏览器采集脚本与接入凭证</h3>
+              <span class="sub" id="trStorageMeta">本地持久化目录加载中...</span>
+            </div>
+            <div class="btn-group">
+              <a class="btn sm primary" id="trUserscriptLink" href="/api/transcript/userscript.user.js" target="_blank" rel="noopener">一键安装 Userscript</a>
+              <button class="btn sm" type="button" onclick="downloadTranscriptUserscript()">下载 .user.js</button>
+              <button class="btn sm" type="button" onclick="copyTranscriptUserscript(this)">复制脚本</button>
+            </div>
+          </div>
+          <div class="card-b">
+            <div class="kv-label">独立写入令牌 (X-LocalMCP-Ingest-Token · 仅限 127.0.0.1 回环，与 MCP SECRET_KEY 隔离)</div>
+            <div class="endpoint-box" style="margin-top:6px">
+              <div class="endpoint-text mono" id="trIngestTokenText">-</div>
+              <div class="btn-group">
+                <button class="btn sm" type="button" id="trTokenToggleBtn" onclick="toggleTranscriptToken()">显示</button>
+                <button class="btn sm" type="button" onclick="copyTranscriptToken(this)">复制</button>
+                <button class="btn sm danger" type="button" onclick="confirmRotateTranscriptToken()">轮换令牌</button>
+              </div>
+            </div>
+            <div class="sub" style="margin-top:10px;line-height:1.6">接入步骤：① 浏览器安装 Tampermonkey / Violentmonkey → ② 点击上方「一键安装 Userscript」（已自动预填本机地址与令牌）→ ③ 打开 Gemini Web 对话，右下角出现 LMCP 绿点即自动增量同步。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">
+            <div>
+              <h3>已持久化会话</h3>
+              <span class="sub" id="trListMeta">共 0 个逻辑会话</span>
+            </div>
+            <div class="btn-group">
+              <button class="btn sm" type="button" onclick="toggleTrCreateBox()">新建 / 绑定会话</button>
+            </div>
+          </div>
+          <div class="card-b">
+            <div id="trCreateBox" style="display:none;margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg)">
+              <div class="kv-label" style="margin-bottom:8px">创建逻辑会话或绑定现有 Gemini 对话 URL / ID</div>
+              <div class="input-row" style="gap:8px;flex-wrap:wrap">
+                <input id="trNewSessionId" class="input mono" style="flex:1;min-width:170px" placeholder="逻辑会话 ID（如 proj_alpha）" />
+                <input id="trNewChatId" class="input mono" style="flex:1.2;min-width:200px" placeholder="对话 URL 或 ID（如 web:abc123）" />
+                <input id="trNewTitle" class="input" style="flex:1;min-width:160px" placeholder="标题（可选）" />
+                <button class="btn sm primary" type="button" onclick="createOrBindTranscriptSession()">创建并绑定</button>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <input id="trSearchInput" class="input" type="text" placeholder="按会话标题、ID、目标或绑定对话筛选..." oninput="renderTranscriptsList()" />
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>会话</th>
+                    <th style="width:140px">状态</th>
+                    <th style="width:140px">更新时间</th>
+                    <th style="width:280px;text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="trSessionsBody">
+                  <tr><td colspan="4" class="empty">暂无已持久化会话</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="trDetailCard" style="display:none">
+          <div class="card-h">
+            <div style="min-width:0">
+              <h3 id="trDetailTitle">会话详情</h3>
+              <span class="sub mono" id="trDetailSub">-</span>
+            </div>
+            <div class="btn-group">
+              <button class="btn sm" type="button" onclick="copySelectedTranscriptId(this)">复制 ID</button>
+              <button class="btn sm" type="button" onclick="copySelectedTranscriptPrompt(this)">复制恢复提示</button>
+              <button class="btn sm" type="button" onclick="exportSelectedTranscriptMarkdown()">导出 .md</button>
+              <button class="btn sm" type="button" onclick="reloadSelectedTranscriptDetail()">刷新详情</button>
+              <button class="btn sm danger" type="button" onclick="confirmDeleteSelectedTranscript()">删除</button>
+            </div>
+          </div>
+          <div class="card-b">
+            <div class="grid-2" style="margin-bottom:14px">
+              <div style="padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg)">
+                <div class="kv-label" style="margin-bottom:6px">L1 热状态（目标与硬约束）</div>
+                <div id="trDetailStateView" style="font-size:13px;line-height:1.6"></div>
+                <details style="margin-top:10px">
+                  <summary style="cursor:pointer;font-size:12.5px;color:var(--text-2)">手动编辑目标 / 追加规则与决策</summary>
+                  <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+                    <input id="trEditGoal" class="input" type="text" placeholder="当前核心目标 (Goal)" />
+                    <input id="trEditMust" class="input" type="text" placeholder="追加必须遵守的规则 (Must，可选)" />
+                    <input id="trEditNever" class="input" type="text" placeholder="追加禁止项 (Never，可选)" />
+                    <input id="trEditDecision" class="input" type="text" placeholder="记录一条阶段决策 (Decision，可选)" />
+                    <div class="btn-group">
+                      <button class="btn sm primary" type="button" onclick="saveTranscriptStateUpdate()">提交更新 (CAS)</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div style="padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg)">
+                <div class="kv-label" style="margin-bottom:6px">已绑定对话窗口 (跨窗口续接)</div>
+                <div id="trDetailBindings" class="chip-bar" style="margin-bottom:10px"></div>
+                <div class="input-row" style="gap:6px">
+                  <input id="trBindChatInput" class="input mono" type="text" placeholder="粘贴新 Gemini 对话 URL 或 web:<id>" />
+                  <button class="btn sm primary" type="button" onclick="bindChatToSelectedSession()">绑定到此会话</button>
+                </div>
+                <div class="sub" style="margin-top:8px">当旧窗口卡顿或发生上下文回滚时，新开 Gemini 对话并绑定到同一逻辑会话，即可无缝继承全部原文与规则。</div>
+              </div>
+            </div>
+
+            <div class="kv-label" style="margin-bottom:8px"><span>近期原文记录</span> (<span id="trDetailTurnsCount">0</span>)</div>
+            <div id="trDetailTurns" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto;margin-bottom:16px"></div>
+
+            <div class="kv-label" style="margin-bottom:8px"><span>近期 MCP 工具调用轨迹</span> (<span id="trDetailEventsCount">0</span>)</div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:140px">时间</th>
+                    <th style="width:66px">版本</th>
+                    <th style="width:160px">工具名称</th>
+                    <th style="width:66px">状态</th>
+                    <th>摘要</th>
+                  </tr>
+                </thead>
+                <tbody id="trDetailEventsBody">
+                  <tr><td colspan="5" class="empty">暂无工具调用记录</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- 5. Audit Logs -->
       <section class="section" id="sec-logs">
         <div class="sec-head">
@@ -1913,6 +2068,9 @@ async function setUILanguage(val) {
         renderSettings();
         renderSkills();
         renderLogs();
+        renderMasking();
+        renderTranscripts();
+        renderTranscriptDetail();
         renderMcpServers();
         if (fileState.loaded) { renderFileEntries(); renderFileShares(); }
         applyI18n(document.body);
@@ -1965,6 +2123,7 @@ const sectionTitles = {
   roots: '授权目录',
   mcp: '外部 MCP 聚合',
   skills: '技能与规则',
+  transcripts: '会话记忆与持久化',
   settings: '服务与安全',
   logs: '审计日志'
 };
@@ -3378,6 +3537,7 @@ async function loadAll(showToast) {
     renderSettings();
     renderLogs();
     renderMasking();
+    renderTranscripts();
     updateFileSharesFromState(data.fileShares);
     updateMcpNavBadge(data.upstreamMcp);
     loadMcpServers();
@@ -5131,6 +5291,525 @@ async function allowMaskPlaceholder(ph) {
   }
 }
 
+const transcriptUI = {
+  tokenVisible: false,
+  selectedId: '',
+  detail: null
+};
+
+function getTranscriptState() {
+  return (state.data && state.data.transcripts) || {
+    enabled: false,
+    status: { enabled: false, storage_dir: '', session_count: 0, binding_count: 0, ingest_token: '' },
+    userscriptUrl: '/api/transcript/userscript.user.js',
+    sessions: []
+  };
+}
+
+function normalizeSourceChatInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  let m = s.match(/\/app\/([a-zA-Z0-9_-]{6,})/);
+  if (m) return 'web:' + m[1];
+  m = s.match(/\/gem\/[^/]+\/([a-zA-Z0-9_-]{6,})/);
+  if (m) return 'web:' + m[1];
+  return s;
+}
+
+function maskIngestToken(tok) {
+  if (!tok) return '-';
+  if (tok.length <= 14) return '••••••••••••';
+  return tok.slice(0, 12) + '••••••••••••••••' + tok.slice(-4);
+}
+
+function renderTranscripts() {
+  const tr = getTranscriptState();
+  const st = tr.status || {};
+  const list = Array.isArray(tr.sessions) ? tr.sessions : [];
+
+  const navBadge = document.getElementById('navTranscriptCount');
+  if (navBadge) navBadge.textContent = String(st.session_count ?? list.length ?? 0);
+
+  const stBadge = document.getElementById('trStatusBadge');
+  if (stBadge) {
+    stBadge.textContent = t(tr.enabled ? '已就绪' : '未初始化');
+    stBadge.className = 'tag ' + (tr.enabled ? 'ok' : 'warn');
+  }
+
+  const metaEl = document.getElementById('trStorageMeta');
+  if (metaEl) {
+    metaEl.textContent = t('存储目录：{0} · 会话 {1} · 绑定 {2}', st.storage_dir || '-', st.session_count || 0, st.binding_count || 0);
+  }
+
+  const linkEl = document.getElementById('trUserscriptLink');
+  if (linkEl && tr.userscriptUrl) {
+    linkEl.href = tr.userscriptUrl;
+  }
+
+  const tokEl = document.getElementById('trIngestTokenText');
+  const tokBtn = document.getElementById('trTokenToggleBtn');
+  if (tokEl) {
+    const rawTok = st.ingest_token || '';
+    tokEl.textContent = transcriptUI.tokenVisible ? (rawTok || '-') : maskIngestToken(rawTok);
+  }
+  if (tokBtn) {
+    tokBtn.textContent = t(transcriptUI.tokenVisible ? '隐藏' : '显示');
+  }
+
+  renderTranscriptsList();
+}
+
+function renderTranscriptsList() {
+  const tr = getTranscriptState();
+  const list = Array.isArray(tr.sessions) ? tr.sessions : [];
+  const q = (document.getElementById('trSearchInput')?.value || '').trim().toLowerCase();
+  const filtered = q ? list.filter(s => {
+    const hay = [s.id, s.title, s.goal, s.last_user_preview, (s.bound_chats || []).join(' ')].join(' ').toLowerCase();
+    return hay.includes(q);
+  }) : list;
+
+  const listMeta = document.getElementById('trListMeta');
+  if (listMeta) {
+    listMeta.textContent = q
+      ? t('筛选结果 {0} / {1} 个逻辑会话', filtered.length, list.length)
+      : t('共 {0} 个逻辑会话', list.length);
+  }
+
+  const tbody = document.getElementById('trSessionsBody');
+  if (!tbody) return;
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">' + esc(t(q ? '无匹配的持久化会话' : '暂无已持久化会话，安装上方 Userscript 后打开 Gemini Web 即可自动同步')) + '</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(s => {
+    const active = transcriptUI.selectedId === s.id;
+    const title = s.title || s.id;
+    const goalLine = s.goal ? ('<div style="font-size:12px;color:var(--text-2);margin-top:2px">' + esc(s.goal) + '</div>') : '';
+    const previewLine = (!s.goal && s.last_user_preview) ? ('<div style="font-size:12px;color:var(--text-3);margin-top:2px">' + esc(s.last_user_preview) + '</div>') : '';
+    const chats = (s.bound_chats || []).map(c => '<span class="chip mono" style="font-size:11px">' + esc(c) + '</span>').join(' ');
+    return '<tr style="' + (active ? 'background:var(--surface-2)' : '') + '">' +
+      '<td>' +
+        '<div style="font-weight:600;cursor:pointer" onclick="inspectTranscriptSession(\'' + esc(s.id) + '\')">' + esc(title) + '</div>' +
+        '<div class="mono" style="font-size:11.5px;color:var(--text-3);margin-top:2px">' + esc(s.id) + '</div>' +
+        goalLine + previewLine +
+        (chats ? ('<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">' + chats + '</div>') : '') +
+      '</td>' +
+      '<td class="mono tnum" style="font-size:12px;color:var(--text-2)">' +
+        '<div><span class="tag">r' + esc(s.rev ?? 0) + '</span></div>' +
+        '<div style="margin-top:4px">' + esc(s.turn_count ?? 0) + ' ' + esc(t('条')) + ' · ' + esc(s.event_count ?? 0) + ' ' + esc(t('次工具')) + '</div>' +
+      '</td>' +
+      '<td class="mono tnum" style="font-size:12px;color:var(--text-3)">' + esc(formatTime(s.updated_at)) + '</td>' +
+      '<td style="text-align:right;white-space:nowrap">' +
+        '<div class="btn-group" style="justify-content:flex-end;flex-wrap:nowrap">' +
+          '<button class="btn sm" type="button" onclick="inspectTranscriptSession(\'' + esc(s.id) + '\')">' + esc(t('查看')) + '</button>' +
+          '<button class="btn sm" type="button" onclick="copyTranscriptResumePrompt(\'' + esc(s.id) + '\', this)">' + esc(t('恢复提示')) + '</button>' +
+          '<button class="btn sm" type="button" onclick="exportTranscriptMarkdown(\'' + esc(s.id) + '\')">.md</button>' +
+          '<button class="btn sm danger" type="button" onclick="confirmDeleteTranscriptSession(\'' + esc(s.id) + '\')">' + esc(t('删除')) + '</button>' +
+        '</div>' +
+      '</td>' +
+    '</tr>';
+  }).join('');
+}
+
+function toggleTranscriptToken() {
+  transcriptUI.tokenVisible = !transcriptUI.tokenVisible;
+  renderTranscripts();
+}
+
+function copyTranscriptToken(btn) {
+  const tok = (getTranscriptState().status || {}).ingest_token || '';
+  if (!tok) return toast('未找到写入令牌', true);
+  copyText(tok, '已复制写入令牌', btn);
+}
+
+function confirmRotateTranscriptToken() {
+  openConfirm(
+    t('轮换写入令牌？'),
+    t('轮换后旧的 X-LocalMCP-Ingest-Token 将立即失效，需要在浏览器 Userscript 设置中更新或重新点击「一键安装 Userscript」。'),
+    async () => {
+      try {
+        const res = await api('/api/ui/transcript/rotate-token', { method: 'POST', body: '{}' });
+        if (res && res.ok) {
+          if (!state.data) state.data = {};
+          state.data.transcripts = res;
+          transcriptUI.tokenVisible = true;
+          renderTranscripts();
+          toast('写入令牌已轮换');
+        }
+      } catch (e) {
+        toast(e.message || '轮换令牌失败', true);
+      }
+    },
+    t('确认轮换')
+  );
+}
+
+async function refreshTranscripts(showToast) {
+  try {
+    const res = await api('/api/ui/transcript/state');
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.transcripts = res;
+      renderTranscripts();
+      if (transcriptUI.selectedId) {
+        const stillExists = (res.sessions || []).some(s => s.id === transcriptUI.selectedId);
+        if (stillExists) {
+          await inspectTranscriptSession(transcriptUI.selectedId, true);
+        } else {
+          transcriptUI.selectedId = '';
+          transcriptUI.detail = null;
+          const card = document.getElementById('trDetailCard');
+          if (card) card.style.display = 'none';
+        }
+      }
+      if (showToast) toast('已刷新会话列表');
+    }
+  } catch (e) {
+    toast(e.message || '刷新会话失败', true);
+  }
+}
+
+function toggleTrCreateBox() {
+  const box = document.getElementById('trCreateBox');
+  if (!box) return;
+  box.style.display = box.style.display === 'none' ? '' : 'none';
+}
+
+async function createOrBindTranscriptSession() {
+  const sid = (document.getElementById('trNewSessionId')?.value || '').trim();
+  const chatRaw = (document.getElementById('trNewChatId')?.value || '').trim();
+  const title = (document.getElementById('trNewTitle')?.value || '').trim();
+  const chatId = normalizeSourceChatInput(chatRaw);
+  if (!sid || !chatId) {
+    return toast('请填写逻辑会话 ID 与对话 URL / ID', true);
+  }
+  try {
+    const res = await api('/api/ui/transcript/bind', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        logical_session_id: sid,
+        source_chat_id: chatId,
+        title: title,
+        create_if_missing: true
+      })
+    });
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.transcripts = res;
+      const box = document.getElementById('trCreateBox');
+      if (box) box.style.display = 'none';
+      const el1 = document.getElementById('trNewSessionId');
+      const el2 = document.getElementById('trNewChatId');
+      const el3 = document.getElementById('trNewTitle');
+      if (el1) el1.value = '';
+      if (el2) el2.value = '';
+      if (el3) el3.value = '';
+      renderTranscripts();
+      toast('已创建并绑定会话');
+      await inspectTranscriptSession(sid, true);
+    }
+  } catch (e) {
+    toast(e.message || '创建或绑定失败', true);
+  }
+}
+
+async function downloadTranscriptUserscript() {
+  try {
+    const res = await api('/api/ui/transcript/userscript');
+    if (!res || !res.script) return;
+    const blob = new Blob([res.script], { type: 'application/javascript;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.filename || 'localmcp-gemini-collector.user.js';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('已下载 Userscript 文件');
+  } catch (e) {
+    toast(e.message || '下载脚本失败', true);
+  }
+}
+
+async function copyTranscriptUserscript(btn) {
+  try {
+    const res = await api('/api/ui/transcript/userscript');
+    if (!res || !res.script) return;
+    copyText(res.script, '已复制完整 Userscript 代码', btn);
+  } catch (e) {
+    toast(e.message || '复制脚本失败', true);
+  }
+}
+
+function buildTranscriptResumePrompt(id) {
+  return '请先调用 LocalMCP 的 session_resume(session_id="' + id + '") 加载最新上下文与规则后再继续。';
+}
+
+function copyTranscriptResumePrompt(id, btn) {
+  if (!id) return;
+  copyText(buildTranscriptResumePrompt(id), '已复制恢复提示词', btn);
+}
+
+function copySelectedTranscriptId(btn) {
+  if (!transcriptUI.selectedId) return;
+  copyText(transcriptUI.selectedId, '已复制会话 ID', btn);
+}
+
+function copySelectedTranscriptPrompt(btn) {
+  copyTranscriptResumePrompt(transcriptUI.selectedId, btn);
+}
+
+async function inspectTranscriptSession(id, silent) {
+  if (!id) return;
+  try {
+    const res = await api('/api/ui/transcript/detail?id=' + encodeURIComponent(id) + '&turns=40&events=40');
+    if (!res || !res.ok) return;
+    transcriptUI.selectedId = res.session?.id || id;
+    transcriptUI.detail = res;
+    renderTranscriptsList();
+    renderTranscriptDetail();
+    const card = document.getElementById('trDetailCard');
+    if (card && !silent) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  } catch (e) {
+    toast(e.message || '加载会话详情失败', true);
+  }
+}
+
+function reloadSelectedTranscriptDetail() {
+  if (transcriptUI.selectedId) inspectTranscriptSession(transcriptUI.selectedId, true);
+}
+
+function renderTranscriptDetail() {
+  const card = document.getElementById('trDetailCard');
+  const d = transcriptUI.detail;
+  if (!card || !d || !d.session) {
+    if (card) card.style.display = 'none';
+    return;
+  }
+  card.style.display = '';
+  const sess = d.session;
+  const st = d.state || {};
+  const titleEl = document.getElementById('trDetailTitle');
+  const subEl = document.getElementById('trDetailSub');
+  if (titleEl) titleEl.textContent = sess.title || sess.id;
+  if (subEl) subEl.textContent = sess.id + ' · r' + (sess.rev ?? 0) + ' · ' + (sess.source || 'gemini_web') + ' · ' + formatTime(sess.updated_at);
+
+  const stView = document.getElementById('trDetailStateView');
+  if (stView) {
+    const parts = [];
+    parts.push('<div><strong>' + esc(t('目标')) + '：</strong>' + esc(st.goal || t('（未设置）')) + '</div>');
+    if (Array.isArray(st.must) && st.must.length) {
+      parts.push('<div style="margin-top:6px"><strong>Must：</strong>' + st.must.map(x => '<span class="chip" style="margin:2px">' + esc(x) + '</span>').join('') + '</div>');
+    }
+    if (Array.isArray(st.never) && st.never.length) {
+      parts.push('<div style="margin-top:6px"><strong>Never：</strong>' + st.never.map(x => '<span class="chip" style="margin:2px;border-color:var(--err)">' + esc(x) + '</span>').join('') + '</div>');
+    }
+    if (Array.isArray(st.artifacts) && st.artifacts.length) {
+      parts.push('<div style="margin-top:6px"><strong>Artifacts：</strong>' + st.artifacts.map(x => '<span class="chip mono" style="margin:2px">' + esc(x) + '</span>').join('') + '</div>');
+    }
+    if (Array.isArray(st.decisions) && st.decisions.length) {
+      parts.push('<div style="margin-top:6px"><strong>Decisions：</strong><ul style="margin:4px 0 0 18px;padding:0">' +
+        st.decisions.slice(-5).map(dec => '<li><span class="mono" style="font-size:11.5px;color:var(--text-3)">[r' + esc(dec.rev) + ']</span> ' + esc(dec.text) + '</li>').join('') +
+        '</ul></div>');
+    }
+    stView.innerHTML = parts.join('');
+  }
+
+  const editGoal = document.getElementById('trEditGoal');
+  if (editGoal && document.activeElement !== editGoal) {
+    editGoal.value = st.goal || '';
+  }
+
+  const bindEl = document.getElementById('trDetailBindings');
+  if (bindEl) {
+    const chats = Array.isArray(sess.bound_chats) ? sess.bound_chats : [];
+    bindEl.innerHTML = chats.length
+      ? chats.map(c => '<span class="chip mono">' + esc(c) + '</span>').join('')
+      : '<span class="sub">' + esc(t('暂未绑定具体对话窗口')) + '</span>';
+  }
+
+  const turns = Array.isArray(d.recent_turns) ? d.recent_turns : [];
+  const turnsCountEl = document.getElementById('trDetailTurnsCount');
+  if (turnsCountEl) turnsCountEl.textContent = String(turns.length);
+  const turnsWrap = document.getElementById('trDetailTurns');
+  if (turnsWrap) {
+    if (!turns.length) {
+      turnsWrap.innerHTML = '<div class="empty" style="padding:18px">' + esc(t('暂无已同步的原文轮次')) + '</div>';
+    } else {
+      turnsWrap.innerHTML = turns.map(tr => {
+        const isUser = tr.role === 'user';
+        const atts = Array.isArray(tr.attachments) && tr.attachments.length
+          ? (' · ' + tr.attachments.map(a => a.kind + '×' + a.count).join(', '))
+          : '';
+        return '<div style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:' + (isUser ? 'var(--surface-2)' : 'var(--bg)') + '">' +
+          '<div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--text-3);margin-bottom:4px">' +
+            '<span class="mono"><strong>#' + esc(tr.turn_index) + ' · ' + esc(isUser ? 'User' : 'Assistant') + '</strong> · r' + esc(tr.rev) + esc(atts) + '</span>' +
+            '<span class="mono">' + esc(formatTime(tr.timestamp)) + '</span>' +
+          '</div>' +
+          '<div style="font-size:13px;line-height:1.55;white-space:pre-wrap;word-break:break-word">' + esc(tr.text || '') + '</div>' +
+        '</div>';
+      }).join('');
+    }
+  }
+
+  const events = Array.isArray(d.recent_events) ? d.recent_events : [];
+  const eventsCountEl = document.getElementById('trDetailEventsCount');
+  if (eventsCountEl) eventsCountEl.textContent = String(events.length);
+  const eventsBody = document.getElementById('trDetailEventsBody');
+  if (eventsBody) {
+    if (!events.length) {
+      eventsBody.innerHTML = '<tr><td colspan="5" class="empty">' + esc(t('暂无工具调用记录')) + '</td></tr>';
+    } else {
+      eventsBody.innerHTML = events.slice().reverse().map(ev =>
+        '<tr>' +
+          '<td class="mono tnum" style="font-size:12px;color:var(--text-3)">' + esc(formatTime(ev.timestamp)) + '</td>' +
+          '<td class="mono tnum" style="font-size:12px">r' + esc(ev.rev ?? 0) + '</td>' +
+          '<td class="mono" style="font-size:12.5px">' + esc(ev.tool || '-') + '</td>' +
+          '<td><span class="tag ' + (ev.ok ? 'ok' : 'err') + '">' + (ev.ok ? 'OK' : 'ERR') + '</span></td>' +
+          '<td style="font-size:12.5px;color:var(--text-2);word-break:break-word">' + esc(ev.summary || '-') + ' <span class="mono" style="color:var(--text-3)">(' + esc(ev.duration_ms ?? 0) + 'ms)</span></td>' +
+        '</tr>'
+      ).join('');
+    }
+  }
+}
+
+async function saveTranscriptStateUpdate() {
+  const d = transcriptUI.detail;
+  if (!d || !d.session) return;
+  const goal = (document.getElementById('trEditGoal')?.value || '').trim();
+  const must = (document.getElementById('trEditMust')?.value || '').trim();
+  const never = (document.getElementById('trEditNever')?.value || '').trim();
+  const decision = (document.getElementById('trEditDecision')?.value || '').trim();
+  const payload = {
+    session_id: d.session.id,
+    expected_rev: d.session.rev,
+    goal: goal
+  };
+  if (must) payload.add_must = [must];
+  if (never) payload.add_never = [never];
+  if (decision) payload.decision = decision;
+  try {
+    const res = await api('/api/ui/transcript/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (res && res.commit && res.commit.ok === false && res.commit.code === 'STALE_CONTEXT') {
+      toast(t('版本已变化（当前 r{0}），已自动刷新详情请重试', res.commit.rev), true);
+      await inspectTranscriptSession(d.session.id, true);
+      return;
+    }
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.transcripts = res;
+      const mEl = document.getElementById('trEditMust');
+      const nEl = document.getElementById('trEditNever');
+      const dEl = document.getElementById('trEditDecision');
+      if (mEl) mEl.value = '';
+      if (nEl) nEl.value = '';
+      if (dEl) dEl.value = '';
+      renderTranscripts();
+      await inspectTranscriptSession(d.session.id, true);
+      toast('会话状态已更新');
+    }
+  } catch (e) {
+    toast(e.message || '更新会话状态失败', true);
+  }
+}
+
+async function bindChatToSelectedSession() {
+  const sid = transcriptUI.selectedId;
+  if (!sid) return;
+  const input = document.getElementById('trBindChatInput');
+  const chatId = normalizeSourceChatInput(input?.value || '');
+  if (!chatId) return toast('请输入要绑定的对话 URL 或 ID', true);
+  try {
+    const res = await api('/api/ui/transcript/bind', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source_chat_id: chatId,
+        logical_session_id: sid
+      })
+    });
+    if (res && res.ok) {
+      if (!state.data) state.data = {};
+      state.data.transcripts = res;
+      if (input) input.value = '';
+      renderTranscripts();
+      await inspectTranscriptSession(sid, true);
+      toast('已绑定新对话窗口');
+    }
+  } catch (e) {
+    toast(e.message || '绑定对话失败', true);
+  }
+}
+
+async function exportTranscriptMarkdown(id) {
+  if (!id) return;
+  try {
+    const res = await api('/api/ui/transcript/export?id=' + encodeURIComponent(id));
+    if (!res || !res.markdown) return;
+    const blob = new Blob([res.markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.filename || (id + '.md');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('已导出 Markdown 文件');
+  } catch (e) {
+    toast(e.message || '导出 Markdown 失败', true);
+  }
+}
+
+function exportSelectedTranscriptMarkdown() {
+  exportTranscriptMarkdown(transcriptUI.selectedId);
+}
+
+function confirmDeleteTranscriptSession(id) {
+  if (!id) return;
+  openConfirm(
+    t('删除持久化会话？'),
+    t('将永久删除逻辑会话「{0}」在本地磁盘的原文记录、状态与对话绑定，此操作不可撤销。', id),
+    async () => {
+      try {
+        const res = await api('/api/ui/transcript/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: id })
+        });
+        if (res && res.ok) {
+          if (!state.data) state.data = {};
+          state.data.transcripts = res;
+          if (transcriptUI.selectedId === id) {
+            transcriptUI.selectedId = '';
+            transcriptUI.detail = null;
+            const card = document.getElementById('trDetailCard');
+            if (card) card.style.display = 'none';
+          }
+          renderTranscripts();
+          toast('已删除会话');
+        }
+      } catch (e) {
+        toast(e.message || '删除会话失败', true);
+      }
+    },
+    t('确认删除')
+  );
+}
+
+function confirmDeleteSelectedTranscript() {
+  confirmDeleteTranscriptSession(transcriptUI.selectedId);
+}
+
 function toggleAutoRefresh() {
   state.autoRefresh = !state.autoRefresh;
   document.getElementById('autoRefreshSwitch').setAttribute('aria-checked', state.autoRefresh ? 'true' : 'false');
@@ -5152,6 +5831,9 @@ function switchSection(sec, skipHash) {
   if (sec === 'files' && !fileState.loaded) {
     loadFileDir('');
     loadFileShares();
+  }
+  if (sec === 'transcripts') {
+    refreshTranscripts(false);
   }
   if (!skipHash && location.hash !== '#' + sec) {
     history.replaceState(null, '', '#' + sec);

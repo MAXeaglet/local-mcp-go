@@ -79,6 +79,7 @@ func New(cfg *core.RuntimeConfig) *Server {
 		s.BroadcastToolsListChanged()
 	})
 	s.UIRouter.SetMasking(s.Masking)
+	s.UIRouter.SetTranscripts(s.Transcripts)
 	s.UIRouter.SetLocalTLS(s.LocalTLS)
 	s.Upstreams.StartAll()
 	time.AfterFunc(2500*time.Millisecond, core.ReclaimOSMemory)

@@ -266,3 +266,150 @@ func TestTranscriptEndpointsSecurityAndEndToEndMCPFlow(t *testing.T) {
 		t.Fatalf("expected session_commit to fail in read-only mode, got: %+v", r)
 	}
 }
+
+func TestTranscriptAdminUIAndLoopbackCRUDRoutes(t *testing.T) {
+	srv, _, secret := setupTestServer(t)
+	h := srv.Handler()
+	ingestToken := srv.Transcripts.IngestToken()
+
+	// Seed one session via browser sync endpoint.
+	syncBody := `{"source":"gemini_web","source_chat_id":"web:ui_chat_01","title":"Admin UI Session","turns":[{"turn_index":1,"role":"user","text":"Keep logs clean"},{"turn_index":1,"role":"assistant","text":"Understood, keeping logs clean."}]}`
+	sReq := httptest.NewRequest(http.MethodPost, "/api/transcript/sync", strings.NewReader(syncBody))
+	sReq.RemoteAddr = "127.0.0.1:51234"
+	sReq.Host = "127.0.0.1:8787"
+	sReq.Header.Set("Content-Type", "application/json")
+	sReq.Header.Set("X-LocalMCP-Ingest-Token", ingestToken)
+	sRec := httptest.NewRecorder()
+	h.ServeHTTP(sRec, sReq)
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("seed sync failed: %d %s", sRec.Code, sRec.Body.String())
+	}
+	var syncRes map[string]any
+	_ = json.Unmarshal(sRec.Body.Bytes(), &syncRes)
+	sid := syncRes["logical_session_id"].(string)
+
+	// 1. /admin page sets session cookie on ?secret-key= redirect, then serves HTML with Sessions panel.
+	loginReq := httptest.NewRequest(http.MethodGet, "/admin?secret-key="+secret, nil)
+	loginReq.RemoteAddr = "127.0.0.1:51234"
+	loginReq.Host = "127.0.0.1:8787"
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	var adminRec *httptest.ResponseRecorder
+	if loginRec.Code == http.StatusFound {
+		adminReq := httptest.NewRequest(http.MethodGet, "/admin", nil)
+		adminReq.RemoteAddr = "127.0.0.1:51234"
+		adminReq.Host = "127.0.0.1:8787"
+		for _, ck := range loginRec.Result().Cookies() {
+			adminReq.AddCookie(ck)
+		}
+		adminRec = httptest.NewRecorder()
+		h.ServeHTTP(adminRec, adminReq)
+	} else {
+		adminRec = loginRec
+	}
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("GET /admin failed: %d", adminRec.Code)
+	}
+	adminHTML := adminRec.Body.String()
+	for _, want := range []string{`id="sec-transcripts"`, `data-sec="transcripts"`, `id="trUserscriptLink"`} {
+		if !strings.Contains(adminHTML, want) {
+			t.Fatalf("expected /admin HTML to contain %s", want)
+		}
+	}
+
+	uiReq := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		req := httptest.NewRequest(method, path+sep+"secret-key="+secret, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:51234"
+		req.Host = "127.0.0.1:8787"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 2. /api/ui/admin/state includes transcripts payload.
+	stRec := uiReq(http.MethodGet, "/api/ui/admin/state", "")
+	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), `"transcripts"`) || !strings.Contains(stRec.Body.String(), sid) {
+		t.Fatalf("expected /api/ui/admin/state to include transcripts and %s, got %d: %s", sid, stRec.Code, stRec.Body.String())
+	}
+
+	// 3. /api/ui/transcript/detail returns read-only session detail.
+	detRec := uiReq(http.MethodGet, "/api/ui/transcript/detail?id="+sid, "")
+	if detRec.Code != http.StatusOK || !strings.Contains(detRec.Body.String(), "Keep logs clean") {
+		t.Fatalf("expected detail to contain turn text, got %d: %s", detRec.Code, detRec.Body.String())
+	}
+
+	// 4. /api/ui/transcript/commit updates L1 hot state with CAS.
+	commitRec := uiReq(http.MethodPost, "/api/ui/transcript/commit", `{"session_id":"`+sid+`","expected_rev":2,"goal":"Maintain clean admin UI","add_must":["Verify live before push"],"decision":"Added admin console panel"}`)
+	if commitRec.Code != http.StatusOK || !strings.Contains(commitRec.Body.String(), "Maintain clean admin UI") {
+		t.Fatalf("expected commit to succeed, got %d: %s", commitRec.Code, commitRec.Body.String())
+	}
+	// Stale expected_rev returns STALE_CONTEXT cleanly.
+	staleRec := uiReq(http.MethodPost, "/api/ui/transcript/commit", `{"session_id":"`+sid+`","expected_rev":1,"goal":"Stale overwrite"}`)
+	if staleRec.Code != http.StatusOK || !strings.Contains(staleRec.Body.String(), `"STALE_CONTEXT"`) {
+		t.Fatalf("expected STALE_CONTEXT on stale commit, got %d: %s", staleRec.Code, staleRec.Body.String())
+	}
+
+	// 5. /api/ui/transcript/bind binds a new chat window to the same logical session.
+	bindRec := uiReq(http.MethodPost, "/api/ui/transcript/bind", `{"source_chat_id":"web:ui_chat_02","logical_session_id":"`+sid+`"}`)
+	if bindRec.Code != http.StatusOK || !strings.Contains(bindRec.Body.String(), "web:ui_chat_02") {
+		t.Fatalf("expected bind to succeed, got %d: %s", bindRec.Code, bindRec.Body.String())
+	}
+
+	// 6. /api/ui/transcript/export and loopback /api/transcript/sessions/<id>/export return Markdown.
+	expUIRec := uiReq(http.MethodGet, "/api/ui/transcript/export?id="+sid, "")
+	if expUIRec.Code != http.StatusOK || !strings.Contains(expUIRec.Body.String(), "Maintain clean admin UI") || !strings.Contains(expUIRec.Body.String(), "Keep logs clean") {
+		t.Fatalf("expected UI markdown export, got %d: %s", expUIRec.Code, expUIRec.Body.String())
+	}
+
+	expLoopReq := httptest.NewRequest(http.MethodGet, "/api/transcript/sessions/"+sid+"/export", nil)
+	expLoopReq.RemoteAddr = "127.0.0.1:51234"
+	expLoopReq.Host = "127.0.0.1:8787"
+	expLoopRec := httptest.NewRecorder()
+	h.ServeHTTP(expLoopRec, expLoopReq)
+	if expLoopRec.Code != http.StatusOK || !strings.HasPrefix(expLoopRec.Header().Get("Content-Type"), "text/markdown") || !strings.Contains(expLoopRec.Body.String(), "# Admin UI Session") {
+		t.Fatalf("expected loopback markdown export, got %d (%s): %s", expLoopRec.Code, expLoopRec.Header().Get("Content-Type"), expLoopRec.Body.String())
+	}
+
+	// 7. /api/ui/transcript/userscript returns pre-filled userscript JSON; rotate-token changes token.
+	usRec := uiReq(http.MethodGet, "/api/ui/transcript/userscript", "")
+	if usRec.Code != http.StatusOK || !strings.Contains(usRec.Body.String(), ingestToken) {
+		t.Fatalf("expected UI userscript payload with ingest token, got %d", usRec.Code)
+	}
+	rotRec := uiReq(http.MethodPost, "/api/ui/transcript/rotate-token", `{}`)
+	if rotRec.Code != http.StatusOK || !strings.Contains(rotRec.Body.String(), `"rotated":true`) {
+		t.Fatalf("expected rotate-token to succeed, got %d: %s", rotRec.Code, rotRec.Body.String())
+	}
+	if srv.Transcripts.ValidateIngestToken(ingestToken) {
+		t.Fatalf("expected previous ingest token to be invalidated after UI rotation")
+	}
+
+	// 8. Cross-site loopback DELETE /api/transcript/sessions/<id> MUST be rejected (401).
+	csDelReq := httptest.NewRequest(http.MethodDelete, "/api/transcript/sessions/"+sid, nil)
+	csDelReq.RemoteAddr = "127.0.0.1:51234"
+	csDelReq.Host = "127.0.0.1:8787"
+	csDelReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	csDelReq.Header.Set("Origin", "https://evil.example")
+	csDelRec := httptest.NewRecorder()
+	h.ServeHTTP(csDelRec, csDelReq)
+	if csDelRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for cross-site DELETE session, got %d", csDelRec.Code)
+	}
+
+	// 9. /api/ui/transcript/delete removes the session cleanly.
+	delRec := uiReq(http.MethodPost, "/api/ui/transcript/delete", `{"id":"`+sid+`"}`)
+	if delRec.Code != http.StatusOK || !strings.Contains(delRec.Body.String(), `"deleted":"`+sid+`"`) {
+		t.Fatalf("expected delete to succeed, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+	detAfter := uiReq(http.MethodGet, "/api/ui/transcript/detail?id="+sid, "")
+	if detAfter.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after delete, got %d", detAfter.Code)
+	}
+}

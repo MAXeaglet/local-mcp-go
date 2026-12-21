@@ -1295,3 +1295,255 @@ func (s *Store) CheckSessionDrift(mcpSessionID string) *DriftNotice {
 	binding.LastNotifiedRev = meta.Rev
 	return notice
 }
+
+// GetSessionDetail returns a read-only snapshot of a logical session's metadata, L1 state,
+// deduplicated recent turns, and recent MCP tool events for inspection in /admin or CLI
+// without binding or mutating any active MCP session state.
+func (s *Store) GetSessionDetail(id string, recentTurns, recentEvents int) (*ResumeResult, error) {
+	if recentTurns <= 0 {
+		recentTurns = 20
+	}
+	if recentTurns > 100 {
+		recentTurns = 100
+	}
+	if recentEvents <= 0 {
+		recentEvents = 30
+	}
+	if recentEvents > 100 {
+		recentEvents = 100
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	resolved, err := s.resolveLogicalIDLocked(id, "", "")
+	if err != nil {
+		return nil, err
+	}
+	meta, err := s.loadMetaLocked(resolved)
+	if err != nil {
+		return nil, err
+	}
+	st, err := s.loadStateLocked(resolved)
+	if err != nil {
+		return nil, err
+	}
+	turns, err := readTurnsJSONL(filepath.Join(s.sessionDir(resolved), "turns.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	turns = deduplicateTurns(turns)
+	if len(turns) > recentTurns {
+		turns = turns[len(turns)-recentTurns:]
+	}
+	for i := range turns {
+		if cut, tr := core.TruncateUTF8Bytes(turns[i].Text, 4000); tr {
+			turns[i].Text = cut + "...(truncated; export Markdown for full verbatim text)"
+		}
+	}
+	if turns == nil {
+		turns = []TurnRecord{}
+	}
+
+	events, err := readEventsJSONL(filepath.Join(s.sessionDir(resolved), "events.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	if len(events) > recentEvents {
+		events = events[len(events)-recentEvents:]
+	}
+	if events == nil {
+		events = []ToolEventRecord{}
+	}
+
+	return &ResumeResult{
+		OK: true,
+		Session: SessionSummary{
+			ID:              meta.ID,
+			Title:           meta.Title,
+			Source:          meta.Source,
+			Rev:             meta.Rev,
+			UpdatedAt:       meta.UpdatedAt,
+			BoundChats:      append([]string(nil), meta.BoundChats...),
+			TurnCount:       meta.TurnCount,
+			LastTurnIndex:   meta.LastTurnIndex,
+			EventCount:      meta.EventCount,
+			Goal:            st.Goal,
+			LastUserPreview: meta.LastUserPreview,
+		},
+		State:        *st,
+		RecentTurns:  turns,
+		RecentEvents: events,
+	}, nil
+}
+
+// ExportMarkdown renders a logical session's metadata, L1 hot state, deduplicated verbatim
+// transcript turns, and MCP tool events into a clean Markdown document.
+func (s *Store) ExportMarkdown(id string) (filename string, markdown string, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	resolved, err := s.resolveLogicalIDLocked(id, "", "")
+	if err != nil {
+		return "", "", err
+	}
+	meta, err := s.loadMetaLocked(resolved)
+	if err != nil {
+		return "", "", err
+	}
+	st, err := s.loadStateLocked(resolved)
+	if err != nil {
+		return "", "", err
+	}
+	turns, err := readTurnsJSONL(filepath.Join(s.sessionDir(resolved), "turns.jsonl"))
+	if err != nil {
+		return "", "", err
+	}
+	turns = deduplicateTurns(turns)
+	events, err := readEventsJSONL(filepath.Join(s.sessionDir(resolved), "events.jsonl"))
+	if err != nil {
+		return "", "", err
+	}
+
+	var sb strings.Builder
+	title := strings.TrimSpace(meta.Title)
+	if title == "" {
+		title = meta.ID
+	}
+	sb.WriteString("# " + title + "\n\n")
+	sb.WriteString("- **Session ID**: `" + meta.ID + "`\n")
+	if meta.Source != "" {
+		sb.WriteString("- **Source**: `" + meta.Source + "`\n")
+	}
+	sb.WriteString(fmt.Sprintf("- **Revision**: `r%d` · **Turns**: %d · **Tool Events**: %d\n", meta.Rev, len(turns), len(events)))
+	if meta.CreatedAt != "" {
+		sb.WriteString("- **Created**: " + meta.CreatedAt + "\n")
+	}
+	if meta.UpdatedAt != "" {
+		sb.WriteString("- **Updated**: " + meta.UpdatedAt + "\n")
+	}
+	if len(meta.BoundChats) > 0 {
+		sb.WriteString("- **Bound Chats**: `" + strings.Join(meta.BoundChats, "`, `") + "`\n")
+	}
+	sb.WriteString("\n")
+
+	if st.Goal != "" || len(st.Must) > 0 || len(st.Never) > 0 || len(st.Artifacts) > 0 || len(st.Decisions) > 0 {
+		sb.WriteString("## Active State (L1)\n\n")
+		if st.Goal != "" {
+			sb.WriteString("### Goal\n\n" + st.Goal + "\n\n")
+		}
+		if len(st.Must) > 0 {
+			sb.WriteString("### Must\n\n")
+			for _, item := range st.Must {
+				sb.WriteString("- " + item + "\n")
+			}
+			sb.WriteString("\n")
+		}
+		if len(st.Never) > 0 {
+			sb.WriteString("### Never\n\n")
+			for _, item := range st.Never {
+				sb.WriteString("- " + item + "\n")
+			}
+			sb.WriteString("\n")
+		}
+		if len(st.Artifacts) > 0 {
+			sb.WriteString("### Artifacts\n\n")
+			for _, item := range st.Artifacts {
+				sb.WriteString("- `" + item + "`\n")
+			}
+			sb.WriteString("\n")
+		}
+		if len(st.Decisions) > 0 {
+			sb.WriteString("### Decisions\n\n")
+			for _, d := range st.Decisions {
+				sb.WriteString(fmt.Sprintf("- `[r%d %s]` %s\n", d.Rev, d.Timestamp, d.Text))
+			}
+			sb.WriteString("\n")
+		}
+	}
+
+	sb.WriteString("## Transcript\n\n")
+	if len(turns) == 0 {
+		sb.WriteString("_No turns recorded yet._\n\n")
+	} else {
+		for _, tr := range turns {
+			roleLabel := "User"
+			if tr.Role == "assistant" {
+				roleLabel = "Assistant"
+			}
+			sb.WriteString(fmt.Sprintf("### Turn %d · %s (`r%d` · %s)\n\n", tr.TurnIndex, roleLabel, tr.Rev, tr.Timestamp))
+			if len(tr.Attachments) > 0 {
+				parts := make([]string, 0, len(tr.Attachments))
+				for _, att := range tr.Attachments {
+					parts = append(parts, fmt.Sprintf("%s×%d", att.Kind, att.Count))
+				}
+				sb.WriteString("_Attachments: " + strings.Join(parts, ", ") + "_\n\n")
+			}
+			if tr.Text != "" {
+				sb.WriteString(tr.Text + "\n\n")
+			}
+		}
+	}
+
+	if len(events) > 0 {
+		sb.WriteString("## MCP Tool Events\n\n")
+		sb.WriteString("| Time | Rev | Tool | Status | Duration | Summary |\n")
+		sb.WriteString("| :--- | :--- | :--- | :--- | ---: | :--- |\n")
+		for _, ev := range events {
+			stLabel := "OK"
+			if !ev.OK {
+				stLabel = "ERR"
+			}
+			sum := strings.ReplaceAll(strings.ReplaceAll(ev.Summary, "\n", " "), "|", "\\|")
+			sb.WriteString(fmt.Sprintf("| %s | r%d | `%s` | %s | %d ms | %s |\n", ev.Timestamp, ev.Rev, ev.Tool, stLabel, ev.DurationMs, sum))
+		}
+		sb.WriteString("\n")
+	}
+
+	return resolved + ".md", sb.String(), nil
+}
+
+// DeleteSession permanently removes a logical session directory, cleans any source_chat_id
+// bindings pointing to it in index.json, and clears matching live MCP session bindings.
+func (s *Store) DeleteSession(id string) error {
+	cleanID, err := validateLogicalID(id)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureLoadedLocked(); err != nil {
+		return err
+	}
+
+	dir := s.sessionDir(cleanID)
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("session %q not found", cleanID)
+		}
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove session directory: %w", err)
+	}
+
+	indexDirty := false
+	for chatID, targetID := range s.idx.Bindings {
+		if targetID == cleanID {
+			delete(s.idx.Bindings, chatID)
+			indexDirty = true
+		}
+	}
+	if indexDirty {
+		if err := s.saveIndexLocked(); err != nil {
+			return err
+		}
+	}
+	for mcpSID, binding := range s.mcpBindings {
+		if binding != nil && binding.LogicalSessionID == cleanID {
+			delete(s.mcpBindings, mcpSID)
+		}
+	}
+	return nil
+}

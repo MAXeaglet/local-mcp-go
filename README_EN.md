@@ -105,6 +105,8 @@ In ChatGPT Web, open **Apps / Connectors → Add Custom MCP**, enter a name and 
 
 > **Gemini Auto-Reconnect Tip**: On your first connection from Gemini Web or Mobile App, send `@LocalMCP configure Gemini auto-reconnect` (the read-only `gemini_bootstrap` tool supplies host metadata and recommended rules with zero overhead for Claude, ChatGPT, Cursor, or other clients). Once Gemini saves the `localmcp-bootstrap` skill for your exact connector name, later conversations and post-compaction turns can reconnect automatically without manually `@`-mentioning the connector each time.
 
+> **Gemini Web Sidecar Session Persistence & Rollback Protection**: For long Gemini Web workflows prone to context compaction or unexpected rollback, open `/admin → Session Memory` to 1-click install the pre-configured browser Userscript (Tampermonkey / Violentmonkey). It silently mirrors turns to local disk over a strict `127.0.0.1` loopback ingest channel with an isolated token—never interfering with normal AI generation—and exposes `session_list`, `session_resume`, `session_recall`, and `session_commit` for exact verbatim recall, CAS-guarded L1 rules (`expected_rev`), and seamless cross-chat continuation.
+
 > **Security Note**: Treat any `/mcp` URL containing a `secret-key` as a private key to your authorized directories and tools—use it only in your own trusted AI clients. You can rotate `SECRET_KEY` anytime in `/admin → Security` to revoke old links immediately.
 
 ---
@@ -126,6 +128,7 @@ Open `http://127.0.0.1:8787/admin` (available in 7 languages: `zh`, `en`, `ja`, 
 | **Security & Scope** | **Security** | Rotate `SECRET_KEY`, set `CONTROL_PIN`, toggle hidden task windows, and configure `SENSITIVE_PATH_GUARD` |
 | **Extensions & Audit** | **External MCP** | Auto-discover upstream MCP servers from local Claude / Cursor / VS Code / CC-Switch configs, toggle them in bulk, and aggregate them under `/mcp` |
 | **Extensions & Audit** | **Skills** | Inspect and selectively enable local `SKILL.md` skills across AI tool ecosystems |
+| **Extensions & Audit** | **Session Memory** | 1-click install the Gemini Web collector Userscript, manage the isolated ingest token, inspect/edit persisted L1 session state, bind new chats, and export Markdown |
 | **Extensions & Audit** | **Logs** | Monitor real-time MCP tool invocations and runtime audit logs |
 
 ### 2. Lock a Fixed Public Domain (No URL Changes Across Restarts)
@@ -251,8 +254,9 @@ localmcp service uninstall    # Remove OS login autostart service
 - **Defense-in-depth security**: Directory allowlists, default-on `SENSITIVE_PATH_GUARD`, optional `CONTROL_PIN`, and built-in text/image content masking.
 - **Built-in code diagnostics**: `code_diagnostics` aggregates `tsc`, ESLint, `ruff`, and `go vet` output in one call.
 
-### 6. Multi-Engine Session Orchestration & 28-Tool Skill Mesh
+### 6. Multi-Engine Orchestration, Sidecar Session Memory & 28-Tool Skill Mesh
 - **Cross-engine session & project discovery**: Automatically indexes local sessions and projects from Claude Code, Codex (JSONL + SQLite), OpenCode, Gemini, Doubao CLI, Cursor / Grok Build, DSH, ZCode, WorkBuddy, Antigravity, Pi, Accio, Factory, Hermes, and OpenClaw via `agent_*` tools.
+- **Sidecar session persistence & exact recall**: Pure-Go local session ledger (`turns.jsonl` / `events.jsonl` / `state.json`) paired with a strict loopback-only `/api/transcript/*` ingest API and browser Userscript—enabling silent turn mirroring, exact keyword/turn-range verbatim lookup (`session_recall`), CAS-guarded L1 hot state commits (`session_commit`), automatic MCP tool event logging, and one-shot drift notices.
 - **On-demand skills & 1-click Mesh**: Discover and enable cross-ecosystem `SKILL.md` files via `local_skills`, or run `localmcp mesh install` to distribute `localmcp-mesh` across 28 AI coding tools.
 
 ---
@@ -271,12 +275,12 @@ localmcp service uninstall    # Remove OS login autostart service
 
 ---
 
-## Built-in MCP Tools (32 Total)
+## Built-in MCP Tools (36 Total)
 
 Tools are automatically filtered by OS (Windows / macOS / Linux / Android) and active permission switches, and seamlessly combine with enabled upstream aggregated MCP tools:
 
 <details open>
-<summary><strong>View all 32 built-in MCP tools</strong></summary>
+<summary><strong>View all 36 built-in MCP tools</strong></summary>
 
 | Category | Tools |
 | :--- | :--- |
@@ -284,6 +288,7 @@ Tools are automatically filtered by OS (Windows / macOS / Linux / Android) and a
 | **System & Commands** | `computer_status`, `localmcp_info`, `code_diagnostics`, `run_shell`, `run_command`, `run_powershell` *(Win)*, `run_applescript` *(macOS)*, `take_screenshot` *(Desktop/Android)*, `capture_audio` *(Android)*, `open_target` *(Desktop/Android)*, `expose_port` |
 | **Desktop / Mobile Automation** | `desktop_inspect` *(Desktop/Android)*, `desktop_act` *(Desktop/Android)*, `get_cursor_position` *(Win)*, `move_mouse` *(Win)*, `mouse_click` *(Win)*, `press_keys` *(Win)*, `type_text` *(Win)* |
 | **Multi-Agent Orchestration** | `agent_list`, `agent_project`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify` |
+| **Session Memory & Recall** | `session_list`, `session_resume`, `session_recall`, `session_commit` |
 
 </details>
 

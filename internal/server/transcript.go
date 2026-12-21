@@ -177,11 +177,75 @@ func (s *Server) handleTranscriptAPI(w http.ResponseWriter, r *http.Request) {
 			core.SendJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Admin authorization required."}, nil)
 			return
 		}
+		scheme := "http"
+		if s.Config.State().LocalHTTPS || r.TLS != nil {
+			scheme = "https"
+		}
 		core.SendJSON(w, http.StatusOK, map[string]any{
 			"ok":            true,
 			"status":        s.Transcripts.Status(true),
-			"userscriptUrl": fmt.Sprintf("http://127.0.0.1:%d/api/transcript/userscript.user.js", s.Config.State().Port),
+			"userscriptUrl": fmt.Sprintf("%s://127.0.0.1:%d/api/transcript/userscript.user.js", scheme, s.Config.State().Port),
 		}, nil)
+
+	case strings.HasPrefix(p, "/api/transcript/sessions/"):
+		if !s.hasTranscriptAdminAuth(r) {
+			core.SendJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Admin authorization required."}, nil)
+			return
+		}
+		rest := strings.TrimPrefix(p, "/api/transcript/sessions/")
+		rest = strings.Trim(rest, "/")
+		if rest == "" {
+			core.SendJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Missing session id"}, nil)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(rest, "/export") {
+			sid := strings.TrimSuffix(rest, "/export")
+			sid = strings.Trim(sid, "/")
+			fname, md, err := s.Transcripts.ExportMarkdown(sid)
+			if err != nil {
+				core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()}, nil)
+				return
+			}
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(md))
+			return
+		}
+		if strings.Contains(rest, "/") {
+			core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Not Found"}, nil)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			turns := 30
+			if raw := strings.TrimSpace(r.URL.Query().Get("turns")); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+					turns = n
+				}
+			}
+			events := 30
+			if raw := strings.TrimSpace(r.URL.Query().Get("events")); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+					events = n
+				}
+			}
+			detail, err := s.Transcripts.GetSessionDetail(rest, turns, events)
+			if err != nil {
+				core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()}, nil)
+				return
+			}
+			core.SendJSON(w, http.StatusOK, detail, nil)
+		case http.MethodDelete:
+			if err := s.Transcripts.DeleteSession(rest); err != nil {
+				core.SendJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()}, nil)
+				return
+			}
+			core.SendJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": rest}, nil)
+		default:
+			core.SendJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method not allowed"}, nil)
+		}
 
 	case r.Method == http.MethodPost && p == "/api/transcript/rotate-token":
 		if !s.hasTranscriptAdminAuth(r) {

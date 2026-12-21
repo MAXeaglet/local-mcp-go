@@ -200,4 +200,52 @@ func TestCommitCASStaleContextDriftAndCrossChatBind(t *testing.T) {
 	if !strings.Contains(js, "http://127.0.0.1:8787") || !strings.Contains(js, newTok) {
 		t.Fatalf("expected rendered userscript to embed endpoint and token")
 	}
+
+	// Verify read-only GetSessionDetail does not alter MCP bindings and returns full details.
+	detail, err := st.GetSessionDetail(sid, 10, 10)
+	if err != nil {
+		t.Fatalf("GetSessionDetail failed: %v", err)
+	}
+	if detail.Session.ID != sid || detail.State.Goal != "Ship reliable session recall" || len(detail.RecentTurns) < 2 || len(detail.RecentEvents) != 1 {
+		t.Fatalf("unexpected detail snapshot: %+v", detail)
+	}
+
+	// Verify Markdown export includes metadata, L1 state, turns, and tool events.
+	fname, md, err := st.ExportMarkdown(sid)
+	if err != nil {
+		t.Fatalf("ExportMarkdown failed: %v", err)
+	}
+	if fname != sid+".md" {
+		t.Fatalf("unexpected export filename: %q", fname)
+	}
+	for _, want := range []string{
+		"# Long Workflow",
+		"Ship reliable session recall",
+		"Always verify live before push",
+		"Never use legacy edit model",
+		"## Transcript",
+		"## MCP Tool Events",
+		"read_file",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("expected Markdown export to contain %q, got:\n%s", want, md)
+		}
+	}
+
+	// Verify DeleteSession removes disk state, cleans index bindings, and clears MCP bindings.
+	if err := st.DeleteSession(sid); err != nil {
+		t.Fatalf("DeleteSession failed: %v", err)
+	}
+	if list := st.ListSessions("", 10); len(list) != 0 {
+		t.Fatalf("expected 0 sessions after delete, got %d", len(list))
+	}
+	if st.Status(false).BindingCount != 0 {
+		t.Fatalf("expected 0 bindings after delete, got %d", st.Status(false).BindingCount)
+	}
+	if _, err := st.GetSessionDetail(sid, 5, 5); err == nil {
+		t.Fatalf("expected GetSessionDetail to fail after delete")
+	}
+	if err := st.DeleteSession(sid); err == nil {
+		t.Fatalf("expected second DeleteSession to fail with not found")
+	}
 }

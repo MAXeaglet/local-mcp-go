@@ -45,6 +45,7 @@ var (
 	}
 	orderedToolNames = []string{
 		"computer_status",
+		"gemini_bootstrap",
 		"localmcp_info",
 		"code_diagnostics",
 		"list_directory",
@@ -115,9 +116,16 @@ func NewRegistry(
 	for _, t := range all {
 		byName[t.Name] = t
 	}
-	ordered := make([]ToolDef, 0, len(orderedToolNames))
+	ordered := make([]ToolDef, 0, len(all))
+	seen := make(map[string]struct{}, len(all))
 	for _, name := range orderedToolNames {
 		if t, ok := byName[name]; ok {
+			ordered = append(ordered, t)
+			seen[name] = struct{}{}
+		}
+	}
+	for _, t := range all {
+		if _, ok := seen[t.Name]; !ok {
 			ordered = append(ordered, t)
 		}
 	}

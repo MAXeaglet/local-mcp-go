@@ -1389,6 +1389,35 @@ func TestGeminiBootstrapToolReturnsCloudBootstrapHintWithoutPollutingDefaults(t 
 		t.Fatalf("expected computer_status not to contain cloudBootstrapHint, got: %s", statusRec.Body.String())
 	}
 
+	// tools/list must advertise gemini_bootstrap so Gemini clients can actually call it
+	listReq := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(`{"jsonrpc":"2.0","id":20,"method":"tools/list"}`))
+	listReq.Header.Set("Content-Type", "application/json")
+	listRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("tools/list status = %d, body = %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list response: %v (body=%s)", err, listRec.Body.String())
+	}
+	foundBootstrap := false
+	for _, tool := range listResp.Result.Tools {
+		if tool.Name == "gemini_bootstrap" {
+			foundBootstrap = true
+			break
+		}
+	}
+	if !foundBootstrap {
+		t.Fatalf("expected tools/list to include gemini_bootstrap, got %d tools", len(listResp.Result.Tools))
+	}
+
 	// dedicated gemini_bootstrap tool returns the bootstrap hint on demand
 	req := httptest.NewRequest(http.MethodPost, "/mcp?secret-key=bootstrap-hint-secret", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gemini_bootstrap","arguments":{}}}`))
 	req.Header.Set("Content-Type", "application/json")
